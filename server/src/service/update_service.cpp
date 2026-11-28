@@ -484,20 +484,19 @@ bool prepareApkUpdateStage(const fs::path& archive, const ReleaseManifest& manif
         {"auto_install_authorized", false},
         {"kind", "android-apk"}
     };
-    std::ofstream output(pendingNew / "update.json", std::ios::binary | std::ios::trunc);
-    output << metadata.dump(2) << '\n';
-    if (!output) {
-        error = "cannot write staged update metadata";
+    if (!writePendingMetadata(pendingNew / "update.json", metadata, error)) {
         fs::remove_all(pendingNew, ec);
         return false;
     }
-    std::ofstream hold(pendingNew / kUpdateHoldFile, std::ios::binary | std::ios::trunc);
-    hold << "Android APK installation requires the system package installer.\n";
-    hold.close();
-    if (!hold) {
-        error = "cannot hold staged update for installation";
-        fs::remove_all(pendingNew, ec);
-        return false;
+    {
+        std::ofstream hold(pendingNew / kUpdateHoldFile, std::ios::binary | std::ios::trunc);
+        hold << "Android APK installation requires the system package installer.\n";
+        hold.close();
+        if (!hold) {
+            error = "cannot hold staged update for installation";
+            fs::remove_all(pendingNew, ec);
+            return false;
+        }
     }
 
     bool hadPending = fs::exists(pending, ec);
