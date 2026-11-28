@@ -298,10 +298,10 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 if (loadedPanel && !isPanelUrl(web.url)) {
-                    val url = panelUrl()
-                    if (url.isNotEmpty()) {
+                    val origin = panelOrigin()
+                    if (origin.isNotEmpty()) {
                         hideSplashImmediate()
-                        web.loadUrl(url)
+                        web.loadUrl("$origin/index.html")
                         return
                     }
                 }
@@ -325,8 +325,16 @@ class MainActivity : AppCompatActivity() {
         return hist.getItemAtIndex(idx - 1)?.url
     }
 
-    private fun panelUrl(): String =
-        File(filesDir, ".panel-url").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+    private fun panelOrigin(): String =
+        File(filesDir, ".panel-url").takeIf { it.isFile }?.readText()?.trim()
+            ?.trimEnd('/')
+            ?.removeSuffix("/index.html")
+            .orEmpty()
+
+    private fun panelUrl(): String {
+        val origin = panelOrigin()
+        return if (origin.isEmpty()) "" else "$origin/"
+    }
 
     private fun showSplashError(message: String) {
         splashError.text = message
@@ -401,9 +409,9 @@ class MainActivity : AppCompatActivity() {
         splashFading = false
     }
 
-    private fun panelHttpReady(url: String): Boolean {
+    private fun panelHttpReady(origin: String): Boolean {
         return try {
-            val probe = url.trimEnd('/') + "/api/system/status"
+            val probe = origin.trimEnd('/') + "/api/system/status"
             val conn = URL(probe).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             try {
                 conn.connectTimeout = 600
@@ -438,15 +446,15 @@ class MainActivity : AppCompatActivity() {
             if (pollStartedAt == 0L) pollStartedAt = SystemClock.elapsedRealtime()
             val elapsed = SystemClock.elapsedRealtime() - pollStartedAt
             if (elapsed > 45_000L) showSplashWaiting(timeout = true)
-            val url = panelUrl()
+            val origin = panelOrigin()
             val task = this
             probeExecutor.execute {
-                val ready = url.startsWith("http://") && running && panelHttpReady(url)
+                val ready = origin.startsWith("http://") && running && panelHttpReady(origin)
                 web.post {
                     if (isDestroyed || startedLoad || loadedPanel) return@post
                     if (ready) {
                         startedLoad = true
-                        web.loadUrl(url)
+                        web.loadUrl("$origin/index.html")
                     } else {
                         web.postDelayed(task, 300)
                     }
