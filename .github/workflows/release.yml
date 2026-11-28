@@ -10,6 +10,10 @@ env:
   NODE_VERSION: '26.x'
   # Keep the vcpkg executable aligned with server/vcpkg.json's builtin-baseline.
   VCPKG_BASELINE: '44819aa2a6c10e56065e2b0330e7d6c89d1d2574'
+  # Dice-Next android talks to CatOfficial's android protocol layer (httpsSend /
+  # qqPortrait). CatOfficial no longer ships an APK, but desktop jobs on this
+  # branch still need those headers. main keeps cloning CatOfficial main.
+  CATOFFICIAL_REF: ${{ github.ref_name == 'android' && 'android' || 'main' }}
 
 # Builds are serialized so a successful run can persist its number before the
 # next run calculates its own number.
@@ -54,8 +58,10 @@ jobs:
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
           for repo in onedice-cpp-lib dicescript-c-lib CatOfficial; do
+            extra=()
+            if [ "$repo" = CatOfficial ]; then extra=(--branch "$CATOFFICIAL_REF"); fi
             for attempt in 1 2 3; do
-              if git clone --depth 1 "https://github.com/DiceZone/${repo}.git" "$repo"; then break; fi
+              if git clone --depth 1 "${extra[@]}" "https://github.com/DiceZone/${repo}.git" "$repo"; then break; fi
               if [ "$attempt" = 3 ]; then exit 1; fi
               sleep 15
             done
@@ -245,7 +251,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
           for attempt in 1 2 3; do
             rm -rf CatOfficial
-            if git clone --depth 1 https://github.com/DiceZone/CatOfficial.git CatOfficial; then
+            if git clone --depth 1 --branch "$CATOFFICIAL_REF" https://github.com/DiceZone/CatOfficial.git CatOfficial; then
               break
             fi
             echo "CatOfficial clone failed (attempt $attempt), retrying in 15s" >&2
@@ -388,7 +394,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
           for attempt in 1 2 3; do
             rm -rf CatOfficial
-            if git clone --depth 1 https://github.com/DiceZone/CatOfficial.git CatOfficial; then
+            if git clone --depth 1 --branch "$CATOFFICIAL_REF" https://github.com/DiceZone/CatOfficial.git CatOfficial; then
               break
             fi
             echo "CatOfficial clone failed (attempt $attempt), retrying in 15s" >&2
@@ -511,7 +517,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
           for attempt in 1 2 3; do
             rm -rf CatOfficial
-            if git clone --depth 1 https://github.com/DiceZone/CatOfficial.git CatOfficial; then
+            if git clone --depth 1 --branch "$CATOFFICIAL_REF" https://github.com/DiceZone/CatOfficial.git CatOfficial; then
               break
             fi
             echo "CatOfficial clone failed (attempt $attempt), retrying in 15s" >&2
@@ -645,11 +651,7 @@ jobs:
           }
           clone_repo onedice-cpp-lib onedice-cpp-lib
           clone_repo dicescript-c-lib dicescript-c-lib
-          if [ "${{ github.ref_name }}" = android ]; then
-            clone_repo CatOfficial CatOfficial android
-          else
-            clone_repo CatOfficial CatOfficial
-          fi
+          clone_repo CatOfficial CatOfficial "$CATOFFICIAL_REF"
           clone_repo Dice-Next-Doc docs
       - uses: actions/download-artifact@v4
         with:
