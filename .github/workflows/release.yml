@@ -728,6 +728,11 @@ jobs:
           rm -rf "$assets"
           mkdir -p "$assets/web/dist"
           cp -a "$DICENEXT_WEB_ROOT/dist/." "$assets/web/dist/"
+          [[ -f "$assets/web/dist/index.html" && -d "$assets/web/dist/assets" ]] || {
+            echo "WebUI dist was not staged into Android assets" >&2
+            ls -la "$DICENEXT_WEB_ROOT" "$DICENEXT_WEB_ROOT/dist" "$assets/web/dist" >&2 || true
+            exit 1
+          }
           cp -a server/i18n "$assets/i18n"
           cp -a server/resources/default-data/decks "$assets/decks"
           cp -a server/card-templates "$assets/card-templates"

@@ -3922,22 +3922,33 @@ static int realMain(int argc, char* argv[]) {
 
     // Static file serving — serve web/dist/ as document root
     namespace fs = std::filesystem;
-    std::string webRoot = "./web/dist";
-    // Also try relative to executable path
-    if (!fs::exists(webRoot)) {
-        webRoot = "../web/dist";
-    }
-    if (fs::exists(webRoot)) {
+    auto hasFrontend = [](const fs::path& dir) {
+        std::error_code ec;
+        return fs::is_regular_file(dir / "index.html", ec);
+    };
+    fs::path webDir = "web/dist";
+    if (!hasFrontend(webDir)) webDir = "../web/dist";
+    const std::string webRoot = dnx_u8str(webDir);
+    if (hasFrontend(webDir)) {
         app.setDocumentRoot(webRoot);
+        app.setImplicitPageEnable(true);
+        app.setImplicitPage("index.html");
         app.setStaticFilesCacheTime(0);
         DICE_LOG_DEBUG_M("管理面板", "前端资源目录为「{}」。", webRoot);
+        const std::string indexFile = dnx_u8str(webDir / "index.html");
+        app.registerHandler("/", [indexFile](const drogon::HttpRequestPtr&,
+                std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+            auto response = drogon::HttpResponse::newFileResponse(indexFile);
+            response->addHeader("Cache-Control", "no-cache");
+            cb(response);
+        }, {drogon::Get, drogon::Head});
     } else {
         DICE_LOG_WARN_M("管理面板", "前端资源目录「{}」不存在，请检查安装包是否完整。", webRoot);
     }
 
     // drogon 只按扩展名白名单提供静态文件，默认不含 json：manifest.json 一直被拒绝，
     // 浏览器因此从不提供「安装为应用」。单独以标准 MIME 提供清单，不放开其他 .json。
-    if (fs::exists(webRoot)) {
+    if (hasFrontend(webDir)) {
         const std::string manifestFile = webRoot + "/manifest.json";
         app.registerHandler("/manifest.json", [manifestFile](const drogon::HttpRequestPtr&,
                 std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
