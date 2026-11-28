@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
@@ -171,9 +172,7 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.mediaPlaybackRequiresUserGesture = false
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
-            }
+            disableForcedPageDarkening(this)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             setBackgroundColor(SPLASH_BG)
@@ -191,6 +190,7 @@ class MainActivity : AppCompatActivity() {
                     pushInsetsToWeb()
                     view?.evaluateJavascript(THEME_SYNC_SCRIPT, null)
                     view?.evaluateJavascript(DROP_SW_SCRIPT, null)
+                    notifyWebUiMode()
                     revealPanelIfReady(view)
                 }
 
@@ -254,6 +254,7 @@ class MainActivity : AppCompatActivity() {
             settings.allowContentAccess = false
             settings.domStorageEnabled = false
             settings.databaseEnabled = false
+            disableForcedPageDarkening(this)
             addJavascriptInterface(SplashBridge(), "Splash")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
@@ -482,6 +483,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun disableForcedPageDarkening(view: WebView) {
+        val settings = view.settings
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
+        }
+        @Suppress("DEPRECATION")
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            WebSettingsCompat.setForceDark(settings, WebSettingsCompat.FORCE_DARK_OFF)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        notifyWebUiMode()
+    }
+
+    private fun notifyWebUiMode() {
+        if (!::web.isInitialized) return
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        web.evaluateJavascript(
+            "(function(){try{window.dispatchEvent(new CustomEvent('dicenext-uimode',{detail:{night:${if (night) "true" else "false"}}}));}catch(e){}})()",
+            null,
+        )
+    }
+
     private fun applySystemChrome(dark: Boolean) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
@@ -631,9 +658,8 @@ class MainActivity : AppCompatActivity() {
               if (window.__dicenextThemeSync) return;
               window.__dicenextThemeSync = true;
               function sync(){
-                try {
-                  DiceNext.setDark(document.documentElement.classList.contains('dark'));
-                } catch (e) {}
+                var dark = document.documentElement.classList.contains('dark');
+                try { DiceNext.setDark(dark); } catch (e) {}
               }
               sync();
               new MutationObserver(sync).observe(document.documentElement, {attributes:true, attributeFilter:['class']});
