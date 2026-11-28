@@ -24,6 +24,17 @@ class ReleaseTargetsTests(unittest.TestCase):
                 self.assertLess(smoke, steps.index("uses: actions/upload-artifact@v4"))
                 self.assertIn("uses: actions/setup-node@", steps[:smoke])
 
+    def test_android_apk_is_uploaded_without_a_zip_wrapper(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        android = workflow.split("  android:", 1)[1].split("  release:", 1)[0]
+        self.assertIn("uses: actions/upload-artifact@v7", android)
+        self.assertIn("archive: false", android)
+        self.assertIn("path: main/release/DiceNext-android.apk", android)
+        release = workflow.split("  release:", 1)[1]
+        self.assertIn("uses: actions/download-artifact@v8", release)
+        self.assertIn("artifacts/DiceNext-android-arm64/*.apk", release)
+
     def test_macos_builds_manager_core_and_mcp_probe(self):
         root = pathlib.Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
