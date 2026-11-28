@@ -770,10 +770,13 @@ jobs:
           (cd android && ./gradlew --no-daemon assembleRelease)
           mkdir -p release
           cp -f android/app/build/outputs/apk/release/app-release.apk release/DiceNext-android.apk
-      - uses: actions/upload-artifact@v4
+      # archive: false so the Actions UI / gh run download yield the APK itself,
+      # not DiceNext-android-arm64.zip wrapping it. The artifact name becomes
+      # the filename; `name:` is ignored.
+      - uses: actions/upload-artifact@v7
         with:
-          name: DiceNext-android-arm64
           path: main/release/DiceNext-android.apk
+          archive: false
           if-no-files-found: error
       - name: Upload build diagnostics
         if: failure()
@@ -820,13 +823,30 @@ jobs:
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
           printf 'base_counter=%s\n' "$counter" >> "$GITHUB_OUTPUT"
           printf 'tag=v%s-beta.%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Verify release assets
         shell: bash
         run: |
           set -euo pipefail
+          if [[ '${{ needs.android.result }}' == success ]]; then
+            mkdir -p artifacts/DiceNext-android-arm64
+            dest=artifacts/DiceNext-android-arm64/DiceNext-android.apk
+            if [[ -f "$dest" ]]; then
+              :
+            elif [[ -f artifacts/DiceNext-android.apk ]]; then
+              mv artifacts/DiceNext-android.apk "$dest"
+            elif [[ -f artifacts/DiceNext-android.apk/DiceNext-android.apk ]]; then
+              mv artifacts/DiceNext-android.apk/DiceNext-android.apk "$dest"
+              rmdir artifacts/DiceNext-android.apk 2>/dev/null || true
+            else
+              echo '::error::Missing DiceNext-android.apk after artifact download' >&2
+              find artifacts -maxdepth 3 -print >&2 || true
+              exit 1
+            fi
+            [[ -s "$dest" ]] || { echo '::error::Android APK is empty' >&2; exit 1; }
+          fi
           declare -A expected=(
             [DiceNext-linux-amd64]='*.tar.gz'
             [DiceNext-linux-arm64]='*.tar.gz'

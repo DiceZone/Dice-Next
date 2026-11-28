@@ -746,6 +746,9 @@ UpdateService::Settings UpdateService::settings() const {
     if (result.action != "notify" && result.action != "download" && result.action != "install")
         result.action = "notify";
     if (container_.detected && result.action != "notify") result.action = "notify";
+#if defined(__ANDROID__)
+    if (result.action == "install") result.action = "download";
+#endif
     if (result.source != "auto" && result.source != "direct" &&
         result.source != "mirror" && result.source != "custom")
         result.source = "auto";
@@ -1001,6 +1004,9 @@ bool UpdateService::updateSettings(const Json& values, std::string& error) {
                 error = "automatic installation requires the Dice!Next package manager (dice-next.exe or start.sh)";
                 return false;
             }
+#if defined(__ANDROID__)
+            if (next.action == "install") next.action = "download";
+#endif
         }
         if (values.contains("source")) {
             if (!values["source"].is_string()) {
@@ -1156,12 +1162,14 @@ bool UpdateService::requestManualRestart(std::string& error) {
         }
         // The explicit endpoint coordinates a ready package with the worker.
         // Other starts use the persisted launcher permission for the same policy.
+#if !defined(__ANDROID__)
         if (!isBusyLocked() && settings().action == "install" && installSupported() &&
             fs::is_directory(fs::path("updates") / "pending")) {
             if (!queueJobLocked(Job::install, "installing", error)) return false;
             scheduledInstallJob_ = false;
             return true;
         }
+#endif
     }
     if (!restart_) { error = "restart callback is not available"; return false; }
     try { restart_(); return true; }
@@ -2129,12 +2137,14 @@ void UpdateService::doDownload() {
         if (!reconcilePendingLocked(current, pendingError, true)) {
             phase_ = "error";
             error_ = pendingError;
+#if !defined(__ANDROID__)
         } else if (current.action == "install" && !current.scheduledInstall && installSupported()) {
             phase_ = "installing";
             job_ = Job::install;
             scheduledInstallJob_ = false;
             installQueued = true;
             wake_.notify_all();
+#endif
         }
     }
 
