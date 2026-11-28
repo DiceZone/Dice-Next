@@ -1,0 +1,58 @@
+name: Prepare Windows backend test executables
+description: Configure a fresh CTest tree and reuse only an exact-match test runtime.
+inputs:
+  triplet:
+    description: vcpkg target triplet
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Configure tests
+      shell: pwsh
+      working-directory: main
+      env:
+        TEST_TRIPLET: ${{ inputs.triplet }}
+      run: |
+        cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DDICENEXT_MSVC_COMPILE_PROCESSES=4 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=$env:TEST_TRIPLET -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$env:VCPKG_ROOT/installed"
+        if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+    - name: Identify exact build inputs
+      id: identity
+      continue-on-error: true
+      shell: bash
+      env:
+        TEST_TRIPLET: ${{ inputs.triplet }}
+      run: python main/.github/scripts/windows_test_runtime.py key >> "$GITHUB_OUTPUT"
+    - name: Restore exact test runtime
+      id: restore
+      if: steps.identity.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.identity.outputs.key }}
+        path: windows-test-bundle
+    - name: Validate and install cached runtime
+      id: install
+      if: steps.restore.outputs.cache-hit == 'true'
+      continue-on-error: true
+      shell: bash
+      run: python main/.github/scripts/windows_test_runtime.py install
+    - name: Compile tests on miss
+      if: steps.install.outcome != 'success'
+      shell: pwsh
+      working-directory: main
+      run: |
+        cmake --build server/build --config Release --target dice-next-tests --parallel 1
+        if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
+    - name: Collect Windows test runtime
+      id: pack
+      if: github.ref == 'refs/heads/main' && steps.identity.outputs.key != '' && steps.restore.outcome == 'success' && steps.restore.outputs.cache-hit != 'true'
+      continue-on-error: true
+      shell: bash
+      run: python main/.github/scripts/windows_test_runtime.py pack
+    - name: Save exact test runtime
+      if: steps.pack.outcome == 'success'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.identity.outputs.key }}
+        path: windows-test-bundle

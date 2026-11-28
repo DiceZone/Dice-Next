@@ -1,0 +1,46 @@
+name: Precompile Windows backend tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'tools/**'
+      - '.github/actions/**'
+      - '.github/scripts/**'
+      - '.github/workflows/prewarm-windows-tests.yml'
+      - '.github/workflows/release.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: prewarm-windows-tests-main
+  cancel-in-progress: true
+
+jobs:
+  precompile:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: main
+          persist-credentials: false
+      - uses: ./main/.github/actions/checkout-test-engines
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.x'
+          check-latest: true
+      - name: Install locked MCP test clients
+        working-directory: main/tools/mcp-interop
+        run: npm ci --ignore-scripts
+      - id: dependencies
+        shell: bash
+        run: python -c "import json; print('baseline=' + json.load(open('main/server/vcpkg.json'))['builtin-baseline'])" >> "$GITHUB_OUTPUT"
+      - uses: ./main/.github/actions/setup-vcpkg
+        with:
+          triplet: x64-windows
+          baseline: ${{ steps.dependencies.outputs.baseline }}
+      - uses: ./main/.github/actions/windows-test-runtime
+        with:
+          triplet: x64-windows

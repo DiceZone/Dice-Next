@@ -1,0 +1,20 @@
+name: Checkout backend test dependencies
+description: Fetch the three sibling repositories used by the backend tests.
+runs:
+  using: composite
+  steps:
+    - name: Checkout expression engines
+      shell: bash
+      run: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+        for repo in onedice-cpp-lib dicescript-c-lib CatOfficial; do
+          extra=()
+          if [ "$repo" = CatOfficial ]; then extra=(--branch "${CATOFFICIAL_REF:-main}"); fi
+          for attempt in 1 2 3; do
+            if git clone --depth 1 "${extra[@]}" "https://github.com/DiceZone/${repo}.git" "$repo"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 15
+          done
+          [ -d "$repo/.git" ] || exit 1
+        done

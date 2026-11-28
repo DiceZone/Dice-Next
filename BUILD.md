@@ -32,6 +32,10 @@ npm run build   # → dist（由主程序打包脚本带入安装包）
 
 ## 打包发布
 
+GitHub Release 仍会在 Windows 和 Linux 实际运行完整后端测试。为减少等待，`main` 上的后端、工具或相关 CI 改动会提前编译 Windows 测试程序；连续推送时只保留最新的预编译任务。它不打包、不发布，也不会阻塞 Release。
+
+Release 的 Windows 测试作业始终重新配置 CMake。仅当源码、实际检出的三个模块、vcpkg 依赖、编译器、运行器镜像和工作路径匹配时，才复用测试程序及其 DLL、curl 等运行文件。可在 `Prepare Windows test executables` 下查看结果：`Validate and install cached runtime` 成功表示命中；预编译尚未完成、缓存过期或校验失败时走 `Compile tests on miss`。两条路径随后都执行 `Run backend tests`，不会复用上一次的测试结果。
+
 ```sh
 powershell -File package.ps1
 ```

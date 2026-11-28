@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 60
     env:
       # Linux compiles through ccache; Windows (MSVC) cannot cache precompiled-
-      # header compilations, so it relies on the precompiled header alone.
+      # header compilations, so it reuses exact test runtimes or builds with PCH.
       # No CCACHE_BASEDIR: it rewrites __FILE__ to relative paths, and tests
       # locate server/i18n from __FILE__.
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -53,20 +53,7 @@ jobs:
         with:
           path: main
       - name: Checkout expression engines
-        shell: bash
-        run: |
-          set -euo pipefail
-          export GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
-          for repo in onedice-cpp-lib dicescript-c-lib CatOfficial; do
-            extra=()
-            if [ "$repo" = CatOfficial ]; then extra=(--branch "$CATOFFICIAL_REF"); fi
-            for attempt in 1 2 3; do
-              if git clone --depth 1 "${extra[@]}" "https://github.com/DiceZone/${repo}.git" "$repo"; then break; fi
-              if [ "$attempt" = 3 ]; then exit 1; fi
-              sleep 15
-            done
-            [ -d "$repo/.git" ] || exit 1
-          done
+        uses: ./main/.github/actions/checkout-test-engines
       - name: Test Release automation
         shell: bash
         working-directory: main
@@ -101,25 +88,16 @@ jobs:
         with:
           triplet: ${{ matrix.triplet }}
           baseline: ${{ env.VCPKG_BASELINE }}
-      - name: Configure tests (Windows)
+      - name: Prepare Windows test executables
         if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: main
-        run: |
-          cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DDICENEXT_MSVC_COMPILE_PROCESSES=4 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$env:VCPKG_ROOT/installed"
-          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+        uses: ./main/.github/actions/windows-test-runtime
+        with:
+          triplet: ${{ matrix.triplet }}
       - name: Configure tests (Linux)
         if: runner.os == 'Linux'
         working-directory: main
         run: |
           cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$VCPKG_ROOT/installed" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-      - name: Compile tests (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: main
-        run: |
-          cmake --build server/build --config Release --target dice-next-tests --parallel 1
-          if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
       - name: Compile tests (Linux)
         if: runner.os == 'Linux'
         working-directory: main
