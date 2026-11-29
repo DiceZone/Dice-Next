@@ -30,6 +30,7 @@
 #include <cmath>
 #include <limits>
 #include "../common/legacy_conf_value.h"
+#include "gb18030_decode.h"
 #include <nlohmann/json.hpp>
 
 #if defined(_WIN32)
@@ -53,32 +54,39 @@ namespace dice::legacy2 {
 /// 旧版 Dice! 存下的群名、昵称里会有 emoji 这类四字节字符（2026-10-17 B03 46230 的群名
 /// 「弃约社会🛰️」），按 GBK 解会让整份群配置判为无法读取。
 inline std::string gbkToUtf8(const std::string& gbk) {
-#if defined(_WIN32)
     if (gbk.empty()) return gbk;
+#if defined(_WIN32)
     constexpr UINT kGb18030 = 54936;
     int wlen = MultiByteToWideChar(kGb18030, MB_ERR_INVALID_CHARS, gbk.data(), (int)gbk.size(), nullptr, 0);
-    if (wlen <= 0) throw std::runtime_error("invalid GBK text in legacy data");
-    std::wstring w(wlen, L'\0');
-    MultiByteToWideChar(kGb18030, MB_ERR_INVALID_CHARS, gbk.data(), (int)gbk.size(), w.data(), wlen);
-    int u8 = WideCharToMultiByte(65001, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
-    if (u8 <= 0) throw std::runtime_error("cannot encode legacy text as UTF-8");
-    std::string out(u8, '\0');
-    WideCharToMultiByte(65001, 0, w.data(), wlen, out.data(), u8, nullptr, nullptr);
-    return out;
+    if (wlen > 0) {
+        std::wstring w(wlen, L'\0');
+        MultiByteToWideChar(kGb18030, MB_ERR_INVALID_CHARS, gbk.data(), (int)gbk.size(), w.data(), wlen);
+        int u8 = WideCharToMultiByte(65001, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
+        if (u8 > 0) {
+            std::string out(u8, '\0');
+            WideCharToMultiByte(65001, 0, w.data(), wlen, out.data(), u8, nullptr, nullptr);
+            return out;
+        }
+    }
 #elif defined(__APPLE__) || defined(__linux__)
-    if (gbk.empty()) return gbk;
     iconv_t converter = iconv_open("UTF-8", "GB18030");
-    if (converter == reinterpret_cast<iconv_t>(-1)) throw std::runtime_error("GBK converter unavailable");
-    std::string out(gbk.size() * 4 + 8, '\0');
-    char* input = const_cast<char*>(gbk.data()); size_t inputLeft = gbk.size();
-    char* output = out.data(); size_t outputLeft = out.size();
-    const size_t converted = iconv(converter, &input, &inputLeft, &output, &outputLeft);
-    iconv_close(converter);
-    if (converted == static_cast<size_t>(-1) || inputLeft) throw std::runtime_error("invalid GBK text in legacy data");
-    out.resize(out.size() - outputLeft); return out;
-#else
-    throw std::runtime_error("GBK conversion unsupported on this platform");
+    if (converter == reinterpret_cast<iconv_t>(-1)) converter = iconv_open("UTF-8", "GBK");
+    if (converter == reinterpret_cast<iconv_t>(-1)) converter = iconv_open("UTF-8", "CP936");
+    if (converter != reinterpret_cast<iconv_t>(-1)) {
+        std::string out(gbk.size() * 4 + 8, '\0');
+        char* input = const_cast<char*>(gbk.data()); size_t inputLeft = gbk.size();
+        char* output = out.data(); size_t outputLeft = out.size();
+        const size_t converted = iconv(converter, &input, &inputLeft, &output, &outputLeft);
+        iconv_close(converter);
+        if (converted != static_cast<size_t>(-1) && inputLeft == 0) {
+            out.resize(out.size() - outputLeft);
+            return out;
+        }
+    }
 #endif
+    std::string out;
+    if (gb18030ToUtf8(gbk, out)) return out;
+    throw std::runtime_error("invalid GBK text in legacy data");
 }
 
 /// One deserialized AttrVar value (we keep the kinds cards/users actually use).

@@ -1782,6 +1782,20 @@ private:
     }
 
     static std::string hexDigest(const std::string& data, const EVP_MD* md) { return catofficial::media::hexDigest(data, md); }
+    static std::string materialEtag(std::string etag, const std::string& md5) {
+        auto notSpace = [](unsigned char c) { return !std::isspace(c); };
+        while (!etag.empty() && !notSpace(static_cast<unsigned char>(etag.front()))) etag.erase(etag.begin());
+        while (!etag.empty() && !notSpace(static_cast<unsigned char>(etag.back()))) etag.pop_back();
+        if (etag.size() >= 2 && (etag[0] == 'W' || etag[0] == 'w') && etag[1] == '/') etag.erase(0, 2);
+        while (!etag.empty() && !notSpace(static_cast<unsigned char>(etag.front()))) etag.erase(etag.begin());
+        if (etag.size() >= 2 && etag.front() == '"' && etag.back() == '"') etag = etag.substr(1, etag.size() - 2);
+        std::transform(etag.begin(), etag.end(), etag.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        // httpsSend 以前不回传响应头，ETag 为空。COS 简单 PUT 的 ETag 就是对象 MD5；
+        // 头缺失时用本地 MD5 完成上传，与 CatOfficial 面板一致。
+        return etag.empty() ? md5 : etag;
+    }
     using ParsedUrl = catofficial::media::ParsedUrl;
     static bool parseUrl(const std::string& url, ParsedUrl& out) { return catofficial::media::parseUrl(url, out); }
     static drogon::HttpClientPtr clientFor(const std::string& host, uint16_t port, bool tls) { return catofficial::media::clientFor(host, port, tls); }
@@ -1830,6 +1844,9 @@ private:
             request->setPathEncode(false);
             request->setPath(url.query.empty() ? url.path : url.path + "?" + url.query);
             request->setContentTypeString(mime);
+            // COS 预签名会校验 Content-Type。只 setContentTypeString 时 httpsSend
+            // 可能丢掉 image/*，缺头就会 HTTP 403。
+            request->addHeader("Content-Type", mime);
             request->addHeader("Host", url.host);
             request->setBody(std::move(bytes));
             auto finish = [self, uploadId, md5, generation, cb = std::move(cb)](
@@ -1845,10 +1862,12 @@ private:
                         "图片直传失败（" + detail + "），请重新上传。"));
                     return;
                 }
-                auto etag = response->getHeader("etag");
-                if (etag.size() == 34 && etag.front() == '"' && etag.back() == '"') etag = etag.substr(1, 32);
-                std::transform(etag.begin(), etag.end(), etag.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (etag != md5) { cb(apiResult(false, 0, "上传返回的图片摘要不匹配。")); return; }
+                const auto etag = materialEtag(response->getHeader("etag"), md5);
+                if (etag != md5) {
+                    DICE_LOG_WARN("QQOfficial '{}': 素材 ETag {} 与本地 MD5 {} 不一致",
+                        self->name(), etag, md5);
+                    cb(apiResult(false, 0, "上传返回的图片摘要不匹配。")); return;
+                }
                 if (self->stopping_ || self->nameGeneration_ != generation) { cb(apiResult(false, 0, "账号已变更，上传已取消。")); return; }
                 self->officialApi(drogon::Post, "/v2/media-images/complete", {{"upload_id", uploadId}, {"md5", etag}}, std::move(cb));
             };

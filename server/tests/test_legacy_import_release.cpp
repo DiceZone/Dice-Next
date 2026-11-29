@@ -442,6 +442,16 @@ TEST(LegacyGbk, FourByteGb18030EmojiInGroupNamesDecodes) {
               "\xE5\xBC\x83\xE7\xBA\xA6\xE7\xA4\xBE\xE4\xBC\x9A\xF0\x9F\x9B\xB0\xEF\xB8\x8F");
 }
 
+TEST(LegacyGbk, BuiltinDecoderReadsPluginFilenamesAndPercentEscapes) {
+    std::string out;
+    ASSERT_TRUE(dice::legacy2::gb18030ToUtf8("\xB5\xE3\xB8\xF8", out));
+    ASSERT_EQ(out, "点给");
+    ASSERT_TRUE(dice::legacy2::gb18030ToUtf8("\xBD\xA3\xCA\xC0\xBD\xE7", out));
+    ASSERT_EQ(out, "剑世界");
+    ASSERT_EQ(dice::legacy2::decodeLegacyName("%B5%E3%B8%F8"), "点给");
+    ASSERT_EQ(dice::legacy2::decodeLegacyName("%BD%A3%CA%C0%BD%E7.lua"), "剑世界.lua");
+}
+
 TEST(LegacyGbk, PlainGbkIsUnchangedAndGarbageStillFails) {
     ASSERT_EQ(dice::legacy2::gbkToUtf8("\xD2\xD1\xC8\xEB\xC8\xBA"), "\xE5\xB7\xB2\xE5\x85\xA5\xE7\xBE\xA4");  // 已入群
     ASSERT_EQ(dice::legacy2::gbkToUtf8("Room NO.9"), "Room NO.9");

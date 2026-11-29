@@ -511,8 +511,13 @@ inline bool stageRestoreArchive(const fs::path& archive, std::string& error) {
     if (!manifestSeen) { error = "备份缺少 manifest.json"; return false; }
     fs::path stage = "restore-pending"; fs::remove_all(stage, ec); fs::create_directories(stage, ec);
     if (ec) { error = ec.message(); return false; }
-    if (runArchive(archiveExtractCommand(archive, stage)).exitCode != 0) {
-        error = "无法解压备份文件"; fs::remove_all(stage, ec); return false;
+    {
+        const dice::proc::Result extracted = runArchive(archiveExtractCommand(archive, stage));
+        if (extracted.exitCode != 0) {
+            error = extracted.output.empty() ? "无法解压备份文件" : extracted.output;
+            fs::remove_all(stage, ec);
+            return false;
+        }
     }
     // M4: 解压后二次校验——落盘真实路径必须位于暂存目录内（防 zip-slip 绕过字符串校验）。
     {

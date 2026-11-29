@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -18,18 +21,19 @@ import java.io.File
 import kotlin.concurrent.thread
 
 /**
- * 前台服务里跑 C++ 核心。适配器连接挂在这个进程上，
- * 所以必须常驻，否则一进后台 Android 会把骰子一起杀掉。
+ * 前台服务里跑 C++ 核心。适配器长连接挂在这个进程上，
+ * 所以必须常驻；厂商仍可能冻网或杀进程，被杀后靠 START_STICKY 和闹钟拉起。
  */
 class CoreService : Service() {
     companion object {
-        const val CHANNEL_ID = "dicenext-core"
+        const val CHANNEL_ID = "dicenext-core-v2"
         const val NOTIFICATION_ID = 1
         const val RESTART_EXIT = 42
     }
 
     private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -41,6 +45,8 @@ class CoreService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+        bindNetwork()
+        KeepAlive.scheduleWatchdog(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -75,14 +81,53 @@ class CoreService : Service() {
                 }
             }
         }
+        KeepAlive.scheduleWatchdog(this)
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        KeepAlive.ensureService(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        unbindNetwork()
         if (Native.available) Native.stop()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         super.onDestroy()
+    }
+
+    private fun bindNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {}
+            override fun onLost(network: Network) {}
+        }
+        networkCallback = cb
+        try {
+            cm.requestNetwork(request, cb)
+        } catch (_: Exception) {
+            try {
+                cm.registerDefaultNetworkCallback(cb)
+            } catch (_: Exception) {
+                networkCallback = null
+            }
+        }
+    }
+
+    private fun unbindNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        networkCallback?.let {
+            try {
+                cm.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
     }
 
     private fun notification(): Notification {
@@ -96,7 +141,16 @@ class CoreService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(launch)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(
+                R.drawable.ic_notification,
+                getString(R.string.keep_alive_open),
+                KeepAlive.settingsPending(this),
+            )
             .build()
     }
 }

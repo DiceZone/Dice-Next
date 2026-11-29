@@ -20,8 +20,11 @@ class App : Application() {
             val channel = NotificationChannel(
                 CoreService.CHANNEL_ID,
                 getString(R.string.notification_channel),
-                NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_DEFAULT,
             )
+            channel.setShowBadge(false)
+            channel.setSound(null, null)
+            channel.enableVibration(false)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         AssetPack.sync(this)

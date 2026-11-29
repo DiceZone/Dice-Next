@@ -1,6 +1,9 @@
 #include "card_deck.h"
 #include "../../common/logger.h"
 #include "../../common/message_break.h"
+#include "../../storage/legacy_import_resources.h"
+#include "../../storage/legacy_dice2.h"
+#include "../../storage/gb18030_decode.h"
 
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -8,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <iterator>
 #include <vector>
 #include <limits>
 
@@ -126,7 +130,49 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
     }
     // 文件名转 UTF-8：Windows 上 path::string() 返回系统 ANSI 码页(中文系统=GBK)，
     // 直接进 JSON/日志会变方块问号；u8string() 才是 UTF-8（测试机 Win2016 复现）。
-    auto u8name = [](const fs::path& p) { auto u = p.u8string(); return std::string(u.begin(), u.end()); };
+    auto u8name = [](const fs::path& p) { return migration_resources::utf8(p.filename()); };
+    dice::legacy2::repairEncodedNames(d);
+    auto repairPath = [&](fs::path path) {
+        const auto name = u8name(path);
+        if (migration_resources::validUtf8(name)) {
+            const auto decoded = dice::legacy2::decodeLegacyName(name);
+            if (!decoded.empty() && decoded != name) {
+                const auto dest = path.parent_path() / migration_resources::fromUtf8(decoded);
+                std::error_code renameEc;
+                if (!fs::exists(dest, renameEc) && !renameEc) fs::rename(path, dest, renameEc);
+                if (!renameEc && fs::exists(dest)) return dest;
+            }
+            return path;
+        }
+        try {
+            const auto dest = path.parent_path() / migration_resources::fromUtf8(legacy2::gbkToUtf8(name));
+            std::error_code ec;
+            if (!fs::exists(dest, ec) && !ec) fs::rename(path, dest, ec);
+            if (!ec && fs::exists(dest)) return dest;
+        } catch (const std::exception& e) {
+            DICE_LOG_WARN("牌堆文件「{}」文件名不是 UTF-8：{}", name, e.what());
+        }
+        return path;
+    };
+    auto parseDeckJson = [](const fs::path& path, json& j) {
+        std::ifstream in(path, std::ios::binary);
+        std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (text.empty()) return false;
+        auto tryParse = [&](const std::string& body) {
+            j = json::parse(body);
+            return j.is_object();
+        };
+        try { return tryParse(text); } catch (const std::exception&) {
+            if (migration_resources::validUtf8(text)) return false;
+            try {
+                text = legacy2::gbkToUtf8(text);
+                if (!tryParse(text)) return false;
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                if (out) out.write(text.data(), static_cast<std::streamsize>(text.size()));
+                return true;
+            } catch (const std::exception&) { return false; }
+        }
+    };
     std::vector<fs::directory_entry> entries;
     for (const auto& entry : fs::directory_iterator(d)) entries.push_back(entry);
     std::sort(entries.begin(), entries.end(), [&](const auto& lhs, const auto& rhs) {
@@ -135,10 +181,10 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
     int count = 0;
     for (const auto& entry : entries) {
         if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        const auto path = repairPath(entry.path());
         try {
-            std::ifstream in(entry.path());
-            json j; in >> j;
-            if (!j.is_object()) continue;
+            json j;
+            if (!parseDeckJson(path, j)) continue;
             for (auto it = j.begin(); it != j.end(); ++it) {
                 if (!it.value().is_array()) continue;
                 Deck cards;
@@ -146,13 +192,13 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
                     if (c.is_string()) cards.push_back(c.get<std::string>());
                 if (!cards.empty()) {
                     decks_->put(it.key(), std::move(cards));
-                    sourceFiles_[it.key()] = {u8name(entry.path().filename()), bundled};
+                    sourceFiles_[it.key()] = {u8name(path), bundled};
                     ++count;
                 }
             }
-            DICE_LOG_DEBUG("已读取牌堆文件「{}」。", u8name(entry.path().filename()));
+            DICE_LOG_DEBUG("已读取牌堆文件「{}」。", u8name(path.filename()));
         } catch (const std::exception& e) {
-            DICE_LOG_WARN("牌堆文件「{}」解析失败，已跳过：{}", u8name(entry.path().filename()), e.what());
+            DICE_LOG_WARN("牌堆文件「{}」解析失败，已跳过：{}", u8name(path.filename()), e.what());
         }
     }
     return count;

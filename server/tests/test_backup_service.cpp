@@ -8,6 +8,10 @@
 #include "test_framework.h"
 #include "../src/service/backup_service.h"
 #include "../src/config/config_manager.h"
+#include "../src/storage/legacy_import_resources.h"
+
+#include <miniz/miniz.h>
+#include <miniz/miniz_zip.h>
 
 #include <filesystem>
 #include <fstream>
@@ -407,6 +411,51 @@ TEST(BackupLock, SerializesBackupRuns) {
     backup::endBackup();
     ASSERT_TRUE(backup::beginBackup());
     backup::endBackup();
+}
+
+TEST(BackupArchive, ExtractsWindowsGbkNamesAndJsonAsUtf8) {
+    RestoreWorkspace f;
+    const std::string gbkFile = std::string("data/") + "\xB5\xF0\xC2\xDE\xC5\xC6.json";  // 塔罗牌.json
+    const std::string gbkJson = std::string("{\"") + "\xB5\xF0\xC2\xDE\xC5\xC6" + "\":[\"a\"]}";
+    mz_zip_archive zip{};
+    ASSERT_TRUE(mz_zip_writer_init_heap(&zip, 0, 0));
+    ASSERT_TRUE(mz_zip_writer_add_mem(&zip, gbkFile.c_str(), gbkJson.data(), gbkJson.size(), MZ_DEFAULT_COMPRESSION));
+    void* raw = nullptr;
+    size_t length = 0;
+    ASSERT_TRUE(mz_zip_writer_finalize_heap_archive(&zip, &raw, &length));
+    {
+        std::ofstream out("gbk.zip", std::ios::binary);
+        out.write(static_cast<char*>(raw), static_cast<std::streamsize>(length));
+    }
+    mz_free(raw);
+    mz_zip_writer_end(&zip);
+    const auto extracted = backup::zipExtract("gbk.zip", "restored");
+    ASSERT_EQ(extracted.exitCode, 0) << extracted.output;
+    const auto expected = fs::path("restored") / "data" / migration_resources::fromUtf8("塔罗牌.json");
+    ASSERT_TRUE(fs::is_regular_file(expected));
+    ASSERT_EQ(readFile(expected), std::string("{\"塔罗牌\":[\"a\"]}"));
+}
+
+TEST(BackupArchive, ExtractsBinaryDeckWithoutTreatingItAsGbkText) {
+    RestoreWorkspace f;
+    const std::string zipBytes = "PK\x03\x04 binary-deck-not-gbk \xFF\xFE\xB5";
+    mz_zip_archive zip{};
+    ASSERT_TRUE(mz_zip_writer_init_heap(&zip, 0, 0));
+    ASSERT_TRUE(mz_zip_writer_add_mem(&zip, "manifest.json", "{}", 2, MZ_DEFAULT_COMPRESSION));
+    ASSERT_TRUE(mz_zip_writer_add_mem(&zip, "data/decks/pack.deck", zipBytes.data(), zipBytes.size(),
+                                      MZ_DEFAULT_COMPRESSION));
+    void* raw = nullptr;
+    size_t length = 0;
+    ASSERT_TRUE(mz_zip_writer_finalize_heap_archive(&zip, &raw, &length));
+    {
+        std::ofstream out("binary-deck.zip", std::ios::binary);
+        out.write(static_cast<char*>(raw), static_cast<std::streamsize>(length));
+    }
+    mz_free(raw);
+    mz_zip_writer_end(&zip);
+    const auto extracted = backup::zipExtract("binary-deck.zip", "restored-deck");
+    ASSERT_EQ(extracted.exitCode, 0) << extracted.output;
+    ASSERT_EQ(readFile(fs::path("restored-deck") / "data" / "decks" / "pack.deck"), zipBytes);
 }
 
 TEST(BackupArchive, InProcessZipRoundtripDoesNotNeedSystemZip) {

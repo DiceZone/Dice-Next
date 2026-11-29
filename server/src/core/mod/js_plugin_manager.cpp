@@ -19,6 +19,7 @@
 #include <drogon/HttpRequest.h>
 #include "common/subprocess.h"
 #include "service/image_resource_service.h"
+#include "storage/gb18030_decode.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -1655,6 +1656,7 @@ int JsPluginManager::loadDirLocked(const std::string& dir) {
     auto scan = [&](const std::string& dstr, bool fromMod) {
         std::error_code e2;
         fs::path d = fs::path(std::u8string(dstr.begin(), dstr.end()));   // UTF-8（规则包中文目录安全）
+        dice::legacy2::repairEncodedNames(d);
         if (!fs::is_directory(d, e2)) return;
         for (auto& e : fs::directory_iterator(d, e2)) {
             if (e2 || !e.is_regular_file() || (e.path().extension() != ".js" && e.path().extension() != ".ts")) continue;
