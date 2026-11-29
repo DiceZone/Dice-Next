@@ -1,6 +1,11 @@
 """Keep selective packaging builds from dropping required executables."""
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 
@@ -34,6 +39,41 @@ class ReleaseTargetsTests(unittest.TestCase):
         release = workflow.split("  release:", 1)[1]
         self.assertIn("uses: actions/download-artifact@v8", release)
         self.assertIn("artifacts/DiceNext-android-arm64/*.apk", release)
+
+    def test_signed_apk_gets_the_same_version_and_build_as_the_release_tag(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8").split("  release:\n", 1)[1]
+
+        def shell_step(name):
+            step = release.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+            return textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+        git_bash = pathlib.Path("C:/Program Files/Git/bin/bash.exe")
+        bash = str(git_bash) if git_bash.is_file() else shutil.which("bash")
+        self.assertIsNotNone(bash, "Release steps require bash")
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = pathlib.Path(temp)
+            server = workspace / "server"
+            server.mkdir()
+            (server / "CMakeLists.txt").write_text("project(dice-next-server VERSION 3.2.1)\n")
+            (server / "build_counter.txt").write_text("3.2:1000\n")
+            artifacts = workspace / "artifacts"
+            artifacts.mkdir()
+            (artifacts / "DiceNext-android.apk").write_bytes(b"signed-apk")
+            for platform in ("linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64", "windows-arm64"):
+                directory = artifacts / f"DiceNext-{platform}"
+                directory.mkdir()
+                (directory / ("app.zip" if platform.startswith("windows") else "app.tar.gz")).touch()
+            subprocess.run([bash, "-c", 'export GITHUB_OUTPUT=build.outputs\n' + shell_step("Calculate release build number")],
+                           cwd=temp, check=True)
+            outputs = dict(line.split("=", 1) for line in (workspace / "build.outputs").read_text().splitlines())
+            self.assertEqual(outputs["tag"], "v3.2.1-beta.1001")
+            self.assertEqual(outputs["apk_name"], "DiceNext-beta-3.2.1-1001.apk")
+            verify = shell_step("Verify release assets").replace("${{ needs.android.result }}", "success")
+            subprocess.run([bash, "-c", verify], cwd=temp, check=True, env={**os.environ, "APK_NAME": outputs["apk_name"]})
+            published, = artifacts.rglob("*.apk")
+            self.assertEqual(published.name, outputs["apk_name"])
+            self.assertEqual(published.read_bytes(), b"signed-apk")
 
     def test_macos_builds_manager_core_and_mcp_probe(self):
         root = pathlib.Path(__file__).resolve().parents[2]

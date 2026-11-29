@@ -801,11 +801,14 @@ jobs:
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
           printf 'base_counter=%s\n' "$counter" >> "$GITHUB_OUTPUT"
           printf 'tag=v%s-beta.%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+          printf 'apk_name=DiceNext-beta-%s-%s.apk\n' "$version" "$build" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Verify release assets
         shell: bash
+        env:
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
         run: |
           set -euo pipefail
           if [[ '${{ needs.android.result }}' == success ]]; then
@@ -824,6 +827,7 @@ jobs:
               exit 1
             fi
             [[ -s "$dest" ]] || { echo '::error::Android APK is empty' >&2; exit 1; }
+            mv -- "$dest" "artifacts/DiceNext-android-arm64/$APK_NAME"
           fi
           declare -A expected=(
             [DiceNext-linux-amd64]='*.tar.gz'
@@ -832,7 +836,7 @@ jobs:
             [DiceNext-windows-arm64]='*.zip'
             [DiceNext-macos-arm64]='*.tar.gz'
           )
-          if [[ '${{ needs.android.result }}' == success ]]; then expected[DiceNext-android-arm64]='*.apk'; fi
+          if [[ '${{ needs.android.result }}' == success ]]; then expected[DiceNext-android-arm64]="$APK_NAME"; fi
           for artifact in "${!expected[@]}"; do
             pattern="artifacts/${artifact}/${expected[$artifact]}"
             if ! compgen -G "$pattern" > /dev/null; then

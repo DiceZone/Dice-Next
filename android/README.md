@@ -29,7 +29,7 @@ Linux / macOS / CI：
 ./scripts/build-android.sh
 ```
 
-产物：`release/DiceNext-android.apk`。
+本地构建产物为 `release/DiceNext-android.apk`。GitHub Release 下载页的文件名包含版本和构建号，例如 `DiceNext-beta-3.0.0-989.apk`。
 
 vcpkg 第一次编 Drogon、Lua、QuickJS 给 Android 会比较久。
 
