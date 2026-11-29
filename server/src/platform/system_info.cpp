@@ -4,9 +4,12 @@
 #include <map>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <fstream>
 #include <sstream>
 #include <mutex>
+#include <cctype>
+#include <cstdlib>
 
 // ─────────────────────────── Windows ───────────────────────────
 #if defined(_WIN32)
@@ -169,6 +172,9 @@ const StaticHw& staticHw() {
 #endif
 
 #if defined(__linux__)
+#include <fcntl.h>
+#include <time.h>
+#include <cstdio>
 // Read /etc/os-release into key→value (values unquoted).
 static std::map<std::string, std::string> osRelease() {
     std::map<std::string, std::string> m;
@@ -208,20 +214,156 @@ static int linuxPhysicalCores() {
     if (phys >= 0 && core >= 0) cores.insert({phys, core});
     return static_cast<int>(cores.size());
 }
-// Aggregate CPU busy% from two /proc/stat samples.
+static std::string readSysfsLine(const char* path) {
+    std::ifstream f(path);
+    std::string line;
+    if (!std::getline(f, line)) return {};
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+#if defined(__ANDROID__)
+static std::string androidProp(const char* key) {
+    char v[PROP_VALUE_MAX]{};
+    if (__system_property_get(key, v) > 0 && v[0]) return v;
+    return {};
+}
+#endif
+static int linuxOnlineCpuCount() {
+    const int parsed = dice::sysinfo::detail::parseCpuListCount(readSysfsLine("/sys/devices/system/cpu/online"));
+    if (parsed > 0) return parsed;
+    const int hw = static_cast<int>(std::thread::hardware_concurrency());
+    return hw > 0 ? hw : 1;
+}
+static int linuxMaxCpuMhz() {
+    for (const char* path : {
+        "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq",
+        "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+    }) {
+        const std::string khz = readSysfsLine(path);
+        if (khz.empty()) continue;
+        const int mhz = static_cast<int>(std::strtol(khz.c_str(), nullptr, 10) / 1000);
+        if (mhz > 0) return mhz;
+    }
+    return 0;
+}
+// /proc files often report size 0; read(2) until EOF rather than trusting ifstream.
+static std::string readSmallFile(const char* path) {
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    std::string out;
+    char buf[512];
+    ssize_t n = 0;
+    while ((n = ::read(fd, buf, sizeof(buf))) > 0) {
+        out.append(buf, static_cast<size_t>(n));
+        if (out.size() > 8192) break;
+    }
+    ::close(fd);
+    while (!out.empty() && (out.back() == '\0' || out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+static uint64_t linuxWallUs() {
+    struct timespec ts{};
+#if defined(CLOCK_BOOTTIME)
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
+#endif
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000ull;
+}
+static uint64_t sumCpuidleUs() {
+    uint64_t total = 0;
+    bool any = false;
+    for (int cpu = 0; cpu < 128; ++cpu) {
+        bool cpuHas = false;
+        for (int state = 0; state < 12; ++state) {
+            char path[96];
+            std::snprintf(path, sizeof(path),
+                "/sys/devices/system/cpu/cpu%d/cpuidle/state%d/time", cpu, state);
+            const std::string line = readSmallFile(path);
+            if (line.empty()) {
+                if (state == 0) break;
+                continue;
+            }
+            char* end = nullptr;
+            const unsigned long long us = std::strtoull(line.c_str(), &end, 10);
+            if (end == line.c_str()) continue;
+            total += static_cast<uint64_t>(us);
+            cpuHas = true;
+            any = true;
+        }
+        if (!cpuHas && cpu > 16) break;
+    }
+    return any ? total : 0;
+}
+static void appendDtCompatibles(std::vector<std::string>& hints) {
+    for (const char* path : {"/sys/firmware/devicetree/base/compatible", "/proc/device-tree/compatible"}) {
+        const std::string data = readSmallFile(path);
+        if (data.empty()) continue;
+        size_t i = 0;
+        while (i < data.size()) {
+            const size_t e = data.find('\0', i);
+            const size_t end = e == std::string::npos ? data.size() : e;
+            if (end > i) hints.emplace_back(data.substr(i, end - i));
+            if (e == std::string::npos) break;
+            i = e + 1;
+        }
+        break;
+    }
+    for (const char* path : {"/sys/firmware/devicetree/base/model", "/proc/device-tree/model"}) {
+        const std::string model = readSmallFile(path);
+        if (!model.empty()) { hints.push_back(model); break; }
+    }
+}
+static dice::sysinfo::detail::CpuTickSample readLinuxCpuTicks(int ncpus) {
+    {
+        const std::string text = readSmallFile("/proc/stat");
+        std::istringstream in(text);
+        const auto sample = dice::sysinfo::detail::cpuTicksFromProcStat(in);
+        if (sample.ok) return sample;
+    }
+    const uint64_t wall = linuxWallUs();
+    const uint64_t idleUs = sumCpuidleUs();
+    if (idleUs > 0) {
+        const auto sample = dice::sysinfo::detail::cpuTicksFromWallIdle(wall, idleUs, ncpus);
+        if (sample.ok) return sample;
+    }
+    {
+        const std::string text = readSmallFile("/proc/uptime");
+        std::istringstream in(text);
+        double up = 0, idle = 0;
+        if (in >> up >> idle && idle >= 0) {
+            const auto sample = dice::sysinfo::detail::cpuTicksFromWallIdle(
+                wall, static_cast<uint64_t>(idle * 1000000.0 + 0.5), ncpus);
+            if (sample.ok) return sample;
+        }
+    }
+    return {};
+}
+// System busy%. Prefer /proc/stat; on Android use cpuidle or uptime idle against CLOCK_BOOTTIME.
+// Keep the previous sample so HistorySampler's 5s interval is the window (120ms is too coarse
+// when /proc/uptime only advances in whole centiseconds or seconds).
 static double linuxCpuLoad() {
-    auto read = [](uint64_t& idle, uint64_t& total) {
-        std::ifstream f("/proc/stat"); std::string cpu;
-        uint64_t u = 0, n = 0, s = 0, i = 0, w = 0, irq = 0, sirq = 0, st = 0;
-        f >> cpu >> u >> n >> s >> i >> w >> irq >> sirq >> st;
-        idle = i + w; total = u + n + s + i + w + irq + sirq + st;
-    };
-    uint64_t i0, t0, i1, t1; read(i0, t0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    read(i1, t1);
-    uint64_t dt = t1 - t0, di = i1 - i0;
-    if (dt == 0) return -1.0;
-    return 100.0 * static_cast<double>(dt - di) / static_cast<double>(dt);
+    const int ncpus = linuxOnlineCpuCount();
+    static std::mutex mu;
+    static dice::sysinfo::detail::CpuTickSample prev;
+    const auto now = readLinuxCpuTicks(ncpus);
+    double load = -1.0;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (prev.ok) load = dice::sysinfo::detail::cpuLoadPercent(prev, now);
+        if (now.ok) prev = now;
+    }
+    if (load >= 0) return load;
+    std::this_thread::sleep_for(std::chrono::milliseconds(280));
+    const auto later = readLinuxCpuTicks(ncpus);
+    load = dice::sysinfo::detail::cpuLoadPercent(now.ok ? now : prev, later);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (later.ok) prev = later;
+    }
+    if (load >= 0) return load;
+    const std::string text = readSmallFile("/proc/loadavg");
+    std::istringstream in(text);
+    return dice::sysinfo::detail::cpuLoadFromLoadavg(in, ncpus);
 }
 #endif  // __linux__
 
@@ -308,6 +450,346 @@ MountInfo linuxMountForPath(std::istream& mountinfo, const std::string& absolute
         if (matches && mount.size() >= best.mount.size()) best = {mount, fs};
     }
     return best;
+}
+
+namespace {
+std::string trimCopy(std::string_view value) {
+    size_t b = 0, e = value.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(value[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(value[e - 1]))) --e;
+    return std::string(value.substr(b, e - b));
+}
+std::string asciiUpper(std::string_view value) {
+    std::string out(value);
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return out;
+}
+bool tokenStartsAt(const std::string& u, size_t i) {
+    return i == 0 || !std::isalnum(static_cast<unsigned char>(u[i - 1]));
+}
+std::string extractPartId(const std::string& u) {
+    for (size_t i = 0; i < u.size(); ++i) {
+        if (!tokenStartsAt(u, i)) continue;
+        if (u.compare(i, 2, "SM") == 0 && i + 6 <= u.size()) {
+            size_t n = 2;
+            while (i + n < u.size() && n < 7 && std::isdigit(static_cast<unsigned char>(u[i + n]))) ++n;
+            if (n >= 6) return u.substr(i, n);
+        }
+        if (u.compare(i, 2, "MT") == 0 && i + 6 <= u.size()) {
+            size_t n = 2;
+            while (i + n < u.size() && n < 6 && std::isdigit(static_cast<unsigned char>(u[i + n]))) ++n;
+            if (n == 6) return u.substr(i, n);
+        }
+        if (u.compare(i, 3, "SDM") == 0 && i + 7 <= u.size()) {
+            size_t n = 3;
+            while (i + n < u.size() && n < 8 && std::isdigit(static_cast<unsigned char>(u[i + n]))) ++n;
+            if (n >= 6) return u.substr(i, n);
+        }
+    }
+    return {};
+}
+const char* lookupSocName(const std::string& key) {
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"SM8975", "Snapdragon 8 Elite Extreme Gen 6"},
+        {"SM8950", "Snapdragon 8 Elite Gen 6"},
+        {"SM8850", "Snapdragon 8 Elite Gen 5"},
+        {"SM8845", "Snapdragon 8 Gen 5"},
+        {"SM8750", "Snapdragon 8 Elite"},
+        {"SM8735", "Snapdragon 8s Gen 4"},
+        {"SM8650", "Snapdragon 8 Gen 3"},
+        {"SM8635", "Snapdragon 8s Gen 3"},
+        {"SM8550", "Snapdragon 8 Gen 2"},
+        {"SM8475", "Snapdragon 8+ Gen 1"},
+        {"SM8450", "Snapdragon 8 Gen 1"},
+        {"SM8350", "Snapdragon 888"},
+        {"SM8325", "Snapdragon 888+"},
+        {"SM8250", "Snapdragon 865"},
+        {"SM8150", "Snapdragon 855"},
+        {"SM7675", "Snapdragon 7+ Gen 3"},
+        {"SM7550", "Snapdragon 7 Gen 3"},
+        {"SM7475", "Snapdragon 7+ Gen 2"},
+        {"SM7450", "Snapdragon 7 Gen 1"},
+        {"SM7435", "Snapdragon 7s Gen 2"},
+        {"SM7325", "Snapdragon 778G"},
+        {"SM7250", "Snapdragon 765G"},
+        {"SM6475", "Snapdragon 6 Gen 1"},
+        {"SM6375", "Snapdragon 695"},
+        {"SM6225", "Snapdragon 680"},
+        {"SM7150", "Snapdragon 730"},
+        {"SM6125", "Snapdragon 665"},
+        {"SM6115", "Snapdragon 662"},
+        {"SM7635", "Snapdragon 7s Gen 3"},
+        {"SDM845", "Snapdragon 845"},
+        {"PINEAPPLE", "Snapdragon 8 Gen 3"},
+        {"KALAMA", "Snapdragon 8 Gen 2"},
+        {"WAIPIO", "Snapdragon 8 Gen 1"},
+        {"TARO", "Snapdragon 8 Gen 1"},
+        {"CAPE", "Snapdragon 8+ Gen 1"},
+        {"PALIMA", "Snapdragon 8+ Gen 1"},
+        {"LAHAINA", "Snapdragon 888"},
+        {"KONA", "Snapdragon 865"},
+        {"MSMNILE", "Snapdragon 855"},
+        {"SUN", "Snapdragon 8 Elite"},
+        {"HAMOA", "Snapdragon 8 Elite"},
+        {"PAKALA", "Snapdragon 8 Elite"},
+        {"CANOE", "Snapdragon 8 Elite Gen 5"},
+        {"KAANAPALI", "Snapdragon 8 Elite Gen 5"},
+        {"TUNA", "Snapdragon 8s Gen 4"},
+        {"LANAI", "Snapdragon 8 Gen 3"},
+        {"KAILUA", "Snapdragon 8 Gen 2"},
+        {"CROW", "Snapdragon 7+ Gen 3"},
+        {"CLIFFS", "Snapdragon 7 Gen 3"},
+        {"KODIAK", "Snapdragon 7 Gen 1"},
+        {"YUPIK", "Snapdragon 778G+"},
+        {"LITO", "Snapdragon 765G"},
+        {"ATOLL", "Snapdragon 720G"},
+        {"BENGAL", "Snapdragon 680"},
+        {"TRINKET", "Snapdragon 665"},
+        {"HOLI", "Snapdragon 4 Gen 1"},
+        {"BLAIR", "Snapdragon 4 Gen 1"},
+        {"MT6991", "Dimensity 9400"},
+        {"MT6989", "Dimensity 9300"},
+        {"MT6985", "Dimensity 9200"},
+        {"MT6983", "Dimensity 9000"},
+        {"MT6899", "Dimensity 8400"},
+        {"MT6897", "Dimensity 8300"},
+        {"MT6896", "Dimensity 8200"},
+        {"MT6895", "Dimensity 8100"},
+        {"MT6886", "Dimensity 7200"},
+        {"MT6877", "Dimensity 1080"},
+        {"S5E9955", "Exynos 2500"},
+        {"S5E9945", "Exynos 2400"},
+        {"S5E9925", "Exynos 2200"},
+        {"EXYNOS2400", "Exynos 2400"},
+        {"EXYNOS2200", "Exynos 2200"},
+        {"EXYNOS2100", "Exynos 2100"},
+        {"GS101", "Google Tensor"},
+        {"GS201", "Google Tensor G2"},
+        {"ZUMA", "Google Tensor G3"},
+        {"ZUMAPRO", "Google Tensor G4"},
+        {"KIRIN9020", "Kirin 9020"},
+        {"KIRIN9010", "Kirin 9010"},
+        {"KIRIN9000S", "Kirin 9000s"},
+        {"KIRIN9000", "Kirin 9000"},
+    };
+    for (const auto& row : kNames) if (key == row.first) return row.second;
+    return nullptr;
+}
+bool looksLikeMarketingName(const std::string& u) {
+    const bool brand = u.find("SNAPDRAGON") != std::string::npos || u.find("DIMENSITY") != std::string::npos
+        || u.find("TENSOR") != std::string::npos || u.find("KIRIN") != std::string::npos
+        || u.find("EXYNOS") != std::string::npos || u.find("HELIOS") != std::string::npos;
+    if (!brand) return false;
+    for (unsigned char c : u) if (std::isdigit(c)) return true;
+    return false;
+}
+bool isBrandOnly(const std::string& u) {
+    return u == "SNAPDRAGON" || u == "QUALCOMM" || u == "QUALCOMM SNAPDRAGON"
+        || u == "QUALCOMM TECHNOLOGIES, INC." || u == "QUALCOMM TECHNOLOGIES INC"
+        || u == "QUALCOMM TECHNOLOGIES, INC" || u == "MEDIATEK" || u == "DIMENSITY"
+        || u == "EXYNOS" || u == "KIRIN" || u == "TENSOR" || u == "GOOGLE TENSOR"
+        || u == "HELIOS" || u == "UNISOC" || u == "SPREADTRUM";
+}
+bool isGenericBoard(const std::string& u) {
+    return u == "QCOM" || u == "MT" || u == "SAMSUNG" || u == "UNISOC" || u == "GENERIC"
+        || u == "SPRD" || u == "HISI" || u == "DEFAULT";
+}
+const char* lookupSocNameOrPart(const std::string& u) {
+    if (const char* name = lookupSocName(u)) return name;
+    const std::string part = extractPartId(u);
+    return part.empty() ? nullptr : lookupSocName(part);
+}
+}
+
+const char* qualcommSocIdKey(int id) {
+    switch (id) {
+        case 321: case 341: return "SDM845";
+        case 339: return "SM8150";
+        case 356: return "SM8250";
+        case 365: case 366: return "SM7150";
+        case 394: return "SM6125";
+        case 400: return "SM7250";
+        case 439: return "SM8350";
+        case 444: return "SM6115";
+        case 457: case 480: case 482: return "SM8450";
+        case 475: case 499: return "SM7325";
+        case 506: case 547: return "SM7450";
+        case 507: return "SM6375";
+        case 519: return "SM8550";
+        case 530: case 531: case 540: return "SM8475";
+        case 557: return "SM8650";
+        case 618: return "SM8750";
+        case 636: return "SM7635";
+        case 660: return "SM8850";
+        case 707: return "SM8975";
+        case 735: return "SM8950";
+        default: return nullptr;
+    }
+}
+
+bool looksLikeDeviceModel(std::string_view raw) {
+    const std::string s = trimCopy(raw);
+    if (s.empty()) return false;
+    const std::string u = asciiUpper(s);
+    if (looksLikeMarketingName(u) || extractPartId(u).size() >= 6) return false;
+    size_t digits = 0, letters = 0;
+    for (unsigned char c : u) {
+        if (std::isdigit(c)) ++digits;
+        else if (std::isalpha(c)) ++letters;
+        else return false;
+    }
+    if (digits >= 6 && letters >= 1 && letters <= 3 && std::isdigit(static_cast<unsigned char>(u.front())))
+        return true;   // Xiaomi 22061218C
+    if (letters >= 2 && letters <= 5 && digits >= 2 && digits <= 5 && std::isalpha(static_cast<unsigned char>(u.front())))
+        return true;   // PKR110, CPH2451, RMX3830
+    return false;
+}
+
+std::string prettyCpuModel(std::string_view raw) {
+    const std::string trimmed = trimCopy(raw);
+    if (trimmed.empty() || looksLikeDeviceModel(trimmed)) return {};
+    const std::string u = asciiUpper(trimmed);
+    if (isBrandOnly(u) || isGenericBoard(u)) return {};
+    if (const char* name = lookupSocNameOrPart(u)) return name;
+    size_t start = 0;
+    for (size_t i = 0; i <= u.size(); ++i) {
+        if (i < u.size() && u[i] != ',' && u[i] != ' ' && u[i] != '/' && u[i] != '_') continue;
+        if (i > start) {
+            const std::string tok = u.substr(start, i - start);
+            if (!tok.empty() && !isGenericBoard(tok) && !isBrandOnly(tok)) {
+                if (const char* name = lookupSocNameOrPart(tok)) return name;
+            }
+        }
+        start = i + 1;
+    }
+    const std::string part = extractPartId(u);
+    if (!part.empty()) {
+        if (part.rfind("SM", 0) == 0 || part.rfind("SDM", 0) == 0) return "Qualcomm " + part;
+        if (part.rfind("MT", 0) == 0) return "MediaTek " + part;
+    }
+    if (looksLikeMarketingName(u)) return trimmed;
+    return {};
+}
+
+std::string pickCpuModel(const std::vector<std::string>& candidates) {
+    std::string mapped, marketing, weak;
+    for (const auto& candidate : candidates) {
+        const std::string trimmed = trimCopy(candidate);
+        if (trimmed.empty()) continue;
+        const std::string u = asciiUpper(trimmed);
+        if (lookupSocNameOrPart(u)) {
+            const std::string name = prettyCpuModel(trimmed);
+            if (!name.empty() && mapped.empty()) mapped = name;
+            continue;
+        }
+        size_t start = 0;
+        bool tokenMapped = false;
+        for (size_t i = 0; i <= u.size(); ++i) {
+            if (i < u.size() && u[i] != ',' && u[i] != ' ' && u[i] != '/' && u[i] != '_') continue;
+            if (i > start) {
+                const std::string tok = u.substr(start, i - start);
+                if (lookupSocNameOrPart(tok)) {
+                    const std::string name = prettyCpuModel(trimmed);
+                    if (!name.empty() && mapped.empty()) mapped = name;
+                    tokenMapped = true;
+                    break;
+                }
+            }
+            start = i + 1;
+        }
+        if (tokenMapped) continue;
+        const std::string name = prettyCpuModel(trimmed);
+        if (name.empty()) continue;
+        if (looksLikeMarketingName(asciiUpper(name))) {
+            if (marketing.empty()) marketing = name;
+        } else if (weak.empty()) weak = name;
+    }
+    if (!mapped.empty()) return mapped;
+    if (!marketing.empty()) return marketing;
+    if (!weak.empty()) return weak;
+    for (const auto& candidate : candidates) {
+        const std::string trimmed = trimCopy(candidate);
+        if (trimmed.empty() || looksLikeDeviceModel(trimmed) || isGenericBoard(asciiUpper(trimmed))
+            || isBrandOnly(asciiUpper(trimmed))) continue;
+        if (trimmed.find(' ') != std::string::npos && trimmed.size() > 8) return trimmed;
+    }
+    return {};
+}
+
+CpuTickSample cpuTicksFromProcStat(std::istream& in) {
+    std::string cpu;
+    uint64_t u = 0, n = 0, s = 0, i = 0, w = 0, irq = 0, sirq = 0, st = 0;
+    if (!(in >> cpu) || cpu != "cpu") return {};
+    if (!(in >> u >> n >> s >> i)) return {};
+    in >> w >> irq >> sirq >> st;
+    CpuTickSample out;
+    out.idle = i + w;
+    out.total = u + n + s + i + w + irq + sirq + st;
+    out.ok = out.total > 0;
+    return out;
+}
+
+CpuTickSample cpuTicksFromProcUptime(std::istream& in, int ncpus) {
+    double up = 0, idle = 0;
+    if (ncpus <= 0 || !(in >> up >> idle) || up <= 0 || idle < 0) return {};
+    CpuTickSample out;
+    out.total = static_cast<uint64_t>(up * 1000000.0 * ncpus + 0.5);
+    out.idle = static_cast<uint64_t>(idle * 1000000.0 + 0.5);
+    out.ok = out.total > 0;
+    return out;
+}
+
+CpuTickSample cpuTicksFromWallIdle(uint64_t wallUs, uint64_t idleUs, int ncpus) {
+    if (ncpus <= 0 || wallUs == 0) return {};
+    CpuTickSample out;
+    out.total = wallUs * static_cast<uint64_t>(ncpus);
+    out.idle = idleUs;
+    out.ok = out.total > 0;
+    return out;
+}
+
+double cpuLoadFromLoadavg(std::istream& in, int ncpus) {
+    double load = -1;
+    if (ncpus <= 0 || !(in >> load) || load < 0) return -1.0;
+    const double pct = 100.0 * load / static_cast<double>(ncpus);
+    if (pct > 100.0) return 100.0;
+    return pct;
+}
+
+double cpuLoadPercent(const CpuTickSample& before, const CpuTickSample& after) {
+    if (!before.ok || !after.ok || after.total <= before.total) return -1.0;
+    const uint64_t dt = after.total - before.total;
+    const uint64_t di = after.idle >= before.idle ? after.idle - before.idle : 0;
+    const uint64_t busy = dt > di ? dt - di : 0;
+    const double pct = 100.0 * static_cast<double>(busy) / static_cast<double>(dt);
+    if (pct < 0.0) return 0.0;
+    if (pct > 100.0) return 100.0;
+    return pct;
+}
+
+int parseCpuListCount(std::string_view spec) {
+    int total = 0;
+    size_t i = 0;
+    const std::string s = trimCopy(spec);
+    while (i < s.size()) {
+        while (i < s.size() && (s[i] == ',' || s[i] == ' ')) ++i;
+        if (i >= s.size()) break;
+        if (s[i] < '0' || s[i] > '9') return 0;
+        int start = 0;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') start = start * 10 + (s[i++] - '0');
+        int end = start;
+        if (i < s.size() && s[i] == '-') {
+            ++i;
+            if (i >= s.size() || s[i] < '0' || s[i] > '9') return 0;
+            end = 0;
+            while (i < s.size() && s[i] >= '0' && s[i] <= '9') end = end * 10 + (s[i++] - '0');
+        }
+        if (end < start) return 0;
+        total += end - start + 1;
+    }
+    return total;
 }
 }
 
@@ -431,17 +913,44 @@ SysInfo gather(const std::filesystem::path& dataPath) {
     else if (id == "rhel" || id == "fedora" || id == "almalinux") s.osId = "centos";
     else s.osId = "linux";
 #endif
-    s.cpuModel = cpuinfoField("model name");
-    if (s.cpuModel.empty()) s.cpuModel = cpuinfoField("Hardware");
+    {
+        std::vector<std::string> cpuHints = {
+            cpuinfoField("model name"),
+            cpuinfoField("Hardware"),
+            readSysfsLine("/sys/devices/soc0/machine"),
+            readSysfsLine("/sys/devices/soc0/chip_name"),
+        };
+        appendDtCompatibles(cpuHints);
+        const std::string socId = readSysfsLine("/sys/devices/soc0/soc_id");
+        cpuHints.push_back(socId);
+        if (!socId.empty()) {
+            bool digits = true;
+            for (unsigned char c : socId) if (!std::isdigit(c)) { digits = false; break; }
+            if (digits) {
+                if (const char* key = detail::qualcommSocIdKey(std::atoi(socId.c_str()))) cpuHints.push_back(key);
+                else if (socId.size() == 4) cpuHints.push_back("MT" + socId);
+            }
+        }
 #if defined(__ANDROID__)
-    if (s.cpuModel.empty()) {
-        char model[PROP_VALUE_MAX]{};
-        if (__system_property_get("ro.product.model", model) > 0 && model[0])
-            s.cpuModel = model;
-    }
+        const auto socModel = androidProp("ro.soc.model");
+        const auto socMfr = androidProp("ro.soc.manufacturer");
+        cpuHints.push_back(socModel);
+        cpuHints.push_back(androidProp("ro.hardware.chipname"));
+        cpuHints.push_back(androidProp("ro.chipname"));
+        cpuHints.push_back(androidProp("ro.board.platform"));
+        cpuHints.push_back(androidProp("ro.mediatek.platform"));
+        cpuHints.push_back(androidProp("ro.vendor.qti.soc_name"));
+        cpuHints.push_back(androidProp("ro.vendor.soc.model"));
+        if (!socMfr.empty() && !socModel.empty()) cpuHints.push_back(socMfr + " " + socModel);
+        if (const char* env = std::getenv("DICENEXT_SOC_MODEL")) cpuHints.emplace_back(env);
 #endif
+        cpuHints.push_back(readSysfsLine("/sys/devices/soc0/family"));
+        s.cpuModel = detail::pickCpuModel(cpuHints);
+    }
     s.cpuPhysical = linuxPhysicalCores();
+    if (s.cpuPhysical <= 0) s.cpuPhysical = linuxOnlineCpuCount();
     { std::string mhz = cpuinfoField("cpu MHz"); if (!mhz.empty()) s.cpuMhz = static_cast<int>(atof(mhz.c_str())); }
+    if (s.cpuMhz <= 0) s.cpuMhz = linuxMaxCpuMhz();
     s.cpuLoadPct = linuxCpuLoad();
     { std::ifstream f("/proc/meminfo"); std::string k, unit; long v = 0, total = 0, avail = 0;
       while (f >> k >> v >> unit) { if (k == "MemTotal:") total = v; else if (k == "MemAvailable:") avail = v; }

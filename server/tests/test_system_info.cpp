@@ -3,11 +3,21 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
 namespace fs = std::filesystem;
 using dice::sysinfo::detail::linuxMountForPath;
+using dice::sysinfo::detail::prettyCpuModel;
+using dice::sysinfo::detail::pickCpuModel;
+using dice::sysinfo::detail::qualcommSocIdKey;
+using dice::sysinfo::detail::cpuTicksFromProcStat;
+using dice::sysinfo::detail::cpuTicksFromProcUptime;
+using dice::sysinfo::detail::cpuTicksFromWallIdle;
+using dice::sysinfo::detail::cpuLoadFromLoadavg;
+using dice::sysinfo::detail::cpuLoadPercent;
+using dice::sysinfo::detail::parseCpuListCount;
 std::string utf8(const fs::path& p) { const auto s = p.u8string(); return {s.begin(), s.end()}; }
 struct TempData {
     fs::path root, file;
@@ -117,6 +127,59 @@ TEST(SystemInfo, SymlinkDataUsesTheResolvedTargetWhenSupported) {
     const auto disk = dice::sysinfo::diskForPath(link / "dice.db");
     ASSERT_TRUE(disk.has_value());
     ASSERT_EQ(disk->path, utf8(fs::canonical(data.file)));
+}
+
+TEST(SystemInfo, AndroidSocIdsMapToMarketingCpuNamesAndSkipPhoneCodes) {
+    ASSERT_EQ(prettyCpuModel("SM8750"), std::string("Snapdragon 8 Elite"));
+    ASSERT_EQ(prettyCpuModel("Qualcomm Technologies, Inc. SM8475"), std::string("Snapdragon 8+ Gen 1"));
+    ASSERT_EQ(prettyCpuModel("SM8475-AB"), std::string("Snapdragon 8+ Gen 1"));
+    ASSERT_EQ(prettyCpuModel("pineapple"), std::string("Snapdragon 8 Gen 3"));
+    ASSERT_EQ(prettyCpuModel("qcom,sm8750"), std::string("Snapdragon 8 Elite"));
+    ASSERT_EQ(prettyCpuModel("qcom,sun"), std::string("Snapdragon 8 Elite"));
+    ASSERT_EQ(prettyCpuModel("MT6989"), std::string("Dimensity 9300"));
+    ASSERT_TRUE(prettyCpuModel("Snapdragon").empty());
+    ASSERT_TRUE(prettyCpuModel("Qualcomm").empty());
+    ASSERT_TRUE(prettyCpuModel("PKR110").empty());
+    ASSERT_TRUE(prettyCpuModel("22061218C").empty());
+    ASSERT_EQ(pickCpuModel({"PKR110", "qcom", "SM8750"}), std::string("Snapdragon 8 Elite"));
+    ASSERT_EQ(pickCpuModel({"22061218C", "SM8475"}), std::string("Snapdragon 8+ Gen 1"));
+    ASSERT_EQ(pickCpuModel({"Snapdragon", "qcom", "sun"}), std::string("Snapdragon 8 Elite"));
+    ASSERT_EQ(pickCpuModel({"Snapdragon", "taro"}), std::string("Snapdragon 8 Gen 1"));
+    ASSERT_EQ(pickCpuModel({"Snapdragon", "SM8475"}), std::string("Snapdragon 8+ Gen 1"));
+    ASSERT_EQ(std::string(qualcommSocIdKey(618) ? qualcommSocIdKey(618) : ""), std::string("SM8750"));
+    ASSERT_EQ(prettyCpuModel(qualcommSocIdKey(618) ? qualcommSocIdKey(618) : ""), std::string("Snapdragon 8 Elite"));
+    ASSERT_TRUE(pickCpuModel({"PKR110", "22061218C", "qcom"}).empty());
+}
+
+TEST(SystemInfo, ProcStatAndUptimeSamplesYieldBusyPercent) {
+    ASSERT_EQ(parseCpuListCount("0-7"), 8);
+    ASSERT_EQ(parseCpuListCount("0-3,5,7-9"), 8);
+    std::istringstream stat("cpu  100 0 50 850 0 0 0 0\ncpu0 10 0 5 85 0 0 0 0\n");
+    const auto first = cpuTicksFromProcStat(stat);
+    ASSERT_TRUE(first.ok);
+    ASSERT_EQ(first.total, uint64_t(1000));
+    ASSERT_EQ(first.idle, uint64_t(850));
+    std::istringstream empty("permission denied\n");
+    ASSERT_FALSE(cpuTicksFromProcStat(empty).ok);
+    std::istringstream zeros("cpu  0 0 0 0 0 0 0 0\n");
+    ASSERT_FALSE(cpuTicksFromProcStat(zeros).ok);
+    std::istringstream uptime("100.0 400.0\n");
+    const auto ticks = cpuTicksFromProcUptime(uptime, 8);
+    ASSERT_TRUE(ticks.ok);
+    ASSERT_EQ(ticks.total, uint64_t(800000000));
+    ASSERT_EQ(ticks.idle, uint64_t(400000000));
+    dice::sysinfo::detail::CpuTickSample before{400, 500, true}, after{450, 600, true};
+    ASSERT_EQ(cpuLoadPercent(before, after), 50.0);
+    ASSERT_EQ(cpuLoadPercent(before, before), -1.0);
+    const auto wall = cpuTicksFromWallIdle(1'000'000, 4'000'000, 8);
+    ASSERT_TRUE(wall.ok);
+    ASSERT_EQ(wall.total, uint64_t(8'000'000));
+    ASSERT_EQ(wall.idle, uint64_t(4'000'000));
+    ASSERT_FALSE(cpuTicksFromWallIdle(0, 1, 8).ok);
+    std::istringstream loadavg("2.0 1.0 0.5 1/200 1\n");
+    ASSERT_EQ(cpuLoadFromLoadavg(loadavg, 8), 25.0);
+    std::istringstream denied("permission denied\n");
+    ASSERT_EQ(cpuLoadFromLoadavg(denied, 8), -1.0);
 }
 
 #include "service/sysinfo_history.h"

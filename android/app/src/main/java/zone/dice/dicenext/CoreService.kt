@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
+import android.system.Os
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import java.io.File
@@ -57,6 +58,10 @@ class CoreService : Service() {
             worker = thread(name = "dice-next-core", isDaemon = false) {
                 val code = try {
                     File(filesDir, ".panel-url").delete()
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        val soc = Build.SOC_MODEL
+                        if (soc.isNotBlank()) Os.setenv("DICENEXT_SOC_MODEL", soc, true)
+                    }
                     Native.initDns(getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
                     Native.run(filesDir.absolutePath)
                 } catch (e: UnsatisfiedLinkError) {

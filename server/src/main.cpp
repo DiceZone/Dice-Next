@@ -136,6 +136,17 @@ bool localAppSession(const drogon::HttpRequestPtr& req) {
 #endif
 }
 
+/// First-time panel password may only be created from the phone itself. A LAN
+/// peer that hits setup first would otherwise take over an empty instance.
+bool allowFirstPasswordSetup(const drogon::HttpRequestPtr& req) {
+#ifdef __ANDROID__
+    return isLoopbackPeer(req);
+#else
+    (void)req;
+    return true;
+#endif
+}
+
 /// 按 UTF-8 构造文件系统路径：Windows 的 narrow ifstream/ofstream 把路径当系统码页
 /// (中文系统=GBK)，用它打开 UTF-8 的中文文件名会失败；用 u8string 构造的 path 才正确
 /// (Windows 内部转 wide)。用于一切「按用户给的名字开文件」的场景（文件名编码）。
@@ -3564,12 +3575,13 @@ static int realMain(int argc, char* argv[]) {
     // ── 9. Start drogon HTTP server ──────────────────────────
     int port = configMgr.get<int>("server/port", 18088);
     std::string host = configMgr.get<std::string>("server/host", "0.0.0.0");
-#ifdef __ANDROID__
-    // Phone WebView is local; do not expose the panel on the LAN.
-    host = "127.0.0.1";
-#endif
 
     DICE_LOG_INFO_M("管理面板", "正在启动管理面板，监听地址 {}，端口 {}。", host, port);
+#ifdef __ANDROID__
+    // WebView still opens 127.0.0.1 (passwordless). LAN peers on 0.0.0.0 need a panel password.
+    if (host == "0.0.0.0" || host == "::")
+        DICE_LOG_INFO_M("管理面板", "局域网可用 http://<手机IP>:{} ；本机页面免密，其它设备需口令。", port);
+#endif
 
     auto& app = drogon::app();
     dice::image_resources::registerRoutes(imageResources);
@@ -3710,8 +3722,10 @@ static int realMain(int argc, char* argv[]) {
                     std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
                 auto& auth = dice::WebAuth::instance();
                 const bool passwordless = localAppSession(req);
-                const bool required = !passwordless && auth.hasPassword();
-                const bool needSetup = !passwordless && !auth.hasPassword();
+                const bool hasPassword = auth.hasPassword();
+                const bool required = !passwordless && hasPassword;
+                const bool needSetup = !passwordless && !hasPassword && allowFirstPasswordSetup(req);
+                const bool setupOnDevice = !passwordless && !hasPassword && !allowFirstPasswordSetup(req);
                 std::string token;
                 bool usedLegacyCookie = false;
                 bool authed = passwordless || (required && findValidWebSession(
@@ -3723,6 +3737,7 @@ static int realMain(int argc, char* argv[]) {
                 auto resp = jResp({{"code", 0}, {"message", "ok"},
                     {"data", {{"required", required}, {"authed", authed},
                               {"need_setup", needSetup},
+                              {"setup_on_device", setupOnDevice},
                               {"passwordless", passwordless},
                               {"role", authed ? dice::sso::roleName(role) : "none"},
                               {"identity", authed && !identity.empty()
@@ -3840,6 +3855,10 @@ static int realMain(int argc, char* argv[]) {
             [jResp, &configMgr, sessionCookieName](const drogon::HttpRequestPtr& req,
                     std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
                 try {
+                    if (!allowFirstPasswordSetup(req)) {
+                        cb(jResp({{"code", 403}, {"message", "请先在手机本机的 Dice!Next 中设置管理密码"}}, drogon::k403Forbidden));
+                        return;
+                    }
                     if (dice::WebAuth::instance().hasPassword()) {
                         cb(jResp({{"code", 403}, {"message", "口令已设置"}}, drogon::k403Forbidden));
                         return;
