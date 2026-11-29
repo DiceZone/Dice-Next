@@ -2,6 +2,7 @@
 // lightweight host system-info gathering. Implemented in system_info.cpp
 // so <windows.h> stays out of the big header TUs (avoids the max/min macro clash).
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cstdint>
 #include <filesystem>
@@ -55,6 +56,25 @@ struct MountInfo { std::string mount, fs; };
 /// Longest component-prefix match in Linux mountinfo (including bind mounts).
 /// Kept platform-independent so mount escaping/container cases run on all CI OSes.
 MountInfo linuxMountForPath(std::istream& mountinfo, const std::string& absolutePath);
+
+/// Map a SoC id / board platform / cpuinfo Hardware string to a marketing CPU name.
+/// Phone model codes such as PKR110 or 22061218C yield an empty string.
+/// Brand-only strings such as "Snapdragon" also yield empty so a later SM#### / platform name can win.
+std::string prettyCpuModel(std::string_view raw);
+std::string pickCpuModel(const std::vector<std::string>& candidates);
+/// Qualcomm socinfo numeric id (`/sys/devices/soc0/soc_id`) → SM/SDM key, or null.
+const char* qualcommSocIdKey(int id);
+
+struct CpuTickSample { uint64_t idle = 0; uint64_t total = 0; bool ok = false; };
+CpuTickSample cpuTicksFromProcStat(std::istream& in);
+/// `/proc/uptime` idle is seconds across all CPUs; @p ncpus scales wall time to the same unit.
+CpuTickSample cpuTicksFromProcUptime(std::istream& in, int ncpus);
+/// Wall-clock microseconds × online CPUs versus idle microseconds (cpuidle or uptime idle).
+CpuTickSample cpuTicksFromWallIdle(uint64_t wallUs, uint64_t idleUs, int ncpus);
+/// `/proc/loadavg` 1-minute load as an approximate busy percent (0–100).
+double cpuLoadFromLoadavg(std::istream& in, int ncpus);
+double cpuLoadPercent(const CpuTickSample& before, const CpuTickSample& after);
+int parseCpuListCount(std::string_view spec);
 }
 
 }  // namespace dice::sysinfo
