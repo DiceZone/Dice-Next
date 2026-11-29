@@ -48,6 +48,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
 import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -900,12 +901,18 @@ class MainActivity : AppCompatActivity() {
         KeepAlive.maybePrompt(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        foregroundRef = WeakReference(this)
+    }
+
     override fun onPause() {
         CookieManager.getInstance().flush()
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (foregroundRef?.get() == this) foregroundRef = null
         web.removeCallbacks(pollPanel)
         if (::splashWeb.isInitialized) {
             splashWeb.removeCallbacks(introBackup)
@@ -920,6 +927,11 @@ class MainActivity : AppCompatActivity() {
     private data class PendingSave(val file: File, val name: String, val mime: String)
 
     companion object {
+        @Volatile
+        private var foregroundRef: WeakReference<MainActivity>? = null
+
+        fun foreground(): MainActivity? = foregroundRef?.get()
+
         // CSS: bloom 1.1s; faces 0.52s + delay ≤0.08s; particles 0.9s + delay ≤0.52s (~1.42s).
         // Wait 1.8s so the intro can finish even if HTTP is already up, then fade 480ms.
         private const val INTRO_MS = 1800L

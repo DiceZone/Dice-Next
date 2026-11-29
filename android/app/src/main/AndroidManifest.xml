@@ -98,9 +98,11 @@
             </intent-filter>
         </receiver>
 
-        <receiver
-            android:name=".InstallResultReceiver"
-            android:exported="false" />
+        <activity
+            android:name=".InstallConfirmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
