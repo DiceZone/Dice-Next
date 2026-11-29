@@ -3,18 +3,19 @@ package zone.dice.dicenext
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
-import android.provider.Settings
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -46,10 +47,14 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
@@ -57,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashError: TextView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var loadedPanel = false
+    private var keepAlivePrompted = false
     private var startedLoad = false
     private var introDone = false
     private var panelPageReady = false
@@ -65,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var insetScript = ""
     private val probeExecutor = Executors.newSingleThreadExecutor()
     private val introBackup = Runnable { markIntroDone() }
+    private val pendingSaves = ConcurrentHashMap<String, PendingSave>()
 
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         deliverFiles(uris)
@@ -91,8 +98,65 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deliverFiles(uris: List<Uri>) {
-        fileCallback?.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+        val callback = fileCallback
         fileCallback = null
+        if (callback == null) return
+        if (uris.isEmpty()) {
+            callback.onReceiveValue(null)
+            return
+        }
+        probeExecutor.execute {
+            val copied = ArrayList<Uri>(uris.size)
+            for (uri in uris) copyForWebView(uri)?.let(copied::add)
+            runOnUiThread {
+                callback.onReceiveValue(if (copied.isEmpty()) null else copied.toTypedArray())
+            }
+        }
+    }
+
+    // Photo Picker / SAF 的 content:// 只在回调当下可读。直接交给 WebView 后，
+    // Chromium 再读会变成 “The requested file could not be read… permission problems”。
+    // 不要为此去申请 READ_MEDIA_*：厂商会弹出「应用仅可访问所选内容」，随后其它图更读不了。
+    private fun copyForWebView(uri: Uri): Uri? {
+        try {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            val name = displayName(uri)
+            val dest = File(uploadsDir(), "${SystemClock.elapsedRealtime()}-$name")
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { input.copyTo(it) }
+            } ?: return null
+            if (!dest.isFile || dest.length() <= 0L) {
+                dest.delete()
+                return null
+            }
+            // FileProvider content:// 在部分 WebView 里同样读不到。
+            // 同进程 file:// + allowFileAccess 才能让 Chromium 填进 <input> 的 File。
+            return Uri.fromFile(dest)
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    private fun uploadsDir(): File {
+        val dir = File(cacheDir, "uploads")
+        if (!dir.exists()) dir.mkdirs()
+        val stale = System.currentTimeMillis() - 3_600_000L
+        dir.listFiles()?.forEach { if (it.lastModified() < stale) it.delete() }
+        return dir
+    }
+
+    private fun displayName(uri: Uri): String {
+        val queried = try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return safeDownloadName(queried ?: uri.lastPathSegment ?: "upload.bin")
     }
 
     private fun mimeTypes(params: WebChromeClient.FileChooserParams?): Array<String> {
@@ -106,6 +170,12 @@ class MainActivity : AppCompatActivity() {
                     ".jpg", ".jpeg" -> "image/jpeg"
                     ".gif" -> "image/gif"
                     ".webp" -> "image/webp"
+                    ".bmp" -> "image/bmp"
+                    ".ico" -> "image/x-icon"
+                    ".avif" -> "image/avif"
+                    ".svg" -> "image/svg+xml"
+                    ".heic" -> "image/heic"
+                    ".heif" -> "image/heif"
                     ".zip" -> "application/zip"
                     ".gz", ".tgz", ".tar.gz" -> "application/gzip"
                     else -> t
@@ -153,10 +223,12 @@ class MainActivity : AppCompatActivity() {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
-        applySystemChrome(dark = true)
+        val splashDark = splashIsDark()
+        val splashBg = splashBackground(splashDark)
+        window.setBackgroundDrawable(ColorDrawable(splashBg))
+        applySystemChrome(dark = splashDark)
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        ContextCompat.startForegroundService(this, Intent(this, CoreService::class.java))
-        maybeIgnoreBatteryOptimizations()
+        KeepAlive.ensureService(this)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
@@ -169,13 +241,15 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.allowFileAccess = false
+            // file:// 副本给 <input type=file> 用：Photo Picker 的 content:// 会被 Chromium 立刻收回。
+            settings.allowFileAccess = true
+            settings.allowContentAccess = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.mediaPlaybackRequiresUserGesture = false
             disableForcedPageDarkening(this)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            setBackgroundColor(SPLASH_BG)
+            setBackgroundColor(splashBg)
             addJavascriptInterface(JsBridge(), "DiceNext")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -242,7 +316,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(SPLASH_BG)
+            setBackgroundColor(splashBg)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
@@ -266,6 +340,10 @@ class MainActivity : AppCompatActivity() {
             }
             setOnTouchListener { _, _ -> true }
             val intro = resources.openRawResource(R.raw.dn_splash).bufferedReader().use { it.readText() }
+                .replace(
+                    "<html lang=\"zh-CN\">",
+                    if (splashDark) "<html lang=\"zh-CN\" class=\"dark\">" else "<html lang=\"zh-CN\" class=\"light\">",
+                )
             loadDataWithBaseURL(null, intro, "text/html", "utf-8", null)
         }
         splashError = TextView(this).apply {
@@ -275,14 +353,14 @@ class MainActivity : AppCompatActivity() {
             )
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
-            setTextColor(0xFFFCA5A5.toInt())
+            setTextColor(if (splashDark) 0xFFFCA5A5.toInt() else 0xFFB91C1C.toInt())
             textSize = 16f
             setPadding(pad, pad, pad, pad)
-            setBackgroundColor(SPLASH_BG)
+            setBackgroundColor(splashBg)
             visibility = View.GONE
         }
         val root = FrameLayout(this).apply {
-            setBackgroundColor(SPLASH_BG)
+            setBackgroundColor(splashBg)
             addView(web)
             addView(splashWeb)
             addView(splashError)
@@ -408,6 +486,7 @@ class MainActivity : AppCompatActivity() {
         splashWeb.alpha = 0f
         splashError.visibility = View.GONE
         splashFading = false
+        maybeShowKeepAliveGuide()
     }
 
     private fun panelHttpReady(origin: String): Boolean {
@@ -478,8 +557,101 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openKeepAliveSettings() {
+            runOnUiThread { KeepAlive.showPanel(this@MainActivity) }
+        }
+
+        @JavascriptInterface
+        fun getKeepAliveState(): String = KeepAlive.stateJson(this@MainActivity)
+
+        @JavascriptInterface
+        fun openKeepAliveItem(id: String) {
+            runOnUiThread { KeepAlive.openItem(this@MainActivity, id) }
+        }
+
+        @JavascriptInterface
         fun setDark(dark: Boolean) {
             runOnUiThread { applySystemChrome(dark) }
+        }
+
+        @JavascriptInterface
+        fun setThemePref(pref: String) {
+            val value = when (pref) {
+                "light", "dark", "system" -> pref
+                else -> return
+            }
+            getSharedPreferences("dicenext", MODE_PRIVATE).edit().putString(THEME_PREF_KEY, value).apply()
+        }
+
+        @JavascriptInterface
+        fun downloadUrl(url: String, filename: String) {
+            runOnUiThread {
+                val cookie = CookieManager.getInstance().getCookie(url)
+                probeExecutor.execute { saveHttpDownload(url, filename, cookie) }
+            }
+        }
+
+        @JavascriptInterface
+        fun saveFile(base64: String, filename: String, mime: String) {
+            probeExecutor.execute {
+                try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    val name = safeDownloadName(filename)
+                    bytes.inputStream().use { writeToDownloads(name, mime.ifBlank { "application/octet-stream" }, it) }
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, getString(R.string.download_saved, name), Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, e.message ?: getString(R.string.download_failed), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun beginSave(filename: String, mime: String): String {
+            val id = UUID.randomUUID().toString()
+            val tmp = File(cacheDir, "dl-$id.bin")
+            if (tmp.exists()) tmp.delete()
+            pendingSaves[id] = PendingSave(
+                tmp,
+                safeDownloadName(filename),
+                mime.ifBlank { "application/octet-stream" },
+            )
+            return id
+        }
+
+        @JavascriptInterface
+        fun appendSave(id: String, base64: String) {
+            val pending = pendingSaves[id] ?: throw IllegalArgumentException("unknown save")
+            synchronized(pending) {
+                pending.file.appendBytes(Base64.decode(base64, Base64.DEFAULT))
+            }
+        }
+
+        @JavascriptInterface
+        fun finishSave(id: String) {
+            val pending = pendingSaves.remove(id) ?: return
+            probeExecutor.execute {
+                try {
+                    pending.file.inputStream().use { writeToDownloads(pending.name, pending.mime, it) }
+                    pending.file.delete()
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, getString(R.string.download_saved, pending.name), Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    pending.file.delete()
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, e.message ?: getString(R.string.download_failed), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelSave(id: String) {
+            pendingSaves.remove(id)?.file?.delete()
         }
     }
 
@@ -507,6 +679,15 @@ class MainActivity : AppCompatActivity() {
             "(function(){try{window.dispatchEvent(new CustomEvent('dicenext-uimode',{detail:{night:${if (night) "true" else "false"}}}));}catch(e){}})()",
             null,
         )
+    }
+
+    private fun splashIsDark(): Boolean {
+        return when (getSharedPreferences("dicenext", MODE_PRIVATE).getString(THEME_PREF_KEY, "system")) {
+            "light" -> false
+            "dark" -> true
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
     }
 
     private fun applySystemChrome(dark: Boolean) {
@@ -590,8 +771,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun download(url: String, userAgent: String, contentDisposition: String, mime: String) {
+        if (url.startsWith("blob:") || url.startsWith("data:")) {
+            Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_LONG).show()
+            return
+        }
+        val name = URLUtil.guessFileName(url, contentDisposition, mime)
+        if (isPanelDownloadUrl(url)) {
+            val cookie = CookieManager.getInstance().getCookie(url)
+            probeExecutor.execute { saveHttpDownload(url, name, cookie) }
+            return
+        }
         try {
-            val name = URLUtil.guessFileName(url, contentDisposition, mime)
             val request = DownloadManager.Request(Uri.parse(url)).apply {
                 addRequestHeader("User-Agent", userAgent)
                 CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
@@ -603,22 +793,111 @@ class MainActivity : AppCompatActivity() {
             (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
             Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-            Toast.makeText(this, e.message ?: "download failed", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, e.message ?: getString(R.string.download_failed), Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun maybeIgnoreBatteryOptimizations() {
-        val prefs = getSharedPreferences("dicenext", MODE_PRIVATE)
-        if (prefs.getBoolean("asked_battery", false)) return
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        if (pm.isIgnoringBatteryOptimizations(packageName)) return
-        prefs.edit().putBoolean("asked_battery", true).apply()
-        try {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
-            )
+    private fun isPanelDownloadUrl(url: String): Boolean {
+        val uri = try {
+            Uri.parse(url)
         } catch (_: Exception) {
+            return false
         }
+        if (uri.scheme?.lowercase() != "http") return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host != "127.0.0.1" && host != "localhost") return false
+        return (uri.path ?: "").startsWith("/api/")
+    }
+
+    private fun safeDownloadName(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\x00-\\x1f\\\\/:*?\"<>|]"), "_")
+            .trim()
+            .ifEmpty { "download.bin" }
+        return base.take(180)
+    }
+
+    private fun saveHttpDownload(url: String, filename: String, cookie: String?) {
+        if (!isPanelDownloadUrl(url)) {
+            runOnUiThread {
+                Toast.makeText(this, getString(R.string.download_failed), Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        val name = safeDownloadName(filename)
+        runOnUiThread {
+            Toast.makeText(this, getString(R.string.download_started, name), Toast.LENGTH_SHORT).show()
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 120_000
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.requestMethod = "GET"
+            if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
+            val code = conn.responseCode
+            if (code !in 200..299) throw Exception("下载失败 ($code)")
+            val type = conn.contentType?.substringBefore(';')?.trim().orEmpty()
+            val mime = type.ifEmpty { "application/octet-stream" }
+            if (type.contains("json")) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val obj = try {
+                    JSONObject(body)
+                } catch (_: Exception) {
+                    null
+                }
+                if (obj != null && obj.has("code") && obj.optInt("code") != 0) {
+                    throw Exception(obj.optString("message").ifBlank { getString(R.string.download_failed) })
+                }
+                writeToDownloads(name, mime, body.byteInputStream(Charsets.UTF_8))
+            } else {
+                conn.inputStream.use { writeToDownloads(name, mime, it) }
+            }
+            runOnUiThread {
+                Toast.makeText(this, getString(R.string.download_saved, name), Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            runOnUiThread {
+                Toast.makeText(this, e.message ?: getString(R.string.download_failed), Toast.LENGTH_LONG).show()
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun writeToDownloads(name: String, mime: String, input: InputStream) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw Exception(getString(R.string.download_failed))
+            try {
+                contentResolver.openOutputStream(uri)?.use { input.copyTo(it) }
+                    ?: throw Exception(getString(R.string.download_failed))
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            } catch (e: Exception) {
+                contentResolver.delete(uri, null, null)
+                throw e
+            }
+            return
+        }
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (!dir.exists()) dir.mkdirs()
+        File(dir, name).outputStream().use { input.copyTo(it) }
+    }
+
+    private fun maybeShowKeepAliveGuide() {
+        if (keepAlivePrompted || isDestroyed || !loadedPanel) return
+        keepAlivePrompted = true
+        KeepAlive.maybePrompt(this)
     }
 
     override fun onPause() {
@@ -632,9 +911,13 @@ class MainActivity : AppCompatActivity() {
             splashWeb.removeCallbacks(introBackup)
             splashWeb.removeJavascriptInterface("Splash")
         }
+        for (pending in pendingSaves.values) pending.file.delete()
+        pendingSaves.clear()
         probeExecutor.shutdownNow()
         super.onDestroy()
     }
+
+    private data class PendingSave(val file: File, val name: String, val mime: String)
 
     companion object {
         // CSS: bloom 1.1s; faces 0.52s + delay ≤0.08s; particles 0.9s + delay ≤0.52s (~1.42s).
@@ -642,7 +925,11 @@ class MainActivity : AppCompatActivity() {
         private const val INTRO_MS = 1800L
         private const val INTRO_FAILSAFE_MS = 2800L
         private const val FADE_MS = 480L
-        private val SPLASH_BG = 0xFF0A0E1C.toInt()
+        private const val THEME_PREF_KEY = "theme_pref"
+        private val SPLASH_BG_DARK = 0xFF0A0E1C.toInt()
+        private val SPLASH_BG_LIGHT = 0xFFF8FAFC.toInt()
+
+        private fun splashBackground(dark: Boolean) = if (dark) SPLASH_BG_DARK else SPLASH_BG_LIGHT
         private const val DROP_SW_SCRIPT = """
             (function(){
               if (!navigator.serviceWorker) return;
@@ -657,10 +944,23 @@ class MainActivity : AppCompatActivity() {
             (function(){
               if (window.__dicenextThemeSync) return;
               window.__dicenextThemeSync = true;
+              function persistPref(){
+                try {
+                  var raw = localStorage.getItem('dice-app-store');
+                  var pref = 'system';
+                  if (raw) {
+                    var parsed = JSON.parse(raw);
+                    var t = parsed && parsed.state && parsed.state.theme;
+                    if (t === 'light' || t === 'dark' || t === 'system') pref = t;
+                  }
+                  DiceNext.setThemePref(pref);
+                } catch (e) {}
+              }
               function sync(){
                 var dark = document.documentElement.classList.contains('dark');
                 try { DiceNext.setDark(dark); } catch (e) {}
               }
+              persistPref();
               sync();
               new MutationObserver(sync).observe(document.documentElement, {attributes:true, attributeFilter:['class']});
             })();

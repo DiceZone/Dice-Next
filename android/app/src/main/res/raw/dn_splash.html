@@ -14,6 +14,11 @@
       font-family: system-ui, "Segoe UI", sans-serif;
       overflow: hidden;
     }
+    html.light, html.light body {
+      background: #f8fafc;
+      color: #0f172a;
+      color-scheme: light;
+    }
     .dn-stage {
       position: absolute;
       inset: 0;
@@ -31,6 +36,9 @@
       transform-origin: 50% 22.2%;
       opacity: 0;
       pointer-events: none;
+    }
+    html.light .dn-bloom {
+      background: radial-gradient(ellipse 34.6% 28.9% at 50% 33.3%, rgba(79, 70, 229, 0.2), rgba(248, 250, 252, 0) 72%);
     }
     .dn-particles {
       position: absolute;
@@ -56,6 +64,9 @@
       background: #e2e8f0;
     }
     .dn-p.dn-hot { background: #a5b4fc; }
+    html.light .dn-p { background: #818cf8; }
+    html.light .dn-p.dn-pip { background: #6366f1; }
+    html.light .dn-p.dn-hot { background: #4f46e5; }
     .dn-dice-wrap {
       position: absolute;
       z-index: 3;
@@ -97,6 +108,7 @@
       transform: translateY(16px);
       opacity: 0;
     }
+    html.light .dn-word { color: #0f172a; }
     .dn-bang { color: #4f46e5; }
     .dn-sub {
       margin: 8px 0 0;
@@ -105,6 +117,7 @@
       transform: translateY(10px);
       opacity: 0;
     }
+    html.light .dn-sub { color: #64748b; }
     .dn-spinner {
       display: block;
       width: 28px;
@@ -165,6 +178,25 @@
     @keyframes dn-spin-in {
       from { opacity: 0; transform: scale(0.86); }
       to { opacity: 1; transform: scale(1); }
+    }
+    html.light .dn-track { stroke: #c7d2fe; }
+    html.light .dn-arc { stroke: #4f46e5; }
+    @media (prefers-color-scheme: light) {
+      html:not(.dark), html:not(.dark) body {
+        background: #f8fafc;
+        color: #0f172a;
+        color-scheme: light;
+      }
+      html:not(.dark) .dn-bloom {
+        background: radial-gradient(ellipse 34.6% 28.9% at 50% 33.3%, rgba(79, 70, 229, 0.2), rgba(248, 250, 252, 0) 72%);
+      }
+      html:not(.dark) .dn-word { color: #0f172a; }
+      html:not(.dark) .dn-sub { color: #64748b; }
+      html:not(.dark) .dn-p { background: #818cf8; }
+      html:not(.dark) .dn-p.dn-pip { background: #6366f1; }
+      html:not(.dark) .dn-p.dn-hot { background: #4f46e5; }
+      html:not(.dark) .dn-track { stroke: #c7d2fe; }
+      html:not(.dark) .dn-arc { stroke: #4f46e5; }
     }
     @keyframes dn-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
@@ -232,7 +264,7 @@
       <p class="dn-sub" id="dn-status" role="status">正在启动…</p>
       <span class="dn-spinner" aria-hidden="true">
         <svg viewBox="0 0 32 32">
-          <circle cx="16" cy="16" r="12" fill="none" stroke="#312e81" stroke-width="2.5"/>
+          <circle class="dn-track" cx="16" cy="16" r="12" fill="none" stroke="#312e81" stroke-width="2.5"/>
           <circle class="dn-arc" cx="16" cy="16" r="12" fill="none" stroke="#a5b4fc" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="20 56"/>
         </svg>
       </span>

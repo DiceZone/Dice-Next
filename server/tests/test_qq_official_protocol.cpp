@@ -257,6 +257,7 @@ TEST(OfficialProtocol, MaterialUploadUsesSignedPutWithoutBotCredentialsAndChecks
         ASSERT_EQ(request->getPath(), "/image?signature=test");
         ASSERT_EQ(request->getHeader("host"), "bucket.cos.ap-guangzhou.myqcloud.com");
         ASSERT_EQ(request->contentType(), drogon::CT_IMAGE_PNG);
+        ASSERT_EQ(request->getHeader("content-type"), std::string("image/png"));
         ASSERT_EQ(request->body(), png);
         auto response = drogon::HttpResponse::newHttpResponse();
         response->addHeader("ETag", "\"" + (badEtag ? std::string(32, '0') : digest) + "\"");
@@ -276,6 +277,31 @@ TEST(OfficialProtocol, MaterialUploadUsesSignedPutWithoutBotCredentialsAndChecks
         cb(QQOfficialAdapter::apiResponseForTest(200, {{"upload_id", "upload"}, {"presigned_url", "https://127.0.0.1/image"}}));
     });
     f.call("qq_material_upload", params); ASSERT_FALSE(f.result.value("ok", true)); ASSERT_EQ(puts, 3);
+}
+
+TEST(OfficialProtocol, MaterialUploadCompletesWithLocalMd5WhenEtagHeaderMissing) {
+    OfficialProtocolFixture f;
+    const auto png = drogon::utils::base64Decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=");
+    std::string digest;
+    int completed = 0;
+    f.adapter->setApiTransportForTest([&](auto, const std::string& path, const json& body, auto cb) {
+        if (path == "/v2/media-images/prepare") {
+            digest = body["md5"].get<std::string>();
+            cb(QQOfficialAdapter::apiResponseForTest(200, {{"upload_id", "upload"},
+                {"presigned_url", "https://bucket.cos.ap-guangzhou.myqcloud.com/image?signature=test"}}));
+            return;
+        }
+        ASSERT_EQ(path, "/v2/media-images/complete");
+        ++completed;
+        ASSERT_EQ(body["md5"].get<std::string>(), digest);
+        cb(QQOfficialAdapter::apiResponseForTest(200, {{"image_id", "image"}, {"url", "qqbot-media://image/v1/token"}}));
+    });
+    f.adapter->setMaterialTransportForTest([&](const auto&, auto cb) {
+        cb(drogon::ReqResult::Ok, drogon::HttpResponse::newHttpResponse());
+    });
+    f.call("qq_material_upload", {{"fileName", "sample.png"}, {"base64", drogon::utils::base64Encode(png)}});
+    ASSERT_TRUE(f.result.value("ok", false));
+    ASSERT_EQ(completed, 1);
 }
 
 TEST(OfficialProtocol, PictureCardsRejectBadLimitsAndInsecureUrls) {

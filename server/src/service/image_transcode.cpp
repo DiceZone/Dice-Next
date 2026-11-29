@@ -69,8 +69,13 @@ std::string withExt(const std::string& name, const char* ext) {
     auto base = slash == std::string::npos ? name : name.substr(slash + 1);
     const auto dot = base.rfind('.');
     if (dot != std::string::npos && dot != 0) base.resize(dot);
-    if (base.empty()) base = "image";
-    return base + ext;
+    std::string ascii;
+    for (unsigned char c : base) {
+        if (std::isalnum(c) || c == '-' || c == '_') ascii += static_cast<char>(c);
+        if (ascii.size() >= 40) break;
+    }
+    if (ascii.empty()) ascii = "image";
+    return ascii + ext;
 }
 
 const char* mimeOf(Kind kind) {
@@ -278,11 +283,10 @@ std::optional<MaterialBytes> prepareMaterialBytes(std::string bytes, std::string
     const auto kind = sniff(bytes);
     const auto ext = lowerExt(fileName);
     if (officialMaterialOk(kind)) {
-        auto name = std::move(fileName);
-        if (!extMatches(kind, ext)) {
-            DICE_LOG_INFO("官机图床：{} 扩展名是 {}，按真实格式改名为 {}",
-                kindName(kind), ext.empty() ? "空" : ext, extOf(kind));
-            name = withExt(name, extOf(kind));
+        auto name = withExt(fileName, extMatches(kind, ext) && !ext.empty() ? ext.c_str() : extOf(kind));
+        if (name != fileName) {
+            DICE_LOG_INFO("官机图床：{} 扩展名是 {}，上传名改为 {}",
+                kindName(kind), ext.empty() ? "空" : ext, name);
         }
         return MaterialBytes{std::move(bytes), mimeOf(kind), std::move(name), kind, false};
     }

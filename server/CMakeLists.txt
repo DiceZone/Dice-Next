@@ -106,6 +106,7 @@ add_library(dice-image-resources STATIC
     src/service/image_archive.cpp
     src/service/deck_package.cpp
     src/service/image_transcode.cpp
+    src/storage/gb18030_decode.cpp
 )
 target_include_directories(dice-image-resources PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(dice-image-resources PUBLIC nlohmann_json::nlohmann_json

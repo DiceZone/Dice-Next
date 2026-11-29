@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -31,6 +32,29 @@ inline std::string utf8(const fs::path& path) {
 }
 inline fs::path fromUtf8(const std::string& text) {
     return fs::path(std::u8string(text.begin(), text.end()));
+}
+inline bool validUtf8(std::string_view text) {
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        size_t width = 0;
+        uint32_t code = 0;
+        if (lead < 0x80) { width = 1; code = lead; }
+        else if (lead < 0xC2) return false;
+        else if (lead < 0xE0) { width = 2; code = lead & 0x1F; }
+        else if (lead < 0xF0) { width = 3; code = lead & 0x0F; }
+        else if (lead < 0xF5) { width = 4; code = lead & 0x07; }
+        else return false;
+        if (i + width > text.size()) return false;
+        for (size_t n = 1; n < width; ++n) {
+            const unsigned char cont = static_cast<unsigned char>(text[i + n]);
+            if ((cont & 0xC0) != 0x80) return false;
+            code = (code << 6) | (cont & 0x3F);
+        }
+        const uint32_t minimum = width == 2 ? 0x80u : width == 3 ? 0x800u : 0x10000u;
+        if (code < minimum || (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) return false;
+        i += width;
+    }
+    return true;
 }
 inline std::string hash(const std::string& text) {
     // A reproducible source identity, not a password or cryptographic token.

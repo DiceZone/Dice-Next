@@ -10,6 +10,7 @@
 #include "common/message_break.h"
 #include "common/legacy_model.h"
 #include "service/image_resource_service.h"
+#include "storage/gb18030_decode.h"
 #include "../../../third_party/tomlplusplus/toml.hpp"
 
 #include <nlohmann/json.hpp>
@@ -2293,6 +2294,12 @@ static void parseModDescriptor(const fs::path& descPath, LuaPluginManager::LuaMo
 int LuaPluginManager::loadDirLocked(const std::string& dir) {
     lastLoadErrors_ = 0;
     dir_ = dir;
+    {
+        const fs::path root = dnx_path(dir);
+        dice::legacy2::repairEncodedNames(root);
+        dice::legacy2::repairEncodedNames(root.parent_path() / "plugin");
+        for (const auto& extra : extraDirs_) dice::legacy2::repairEncodedNames(dnx_path(extra));
+    }
     mods_.clear();
     suspendedMods_.clear();
     speech_.clear();

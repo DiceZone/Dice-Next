@@ -1,8 +1,13 @@
 #include "backup_archive.h"
 #include "../storage/legacy_import_resources.h"
+#include "../storage/legacy_dice2.h"
+#include "../storage/gb18030_decode.h"
 #include <miniz/miniz.h>
 #include <miniz/miniz_zip.h>
+#include <algorithm>
+#include <cctype>
 #include <fstream>
+#include <iterator>
 #include <system_error>
 
 namespace dice::backup {
@@ -58,6 +63,62 @@ std::string normalizeName(std::string name) {
     for (char& c : name) if (c == '\\') c = '/';
     while (name.size() >= 2 && name[0] == '.' && name[1] == '/') name.erase(0, 2);
     return name;
+}
+
+std::string percentEscapeName(const std::string& name) {
+    std::string out;
+    out.reserve(name.size() * 3);
+    static const char kHex[] = "0123456789ABCDEF";
+    for (unsigned char c : name) {
+        if (c >= 0x20 && c < 0x7F && c != '\\' && std::string(":*?\"<>|").find(static_cast<char>(c)) == std::string::npos)
+            out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += kHex[c >> 4];
+            out += kHex[c & 0xF];
+        }
+    }
+    return normalizeName(std::move(out));
+}
+
+// Windows Explorer / 旧 Dice 备份常把中文文件名存成 GBK 且不置 UTF-8 标志。
+// 在 Android/Linux 上按原始字节建文件会变成 U+FFFD，随后 JSON dump 抛 type_error.316。
+// 标志位不可信：有的工具会给 GBK 名打上 UTF-8 位。转码失败时仍要解出文件，不能整包失败。
+std::string decodeZipName(std::string name, mz_uint /*bitFlag*/) {
+    name = normalizeName(std::move(name));
+    if (name.empty()) return name;
+    auto converted = legacy2::decodeLegacyName(name);
+    if (!converted.empty()) return normalizeName(std::move(converted));
+    if (migration_resources::validUtf8(name)) return name;
+    return percentEscapeName(name);
+}
+
+bool isLegacyTextName(std::string name) {
+    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos) return false;
+    const auto ext = name.substr(dot);
+    // .deck 是 ZIP 包，不能当文本做 GBK 转码。
+    return ext == ".json" || ext == ".js" || ext == ".lua" || ext == ".md" || ext == ".txt"
+        || ext == ".csv" || ext == ".yml" || ext == ".yaml" || ext == ".html" || ext == ".xml"
+        || ext == ".conf" || ext == ".log";
+}
+
+void rewriteLegacyText(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return;
+    std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    in.close();
+    if (bytes.empty() || migration_resources::validUtf8(bytes)) return;
+    try {
+        bytes = legacy2::gbkToUtf8(bytes);
+    } catch (...) {
+        return;
+    }
+    if (bytes.empty() || !migration_resources::validUtf8(bytes)) return;
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 bool escapedDestination(const fs::path& destination, const fs::path& target) {
@@ -175,7 +236,13 @@ dice::proc::Result zipList(const fs::path& archive, std::size_t outputLimit) {
     bool truncated = false;
     const mz_uint count = mz_zip_reader_get_num_files(&reader.zip);
     for (mz_uint i = 0; i < count; ++i) {
-        appendLimited(output, reader.filename(i), outputLimit, truncated);
+        mz_zip_archive_file_stat stat{};
+        std::string name = reader.filename(i);
+        if (mz_zip_reader_file_stat(&reader.zip, i, &stat)) {
+            try { name = decodeZipName(std::move(name), stat.m_bit_flag); }
+            catch (const std::exception&) {}
+        }
+        appendLimited(output, name, outputLimit, truncated);
     }
     auto result = ok(std::move(output));
     result.truncated = truncated;
@@ -241,7 +308,7 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
         if (!mz_zip_reader_file_stat(&reader.zip, i, &stat)) {
             return fail("压缩包目录损坏");
         }
-        const std::string name = reader.filename(i);
+        const std::string name = decodeZipName(reader.filename(i), stat.m_bit_flag);
         if (name.empty() || name.front() == '/') return fail("压缩包含越界路径");
         const fs::path target = dest / fromUtf8Path(name);
         if (escapedDestination(dest, target)) return fail("压缩包含越界路径");
@@ -268,7 +335,10 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
             fs::remove(target, ec);
             return fail("解压失败: " + name);
         }
+        out.close();
+        if (isLegacyTextName(name)) rewriteLegacyText(target);
     }
+    legacy2::repairEncodedNames(dest);
     return ok();
 }
 
