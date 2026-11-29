@@ -38,8 +38,8 @@ inline bool validUtf8(std::string_view text) {
         const unsigned char lead = static_cast<unsigned char>(text[i]);
         size_t width = 0;
         uint32_t code = 0;
-        if (lead < 0x80) { width = 1; code = lead; }
-        else if (lead < 0xC2) return false;
+        if (lead < 0x80) { ++i; continue; }
+        if (lead < 0xC2) return false;
         else if (lead < 0xE0) { width = 2; code = lead & 0x1F; }
         else if (lead < 0xF0) { width = 3; code = lead & 0x0F; }
         else if (lead < 0xF5) { width = 4; code = lead & 0x07; }

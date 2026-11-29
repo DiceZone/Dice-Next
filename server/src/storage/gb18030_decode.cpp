@@ -89,7 +89,10 @@ void repairEncodedNames(const fs::path& root) {
         const auto current = migration_resources::utf8(path.filename());
         const auto decoded = decodeLegacyName(current);
         if (decoded.empty() || decoded == current) continue;
-        const auto dest = path.parent_path() / migration_resources::fromUtf8(decoded);
+        const auto filename = migration_resources::fromUtf8(decoded);
+        if (filename != filename.filename() || decoded == "." || decoded == ".." ||
+            decoded.find_first_of("/\\") != std::string::npos || decoded.find('\0') != std::string::npos) continue;
+        const auto dest = path.parent_path() / filename;
         if (fs::exists(dest, ec) && !ec) continue;
         fs::rename(path, dest, ec);
     }

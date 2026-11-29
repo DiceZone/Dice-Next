@@ -639,6 +639,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            main/android/**/*.gradle.kts
+            main/android/gradle.properties
+            main/android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools

@@ -175,7 +175,7 @@ def emit(table: list[int], dest: pathlib.Path) -> None:
         "                continue;",
         "            }",
         "        }",
-        "        if (i + 1 >= in.size() || b1 < 0x81) return false;",
+        "        if (i + 1 >= in.size() || b1 < 0x81 || b1 > 0xFE) return false;",
         "        const unsigned b2 = static_cast<unsigned char>(in[i + 1]);",
         "        const int ti = trailIndex(b2);",
         "        if (ti < 0) return false;",
