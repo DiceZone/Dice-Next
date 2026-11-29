@@ -415,8 +415,9 @@ TEST(BackupLock, SerializesBackupRuns) {
 
 TEST(BackupArchive, ExtractsWindowsGbkNamesAndJsonAsUtf8) {
     RestoreWorkspace f;
-    const std::string gbkFile = std::string("data/") + "\xB5\xF0\xC2\xDE\xC5\xC6.json";  // 塔罗牌.json
-    const std::string gbkJson = std::string("{\"") + "\xB5\xF0\xC2\xDE\xC5\xC6" + "\":[\"a\"]}";
+    const std::string gbkName = "\xCB\xFE\xC2\xDE\xC5\xC6";  // 塔罗牌
+    const std::string gbkFile = "data/" + gbkName + ".json";
+    const std::string gbkJson = "{\"" + gbkName + "\":[\"a\"]}";
     mz_zip_archive zip{};
     ASSERT_TRUE(mz_zip_writer_init_heap(&zip, 0, 0));
     ASSERT_TRUE(mz_zip_writer_add_mem(&zip, gbkFile.c_str(), gbkJson.data(), gbkJson.size(), MZ_DEFAULT_COMPRESSION));
@@ -430,7 +431,8 @@ TEST(BackupArchive, ExtractsWindowsGbkNamesAndJsonAsUtf8) {
     mz_free(raw);
     mz_zip_writer_end(&zip);
     const auto extracted = backup::zipExtract("gbk.zip", "restored");
-    ASSERT_EQ(extracted.exitCode, 0) << extracted.output;
+    if (extracted.exitCode != 0) std::cerr << extracted.output << '\n';
+    ASSERT_EQ(extracted.exitCode, 0);
     const auto expected = fs::path("restored") / "data" / migration_resources::fromUtf8("塔罗牌.json");
     ASSERT_TRUE(fs::is_regular_file(expected));
     ASSERT_EQ(readFile(expected), std::string("{\"塔罗牌\":[\"a\"]}"));
@@ -454,7 +456,8 @@ TEST(BackupArchive, ExtractsBinaryDeckWithoutTreatingItAsGbkText) {
     mz_free(raw);
     mz_zip_writer_end(&zip);
     const auto extracted = backup::zipExtract("binary-deck.zip", "restored-deck");
-    ASSERT_EQ(extracted.exitCode, 0) << extracted.output;
+    if (extracted.exitCode != 0) std::cerr << extracted.output << '\n';
+    ASSERT_EQ(extracted.exitCode, 0);
     ASSERT_EQ(readFile(fs::path("restored-deck") / "data" / "decks" / "pack.deck"), zipBytes);
 }
 
