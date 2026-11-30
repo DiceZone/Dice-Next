@@ -11,6 +11,8 @@ namespace fs = std::filesystem;
 using dice::sysinfo::detail::linuxMountForPath;
 using dice::sysinfo::detail::prettyCpuModel;
 using dice::sysinfo::detail::pickCpuModel;
+using dice::sysinfo::detail::armCpuPartsFromCpuinfo;
+using dice::sysinfo::detail::refineQualcommPlatformName;
 using dice::sysinfo::detail::qualcommSocIdKey;
 using dice::sysinfo::detail::cpuTicksFromProcStat;
 using dice::sysinfo::detail::cpuTicksFromProcUptime;
@@ -149,6 +151,102 @@ TEST(SystemInfo, AndroidSocIdsMapToMarketingCpuNamesAndSkipPhoneCodes) {
     ASSERT_EQ(std::string(qualcommSocIdKey(618) ? qualcommSocIdKey(618) : ""), std::string("SM8750"));
     ASSERT_EQ(prettyCpuModel(qualcommSocIdKey(618) ? qualcommSocIdKey(618) : ""), std::string("Snapdragon 8 Elite"));
     ASSERT_TRUE(pickCpuModel({"PKR110", "22061218C", "qcom"}).empty());
+    ASSERT_EQ(prettyCpuModel("lahaina"), std::string("Snapdragon 888"));
+    ASSERT_EQ(prettyCpuModel("SM7325"), std::string("Snapdragon 778G"));
+    ASSERT_EQ(prettyCpuModel("qcom,lahaina,qcom,sm7325"), std::string("Snapdragon 778G"));
+    ASSERT_EQ(pickCpuModel({"lahaina"}), std::string("Snapdragon 888"));
+    ASSERT_EQ(pickCpuModel({"SM8350", "holi"}), std::string("Snapdragon 888"));
+    ASSERT_EQ(pickCpuModel({
+        "Qualcomm Technologies, Inc. Lahaina",
+        "qcom,lahaina",
+        "holi",
+        "SM7325",
+    }), std::string("Snapdragon 778G"));
+    ASSERT_EQ(pickCpuModel({
+        "Qualcomm Technologies, Inc. Lahaina",
+        "qcom,lahaina",
+        qualcommSocIdKey(475) ? qualcommSocIdKey(475) : "",
+    }), std::string("Snapdragon 778G"));
+    ASSERT_EQ(std::string(qualcommSocIdKey(475) ? qualcommSocIdKey(475) : ""), std::string("SM7325"));
+    ASSERT_EQ(std::string(qualcommSocIdKey(499) ? qualcommSocIdKey(499) : ""), std::string("SM7325P"));
+    ASSERT_EQ(prettyCpuModel("kodiak"), std::string("Snapdragon 778G"));
+    ASSERT_EQ(prettyCpuModel("fillmore"), std::string("Snapdragon 7 Gen 1"));
+    ASSERT_EQ(prettyCpuModel("cedros"), std::string("Snapdragon 780G"));
+    ASSERT_EQ(prettyCpuModel("divar"), std::string("Snapdragon 680"));
+    ASSERT_EQ(prettyCpuModel("mannar"), std::string("Snapdragon 480"));
+    ASSERT_EQ(prettyCpuModel("strait"), std::string("Snapdragon 695"));
+    const char* cpuinfo778 =
+        "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd41\n\n"
+        "processor\t: 4\nCPU implementer\t: 0x41\nCPU part\t: 0xd05\n";
+    const char* cpuinfo888 =
+        "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd44\n\n"
+        "processor\t: 1\nCPU implementer\t: 0x41\nCPU part\t: 0xd41\n";
+    const char* cpuinfoA73 =
+        "processor\t: 0\nCPU part\t: 0xd09\n\nprocessor\t: 4\nCPU part\t: 0xd03\n";
+    const char* cpuinfoA76 =
+        "processor\t: 0\nCPU part\t: 0xd0b\n\nprocessor\t: 2\nCPU part\t: 0xd05\n";
+    const char* cpuinfoA77 =
+        "processor\t: 0\nCPU part\t: 0xd0d\n\nprocessor\t: 2\nCPU part\t: 0xd05\n";
+    const char* cpuinfoA710 =
+        "processor\t: 0\nCPU part\t: 0xd47\n\nprocessor\t: 4\nCPU part\t: 0xd46\n";
+    auto partsOf = [](const char* text) {
+        std::istringstream in(text);
+        return armCpuPartsFromCpuinfo(in);
+    };
+    const auto arm778 = partsOf(cpuinfo778);
+    const auto arm888 = partsOf(cpuinfo888);
+    const auto armA73 = partsOf(cpuinfoA73);
+    const auto armA76 = partsOf(cpuinfoA76);
+    const auto armA77 = partsOf(cpuinfoA77);
+    const auto armA710 = partsOf(cpuinfoA710);
+    const std::vector<std::string> lahainaOnly{"Qualcomm Technologies, Inc. Lahaina", "qcom,lahaina", "lahaina"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778),
+              std::string("Snapdragon 778G"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm888),
+              std::string("Snapdragon 888"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2700),
+              std::string("Snapdragon 782G"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2400, "Adreno642"),
+              std::string("Snapdragon 780G"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2400, "Adreno 642L"),
+              std::string("Snapdragon 778G"));
+    const std::vector<std::string> real888{"lahaina", "SM8350"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(real888), real888, arm778),
+              std::string("Snapdragon 888"));
+    const std::vector<std::string> kona{"kona"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(kona), kona, {}, 2840), std::string("Snapdragon 865"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(kona), kona, {}, 3100), std::string("Snapdragon 865+"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(kona), kona, {}, 3200), std::string("Snapdragon 870"));
+    const std::vector<std::string> sm8250{"SM8250"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm8250), sm8250, {}, 3200),
+              std::string("Snapdragon 870"));
+    const std::vector<std::string> bengal{"bengal"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(bengal), bengal, armA73, 2400),
+              std::string("Snapdragon 680"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(bengal), bengal, armA73, 2000),
+              std::string("Snapdragon 662"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(bengal), bengal, armA76),
+              std::string("Snapdragon 480"));
+    const std::vector<std::string> sm6115{"bengal", "SM6115"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm6115), sm6115, armA73, 2400),
+              std::string("Snapdragon 662"));
+    const std::vector<std::string> lito{"lito"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lito), lito, armA76),
+              std::string("Snapdragon 765G"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lito), lito, armA76, 2800),
+              std::string("Snapdragon 768G"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lito), lito, armA77),
+              std::string("Snapdragon 750G"));
+    const std::vector<std::string> holi{"holi"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(holi), holi, armA76),
+              std::string("Snapdragon 480"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(holi), holi, arm778, 2000),
+              std::string("Snapdragon 4 Gen 1"));
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(holi), holi, arm778, 2200),
+              std::string("Snapdragon 695"));
+    const std::vector<std::string> palima{"palima"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(palima), palima, armA710),
+              std::string("Snapdragon 7+ Gen 2"));
 }
 
 TEST(SystemInfo, ProcStatAndUptimeSamplesYieldBusyPercent) {

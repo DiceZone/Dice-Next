@@ -235,16 +235,32 @@ static int linuxOnlineCpuCount() {
     return hw > 0 ? hw : 1;
 }
 static int linuxMaxCpuMhz() {
-    for (const char* path : {
-        "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq",
-        "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
-    }) {
-        const std::string khz = readSysfsLine(path);
-        if (khz.empty()) continue;
-        const int mhz = static_cast<int>(std::strtol(khz.c_str(), nullptr, 10) / 1000);
-        if (mhz > 0) return mhz;
+    int best = 0;
+    char path[96];
+    for (int i = 0; i < 16; ++i) {
+        for (const char* fmt : {
+            "/sys/devices/system/cpu/cpufreq/policy%d/cpuinfo_max_freq",
+            "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",
+        }) {
+            std::snprintf(path, sizeof(path), fmt, i);
+            const std::string khz = readSysfsLine(path);
+            if (khz.empty()) continue;
+            const int mhz = static_cast<int>(std::strtol(khz.c_str(), nullptr, 10) / 1000);
+            if (mhz > best) best = mhz;
+        }
     }
-    return 0;
+    return best;
+}
+static std::string readAdrenoModel() {
+    for (const char* path : {
+        "/sys/class/kgsl/kgsl-3d0/gpu_model",
+        "/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/gpu_model",
+        "/sys/class/misc/kgsl-3d0/device/gpu_model",
+    }) {
+        const std::string model = readSysfsLine(path);
+        if (!model.empty()) return model;
+    }
+    return {};
 }
 // /proc files often report size 0; read(2) until EOF rather than trusting ifstream.
 static std::string readSmallFile(const char* path) {
@@ -512,14 +528,26 @@ const char* lookupSocName(const std::string& key) {
         {"SM7475", "Snapdragon 7+ Gen 2"},
         {"SM7450", "Snapdragon 7 Gen 1"},
         {"SM7435", "Snapdragon 7s Gen 2"},
+        {"SM7350", "Snapdragon 780G"},
+        {"SM7325P", "Snapdragon 778G+"},
         {"SM7325", "Snapdragon 778G"},
         {"SM7250", "Snapdragon 765G"},
-        {"SM6475", "Snapdragon 6 Gen 1"},
-        {"SM6375", "Snapdragon 695"},
-        {"SM6225", "Snapdragon 680"},
+        {"SM7225", "Snapdragon 750G"},
+        {"SM7150P", "Snapdragon 730G"},
         {"SM7150", "Snapdragon 730"},
+        {"SM7125", "Snapdragon 720G"},
+        {"SM6475", "Snapdragon 6 Gen 1"},
+        {"SM6450", "Snapdragon 6 Gen 1"},
+        {"SM6375", "Snapdragon 695"},
+        {"SM6350", "Snapdragon 690"},
+        {"SM6225", "Snapdragon 680"},
+        {"SM6150", "Snapdragon 675"},
         {"SM6125", "Snapdragon 665"},
         {"SM6115", "Snapdragon 662"},
+        {"SM4450", "Snapdragon 4 Gen 2"},
+        {"SM4375", "Snapdragon 4 Gen 1"},
+        {"SM4350", "Snapdragon 480"},
+        {"SM4250", "Snapdragon 460"},
         {"SM7635", "Snapdragon 7s Gen 3"},
         {"SDM845", "Snapdragon 845"},
         {"PINEAPPLE", "Snapdragon 8 Gen 3"},
@@ -531,22 +559,37 @@ const char* lookupSocName(const std::string& key) {
         {"LAHAINA", "Snapdragon 888"},
         {"KONA", "Snapdragon 865"},
         {"MSMNILE", "Snapdragon 855"},
+        {"HANA", "Snapdragon 855"},
         {"SUN", "Snapdragon 8 Elite"},
-        {"HAMOA", "Snapdragon 8 Elite"},
+        {"HAMOA", "Snapdragon X Elite"},
         {"PAKALA", "Snapdragon 8 Elite"},
         {"CANOE", "Snapdragon 8 Elite Gen 5"},
         {"KAANAPALI", "Snapdragon 8 Elite Gen 5"},
+        {"MOLOKAI", "Snapdragon 8 Gen 5"},
         {"TUNA", "Snapdragon 8s Gen 4"},
         {"LANAI", "Snapdragon 8 Gen 3"},
         {"KAILUA", "Snapdragon 8 Gen 2"},
         {"CROW", "Snapdragon 7+ Gen 3"},
         {"CLIFFS", "Snapdragon 7 Gen 3"},
-        {"KODIAK", "Snapdragon 7 Gen 1"},
-        {"YUPIK", "Snapdragon 778G+"},
+        {"FILLMORE", "Snapdragon 7 Gen 1"},
+        {"KODIAK", "Snapdragon 778G"},
+        {"YUPIK", "Snapdragon 778G"},
+        {"CEDROS", "Snapdragon 780G"},
+        {"SAIPAN", "Snapdragon 765G"},
         {"LITO", "Snapdragon 765G"},
+        {"MOOREA", "Snapdragon 730"},
+        {"MAGPIE", "Snapdragon 730"},
+        {"RENNELL", "Snapdragon 720G"},
         {"ATOLL", "Snapdragon 720G"},
+        {"DIVAR", "Snapdragon 680"},
         {"BENGAL", "Snapdragon 680"},
+        {"STRAIT", "Snapdragon 695"},
+        {"BITRA", "Snapdragon 690"},
+        {"TALOS", "Snapdragon 675"},
+        {"NICOBAR", "Snapdragon 665"},
         {"TRINKET", "Snapdragon 665"},
+        {"MANNAR", "Snapdragon 480"},
+        {"CLARENCE", "Snapdragon 4 Gen 2"},
         {"HOLI", "Snapdragon 4 Gen 1"},
         {"BLAIR", "Snapdragon 4 Gen 1"},
         {"MT6991", "Dimensity 9400"},
@@ -601,6 +644,69 @@ const char* lookupSocNameOrPart(const std::string& u) {
     const std::string part = extractPartId(u);
     return part.empty() ? nullptr : lookupSocName(part);
 }
+template <typename Fn>
+void forEachSocToken(const std::string& u, Fn&& fn) {
+    size_t start = 0;
+    for (size_t i = 0; i <= u.size(); ++i) {
+        if (i < u.size() && u[i] != ',' && u[i] != ' ' && u[i] != '/' && u[i] != '_') continue;
+        if (i > start) fn(u.substr(start, i - start));
+        start = i + 1;
+    }
+}
+bool isSiliconPartKey(const std::string& key) {
+    const std::string part = extractPartId(key);
+    if (part.size() >= 6 && lookupSocName(part)) return true;
+    if (!lookupSocName(key)) return false;
+    auto starts = [&](const char* p, size_t n) {
+        return key.size() >= n && key.compare(0, n, p) == 0;
+    };
+    if (starts("SM", 2) || starts("MT", 2) || starts("SDM", 3) || starts("S5E", 3)
+        || starts("EXYNOS", 6) || starts("KIRIN", 5)) return true;
+    return starts("GS", 2) && key.size() >= 5 && std::isdigit(static_cast<unsigned char>(key[2]));
+}
+bool hasSiliconPart(const std::string& u) {
+    if (isSiliconPartKey(u)) return true;
+    bool found = false;
+    forEachSocToken(u, [&](const std::string& tok) {
+        if (!found && isSiliconPartKey(tok)) found = true;
+    });
+    return found;
+}
+bool hasSiliconMappedName(const std::vector<std::string>& candidates, std::string_view want) {
+    for (const auto& candidate : candidates) {
+        const std::string u = asciiUpper(trimCopy(candidate));
+        if (u.empty() || !hasSiliconPart(u)) continue;
+        const std::string name = prettyCpuModel(candidate);
+        if (name == want) return true;
+    }
+    return false;
+}
+constexpr unsigned kCortexX1 = 0xd44;
+constexpr unsigned kCortexA78 = 0xd41;
+constexpr unsigned kCortexA77 = 0xd0d;
+constexpr unsigned kCortexA76 = 0xd0b;
+constexpr unsigned kCortexA73 = 0xd09;
+constexpr unsigned kCortexA710 = 0xd47;
+bool candidatesHaveSilicon(const std::vector<std::string>& candidates) {
+    for (const auto& candidate : candidates) {
+        if (hasSiliconPart(asciiUpper(trimCopy(candidate)))) return true;
+    }
+    return false;
+}
+std::string gpuUpper(std::string_view gpu) { return asciiUpper(trimCopy(gpu)); }
+bool gpuHas(const std::string& gpu, const char* token) {
+    return !gpu.empty() && gpu.find(token) != std::string::npos;
+}
+bool armPartsContain(const std::vector<unsigned>& parts, unsigned part) {
+    for (unsigned p : parts) if (p == part) return true;
+    return false;
+}
+bool armPartsHaveCortexX(const std::vector<unsigned>& parts) {
+    for (unsigned p : parts) {
+        if (p == kCortexX1 || p == 0xd48 || p == 0xd4e || p == 0xd82 || p == 0xd85) return true;
+    }
+    return false;
+}
 }
 
 const char* qualcommSocIdKey(int id) {
@@ -608,20 +714,29 @@ const char* qualcommSocIdKey(int id) {
         case 321: case 341: return "SDM845";
         case 339: return "SM8150";
         case 356: return "SM8250";
-        case 365: case 366: return "SM7150";
+        case 365: return "SM7150";
+        case 366: return "SM7150P";
         case 394: return "SM6125";
         case 400: return "SM7250";
+        case 417: return "SM4250";
+        case 434: return "SM6350";
         case 439: return "SM8350";
+        case 443: return "SM7125";
         case 444: return "SM6115";
         case 457: case 480: case 482: return "SM8450";
-        case 475: case 499: return "SM7325";
+        case 459: return "SM7225";
+        case 475: return "SM7325";
+        case 499: return "SM7325P";
         case 506: case 547: return "SM7450";
         case 507: return "SM6375";
         case 519: return "SM8550";
         case 530: case 531: case 540: return "SM8475";
         case 557: return "SM8650";
+        case 568: return "SM4450";
         case 618: return "SM8750";
         case 636: return "SM7635";
+        case 640: case 641: return "SM6650";
+        case 659: return "SM7750";
         case 660: return "SM8850";
         case 707: return "SM8975";
         case 735: return "SM8950";
@@ -652,18 +767,21 @@ std::string prettyCpuModel(std::string_view raw) {
     if (trimmed.empty() || looksLikeDeviceModel(trimmed)) return {};
     const std::string u = asciiUpper(trimmed);
     if (isBrandOnly(u) || isGenericBoard(u)) return {};
-    if (const char* name = lookupSocNameOrPart(u)) return name;
-    size_t start = 0;
-    for (size_t i = 0; i <= u.size(); ++i) {
-        if (i < u.size() && u[i] != ',' && u[i] != ' ' && u[i] != '/' && u[i] != '_') continue;
-        if (i > start) {
-            const std::string tok = u.substr(start, i - start);
-            if (!tok.empty() && !isGenericBoard(tok) && !isBrandOnly(tok)) {
-                if (const char* name = lookupSocNameOrPart(tok)) return name;
-            }
+    std::string fromPart, fromPlatform;
+    auto consider = [&](const std::string& tok) {
+        if (tok.empty() || isGenericBoard(tok) || isBrandOnly(tok)) return;
+        const char* name = lookupSocNameOrPart(tok);
+        if (!name) return;
+        if (isSiliconPartKey(tok)) {
+            if (fromPart.empty()) fromPart = name;
+        } else if (fromPlatform.empty()) {
+            fromPlatform = name;
         }
-        start = i + 1;
-    }
+    };
+    consider(u);
+    forEachSocToken(u, consider);
+    if (!fromPart.empty()) return fromPart;
+    if (!fromPlatform.empty()) return fromPlatform;
     const std::string part = extractPartId(u);
     if (!part.empty()) {
         if (part.rfind("SM", 0) == 0 || part.rfind("SDM", 0) == 0) return "Qualcomm " + part;
@@ -674,39 +792,36 @@ std::string prettyCpuModel(std::string_view raw) {
 }
 
 std::string pickCpuModel(const std::vector<std::string>& candidates) {
-    std::string mapped, marketing, weak;
+    std::string fromPart, fromPlatform, marketing, weak;
     for (const auto& candidate : candidates) {
         const std::string trimmed = trimCopy(candidate);
         if (trimmed.empty()) continue;
         const std::string u = asciiUpper(trimmed);
-        if (lookupSocNameOrPart(u)) {
+        const bool silicon = hasSiliconPart(u);
+        bool platform = lookupSocNameOrPart(u) != nullptr;
+        if (!platform) {
+            forEachSocToken(u, [&](const std::string& tok) {
+                if (!platform && lookupSocNameOrPart(tok)) platform = true;
+            });
+        }
+        if (silicon || platform) {
             const std::string name = prettyCpuModel(trimmed);
-            if (!name.empty() && mapped.empty()) mapped = name;
+            if (name.empty()) continue;
+            if (silicon) {
+                if (fromPart.empty()) fromPart = name;
+            } else if (fromPlatform.empty()) {
+                fromPlatform = name;
+            }
             continue;
         }
-        size_t start = 0;
-        bool tokenMapped = false;
-        for (size_t i = 0; i <= u.size(); ++i) {
-            if (i < u.size() && u[i] != ',' && u[i] != ' ' && u[i] != '/' && u[i] != '_') continue;
-            if (i > start) {
-                const std::string tok = u.substr(start, i - start);
-                if (lookupSocNameOrPart(tok)) {
-                    const std::string name = prettyCpuModel(trimmed);
-                    if (!name.empty() && mapped.empty()) mapped = name;
-                    tokenMapped = true;
-                    break;
-                }
-            }
-            start = i + 1;
-        }
-        if (tokenMapped) continue;
         const std::string name = prettyCpuModel(trimmed);
         if (name.empty()) continue;
         if (looksLikeMarketingName(asciiUpper(name))) {
             if (marketing.empty()) marketing = name;
         } else if (weak.empty()) weak = name;
     }
-    if (!mapped.empty()) return mapped;
+    if (!fromPart.empty()) return fromPart;
+    if (!fromPlatform.empty()) return fromPlatform;
     if (!marketing.empty()) return marketing;
     if (!weak.empty()) return weak;
     for (const auto& candidate : candidates) {
@@ -716,6 +831,110 @@ std::string pickCpuModel(const std::vector<std::string>& candidates) {
         if (trimmed.find(' ') != std::string::npos && trimmed.size() > 8) return trimmed;
     }
     return {};
+}
+
+std::vector<unsigned> armCpuPartsFromCpuinfo(std::istream& in) {
+    std::vector<unsigned> parts;
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        if (trimCopy(line.substr(0, colon)) != "CPU part") continue;
+        const std::string value = trimCopy(line.substr(colon + 1));
+        if (value.empty()) continue;
+        char* end = nullptr;
+        const unsigned long part = std::strtoul(value.c_str(), &end, 0);
+        if (end == value.c_str() || part == 0 || part > 0xffffu) continue;
+        const auto id = static_cast<unsigned>(part);
+        if (!armPartsContain(parts, id)) parts.push_back(id);
+    }
+    return parts;
+}
+
+std::string refineQualcommPlatformName(std::string_view mapped,
+                                       const std::vector<std::string>& candidates,
+                                       const std::vector<unsigned>& armParts,
+                                       int maxCpuMhz,
+                                       std::string_view gpuModel) {
+    const std::string name(mapped);
+    if (name.empty()) return name;
+    const bool silicon = candidatesHaveSilicon(candidates);
+    const bool hasX = armPartsHaveCortexX(armParts);
+    const bool a78 = armPartsContain(armParts, kCortexA78);
+    const bool a77 = armPartsContain(armParts, kCortexA77);
+    const bool a76 = armPartsContain(armParts, kCortexA76);
+    const bool a73 = armPartsContain(armParts, kCortexA73);
+    const bool a710 = armPartsContain(armParts, kCortexA710);
+    const std::string gpu = gpuUpper(gpuModel);
+    const bool adreno642l = gpuHas(gpu, "642L");
+    const bool adreno642 = !adreno642l && gpuHas(gpu, "642");
+
+    auto clock865 = [&]() -> std::string {
+        if (maxCpuMhz >= 3180) return "Snapdragon 870";
+        if (maxCpuMhz >= 3000) return "Snapdragon 865+";
+        return "Snapdragon 865";
+    };
+    auto clock778 = [&]() -> std::string {
+        if (adreno642) return "Snapdragon 780G";
+        if (maxCpuMhz >= 2650) return "Snapdragon 782G";
+        if (maxCpuMhz >= 2480) return "Snapdragon 778G+";
+        return "Snapdragon 778G";
+    };
+
+    if (name == "Snapdragon 865" || name == "Snapdragon 865+" || name == "Snapdragon 870")
+        return clock865();
+    if (name == "Snapdragon 855" || name == "Snapdragon 855+") {
+        if (maxCpuMhz >= 2920) return "Snapdragon 855+";
+        return "Snapdragon 855";
+    }
+    if (name == "Snapdragon 888" || name == "Snapdragon 888+") {
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 888+")) return "Snapdragon 888+";
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 888")) {
+            if (maxCpuMhz >= 2950) return "Snapdragon 888+";
+            return "Snapdragon 888";
+        }
+        if (hasX) return maxCpuMhz >= 2950 ? "Snapdragon 888+" : "Snapdragon 888";
+        if (a78) return clock778();
+        return name;
+    }
+    if (name == "Snapdragon 778G" || name == "Snapdragon 778G+" || name == "Snapdragon 782G"
+        || name == "Snapdragon 780G") {
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 780G")) return "Snapdragon 780G";
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 778G+")) return "Snapdragon 778G+";
+        return clock778();
+    }
+    if (name == "Snapdragon 8 Gen 1" || name == "Snapdragon 8+ Gen 1") {
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 7+ Gen 2")) return "Snapdragon 7+ Gen 2";
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 8+ Gen 1")) return "Snapdragon 8+ Gen 1";
+        if (!silicon && a710 && !hasX) return "Snapdragon 7+ Gen 2";
+        if (maxCpuMhz >= 3100) return "Snapdragon 8+ Gen 1";
+        if (name == "Snapdragon 8+ Gen 1") return name;
+        return "Snapdragon 8 Gen 1";
+    }
+    if (name == "Snapdragon 680" || name == "Snapdragon 662" || name == "Snapdragon 480") {
+        if (silicon) return name;
+        if (a76) return "Snapdragon 480";
+        if (a73 && maxCpuMhz > 0 && maxCpuMhz < 2200) return "Snapdragon 662";
+        if (a73) return "Snapdragon 680";
+        return name;
+    }
+    if (name == "Snapdragon 765G" || name == "Snapdragon 750G" || name == "Snapdragon 768G") {
+        if (silicon && hasSiliconMappedName(candidates, "Snapdragon 750G")) return "Snapdragon 750G";
+        if (silicon && !a77) {
+            if (maxCpuMhz >= 2700) return "Snapdragon 768G";
+            return "Snapdragon 765G";
+        }
+        if (!silicon && a77 && !a76) return "Snapdragon 750G";
+        if (a76 && maxCpuMhz >= 2700) return "Snapdragon 768G";
+        return "Snapdragon 765G";
+    }
+    if (name == "Snapdragon 4 Gen 1" || name == "Snapdragon 695") {
+        if (silicon) return name;
+        if (a76) return "Snapdragon 480";
+        if (a78 && maxCpuMhz >= 2180) return "Snapdragon 695";
+        return name;
+    }
+    return name;
 }
 
 CpuTickSample cpuTicksFromProcStat(std::istream& in) {
@@ -921,16 +1140,18 @@ SysInfo gather(const std::filesystem::path& dataPath) {
             readSysfsLine("/sys/devices/soc0/chip_name"),
         };
         appendDtCompatibles(cpuHints);
-        const std::string socId = readSysfsLine("/sys/devices/soc0/soc_id");
-        cpuHints.push_back(socId);
-        if (!socId.empty()) {
+        auto appendSocId = [&](const std::string& socId) {
+            if (socId.empty()) return;
+            cpuHints.push_back(socId);
             bool digits = true;
             for (unsigned char c : socId) if (!std::isdigit(c)) { digits = false; break; }
-            if (digits) {
-                if (const char* key = detail::qualcommSocIdKey(std::atoi(socId.c_str()))) cpuHints.push_back(key);
-                else if (socId.size() == 4) cpuHints.push_back("MT" + socId);
-            }
-        }
+            if (!digits) return;
+            if (const char* key = detail::qualcommSocIdKey(std::atoi(socId.c_str()))) cpuHints.push_back(key);
+            else if (socId.size() == 4) cpuHints.push_back("MT" + socId);
+        };
+        appendSocId(readSysfsLine("/sys/devices/soc0/soc_id"));
+        appendSocId(readSysfsLine("/sys/devices/soc0/id"));
+        appendSocId(readSysfsLine("/sys/devices/system/soc/soc0/id"));
 #if defined(__ANDROID__)
         const auto socModel = androidProp("ro.soc.model");
         const auto socMfr = androidProp("ro.soc.manufacturer");
@@ -941,16 +1162,27 @@ SysInfo gather(const std::filesystem::path& dataPath) {
         cpuHints.push_back(androidProp("ro.mediatek.platform"));
         cpuHints.push_back(androidProp("ro.vendor.qti.soc_name"));
         cpuHints.push_back(androidProp("ro.vendor.soc.model"));
+        appendSocId(androidProp("ro.vendor.qti.soc_id"));
+        appendSocId(androidProp("ro.soc.id"));
         if (!socMfr.empty() && !socModel.empty()) cpuHints.push_back(socMfr + " " + socModel);
         if (const char* env = std::getenv("DICENEXT_SOC_MODEL")) cpuHints.emplace_back(env);
 #endif
         cpuHints.push_back(readSysfsLine("/sys/devices/soc0/family"));
-        s.cpuModel = detail::pickCpuModel(cpuHints);
+        std::vector<unsigned> armParts;
+        {
+            std::ifstream cpuinfo("/proc/cpuinfo");
+            armParts = detail::armCpuPartsFromCpuinfo(cpuinfo);
+        }
+        s.cpuMhz = linuxMaxCpuMhz();
+        if (s.cpuMhz <= 0) {
+            const std::string mhz = cpuinfoField("cpu MHz");
+            if (!mhz.empty()) s.cpuMhz = static_cast<int>(atof(mhz.c_str()));
+        }
+        s.cpuModel = detail::refineQualcommPlatformName(
+            detail::pickCpuModel(cpuHints), cpuHints, armParts, s.cpuMhz, readAdrenoModel());
     }
     s.cpuPhysical = linuxPhysicalCores();
     if (s.cpuPhysical <= 0) s.cpuPhysical = linuxOnlineCpuCount();
-    { std::string mhz = cpuinfoField("cpu MHz"); if (!mhz.empty()) s.cpuMhz = static_cast<int>(atof(mhz.c_str())); }
-    if (s.cpuMhz <= 0) s.cpuMhz = linuxMaxCpuMhz();
     s.cpuLoadPct = linuxCpuLoad();
     { std::ifstream f("/proc/meminfo"); std::string k, unit; long v = 0, total = 0, avail = 0;
       while (f >> k >> v >> unit) { if (k == "MemTotal:") total = v; else if (k == "MemAvailable:") avail = v; }
