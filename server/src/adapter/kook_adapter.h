@@ -250,6 +250,7 @@ private:
                 sessionId_ = d.value("session_id", std::string());
                 connected_ = true; connecting_ = false;
                 beginPing();
+                observeLoginDisplayName(loginName_, loginId_);
                 DICE_LOG_SUCCESS("KOOK「{}」连接就绪：账号「{}」（{}）。", this->name(), loginName_, loginId_);
             } else if (s == 3) {   // pong
             } else if (s == 5) {   // reconnect 指令：按协议丢弃 sn 重新拉取网关

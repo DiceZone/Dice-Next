@@ -3376,7 +3376,7 @@ static int realMain(int argc, char* argv[]) {
     if (st) {
         auto rowFromConfig = [](const nlohmann::json& a) {
             dice::AdapterRow row;
-            row.name = a.value("name", std::string("Bot"));
+            row.name = dice::utils::trim(a.value("name", std::string()));
             row.type = static_cast<int>(dice::adapterTypeFromString(a.value("type", std::string("onebot_v11"))));
             const std::string mode = a.value("connection_mode", a.value("connectionMode", std::string("forward_ws")));
             row.connectionMode = static_cast<int>(dice::connectionModeFromString(mode));
@@ -5632,6 +5632,30 @@ static int realMain(int argc, char* argv[]) {
     };
     app.getLoop()->runAfter(20.0, autoBackupTick);
     app.getLoop()->runEvery(60.0, autoBackupTick);
+
+    // Keep DB/config writes out of protocol callbacks. Only rows with a newly
+    // learned name need I/O; the conditional update never replaces a manual alias.
+    app.getLoop()->runEvery(3.0, [st, &adapterMgr, &configMgr]() {
+        if (!st) return;
+        try {
+            std::vector<std::pair<dice::AdapterPtr, std::string>> pending;
+            for (const auto& adapter : adapterMgr.allAdapters()) {
+                const auto name = adapter->pendingLoginDisplayName();
+                if (name.empty()) continue;
+                const int id = std::stoi(adapter->id());
+                namespace orm = sqlite_orm;
+                using Row = dice::AdapterRow;
+                st->update_all(orm::set(orm::assign(&Row::name, name)),
+                    orm::where(orm::c(&Row::id) == id and orm::c(&Row::name) == std::string()));
+                auto row = st->get_pointer<Row>(id);
+                if (row && row->name == name) pending.emplace_back(adapter, name);
+            }
+            if (!pending.empty()) {
+                dice::api::persistAdaptersToConfig(st, configMgr);
+                for (const auto& [adapter, name] : pending) adapter->acceptLoginDisplayName(name);
+            }
+        } catch (const std::exception& e) { DICE_LOG_WARN("保存适配器登录名称失败：{}", e.what()); }
+    });
 
     // Persist a lightweight adapter-availability sample every five minutes.
     // Only aggregate counts are stored; no message or account content is kept.

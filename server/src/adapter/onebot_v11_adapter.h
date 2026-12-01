@@ -1329,6 +1329,7 @@ private:
                 } else if (echo == "login_info" && !failed && d.is_object()) {
                     // A stranger/member API object is not the bot's identity.
                     identity_.observeLoginInfo(d);
+                    observeLoginDisplayName(getLoginName(), getLoginId());
                 } else if (echo == "login_info" && failed && managedPeer_) {
                     // 托管的协议端还没扫码登录：连得上，但取不到账号。过一会儿再取，
                     // 取到之后顺带刷新群列表——连上那一刻刷的那次是空的。
@@ -1351,6 +1352,7 @@ private:
                 } else if (echo == "login_info_retry") {
                     if (!failed && d.is_object()) {
                         identity_.observeLoginInfo(d);
+                        observeLoginDisplayName(getLoginName(), getLoginId());
                         DICE_LOG_INFO("OneBotV11「{}」协议端已登录，账号 {}。", this->name(), getLoginId());
                         refreshGroupList();
                     } else if (managedPeer_) {

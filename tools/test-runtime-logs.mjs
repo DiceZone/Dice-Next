@@ -82,7 +82,7 @@ try {
   fs.mkdirSync(path.join(root, 'config'));
   const config = (name, value) => fs.writeFileSync(path.join(root, 'config', name + '.json'), JSON.stringify(value));
   config('server', { host: '127.0.0.1', port: httpPort, api_key: apiKey, db_path: './data/dice.db', log_level: 'info', timezone_minutes: 480 });
-  config('adapters', [{ name: '本地日志测试', type: 'onebot_v11', enabled: true, endpoint: String(wsPort), connection_mode: 'reverse_ws' }]);
+  config('adapters', [{ type: 'onebot_v11', enabled: true, endpoint: String(wsPort), connection_mode: 'reverse_ws' }]);
   for (const name of ['events', 'webui']) config(name, {});
   config('i18n', { resource_dir: 'i18n', default_locale: 'zh-Hans' });
   config('dice', { heart_enabled: false, cloudban_enabled: false, console_start_hidden: true, plugin_timeout_ms: 5000 });
@@ -180,6 +180,17 @@ end`);
   assert.ok(!all.some(record => record.module === '处理' && record.msg_id === errorOnly.msg_id), 'ERROR threshold hides plan but preserves source on the failure');
   assert.ok(!JSON.stringify(all).includes(apiKey));
   assert.ok(!output.includes('[tz=') && !output.includes('thread='));
+  const savedName = () => JSON.parse(fs.readFileSync(path.join(root, 'config/adapters.json'), 'utf8'))[0].name;
+  await until(() => savedName() === '测试骰娘'); // Persist even without opening the adapters page.
+  const account = (await api('/api/adapters')).data[0];
+  const editName = async name => assert.equal((await api('/api/adapters/' + account.id, 'PUT', { name })).code, 0);
+  await editName('手动名称');
+  peer.send(JSON.stringify({ echo: 'login_info', status: 'ok', retcode: 0, data: { user_id: 10000, nickname: '' } }));
+  await until(async () => (await api('/api/adapters')).data[0].loginName === '');
+  assert.equal(savedName(), '手动名称');
+  await editName('');
+  await until(() => savedName() === '10000');
+  console.log('PASS: optional adapter name, persisted login name, manual override and BotID fallback');
   console.log('PASS: isolated OneBot receipts, core/Lua/JS/timer origins, planned and actual bodies, msgID failures, six-level API, heartbeat suppression and redaction');
 } catch (error) {
   console.error(output); throw error;

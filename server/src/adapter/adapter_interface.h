@@ -199,11 +199,27 @@ public:
     /// Human-readable name (e.g. "我的QQ机器人")
     virtual std::string name() const {
         std::lock_guard lock(nameMutex_);
-        return displayName_;
+        return displayName_.empty() ? loginDisplayName_ : displayName_;
     }
     void setDisplayName(std::string value) {
         std::lock_guard lock(nameMutex_);
         displayName_ = std::move(value);
+    }
+    // Only authenticated account/profile responses may supply an automatic name.
+    void observeLoginDisplayName(const std::string& username, const std::string& botId) {
+        const auto nick = trimName(username);
+        const auto candidate = nick.empty() ? trimName(botId) : nick;
+        if (candidate.empty()) return;
+        std::lock_guard lock(nameMutex_);
+        loginDisplayName_ = candidate;
+    }
+    std::string pendingLoginDisplayName() const {
+        std::lock_guard lock(nameMutex_);
+        return displayName_.empty() ? loginDisplayName_ : std::string();
+    }
+    void acceptLoginDisplayName(const std::string& saved) {
+        std::lock_guard lock(nameMutex_);
+        if (displayName_.empty()) displayName_ = saved;
     }
 
     /// Platform name (e.g. "onebot_v11", "discord", "kook", "milky")
@@ -433,6 +449,11 @@ public:
 private:
     mutable std::mutex nameMutex_;
     std::string displayName_;
+    std::string loginDisplayName_;
+    static std::string trimName(const std::string& s) {
+        const auto start = s.find_first_not_of(" \t\r\n");
+        return start == std::string::npos ? std::string() : s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
+    }
     inline static std::atomic<int> presentationStyle_{static_cast<int>(PresentationStyle::kTraditional)};
     std::atomic<int> messageFormatOverride_{-1};
 };

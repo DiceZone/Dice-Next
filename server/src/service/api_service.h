@@ -296,6 +296,7 @@ static J adapterToJson(const AdapterRow& a, const std::string& lastActive = std:
 
 static void injectLiveAdapterFields(J& j, const AdapterPtr& adapter) {
     if (!adapter) return;
+    if (j["name"] == "") j["name"] = adapter->name();
     j["loginId"] = adapter->getLoginId();
     j["loginName"] = adapter->getLoginName();
     if (auto official = std::dynamic_pointer_cast<QQOfficialAdapter>(adapter)) {
@@ -367,6 +368,8 @@ static void updateAdapterPersonaPolicy(J& target, const J& source,
 
 template <typename Storage>
 static void persistAdaptersToConfig(Storage* st, ConfigManager& cfg) {
+    static std::mutex exportMutex;
+    std::lock_guard lock(exportMutex);
     J adapters = J::array();
     for (const auto& adapter : st->template get_all<AdapterRow>()) adapters.push_back(adapterToConfigJson(adapter));
     cfg.set<J>("adapters", adapters);
@@ -2960,7 +2963,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             } else if (req->method() == drogon::Post) {
                 auto j = J::parse(req->body());
                 AdapterRow a;
-                a.name = j.value("name", "");
+                a.name = utils::trim(j.value("name", std::string()));
                 a.enabled = j.value("enabled", true);
                 const std::string type = j.value("type", std::string("onebot_v11"));
                 a.type = static_cast<int>(adapterTypeFromString(type));
@@ -3057,7 +3060,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 if (!adapterCfg.is_object()) adapterCfg = J::object();
                 bool runtimeConfigChanged = false;
                 if (j.contains("name") && j["name"].is_string()) {
-                    a.name = j["name"];
+                    a.name = utils::trim(j["name"].get<std::string>());
                 }
                 if (a.type == static_cast<int>(AdapterType::kQQOfficial)) {
                     if (j.contains("appId")) { runtimeConfigChanged = runtimeConfigChanged || adapterCfg.value("appId", std::string()) != j["appId"].get<std::string>(); adapterCfg["appId"] = j["appId"]; }

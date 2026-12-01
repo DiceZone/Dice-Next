@@ -1309,6 +1309,7 @@ private:
             auto self = weak.lock(); if (!self) return;
             auto u = d.value("user", json::object());
             self->loginId_ = qqprotocol::text(u, "id"); self->loginName_ = qqprotocol::text(u, "username");
+            self->observeLoginDisplayName(self->loginName_, self->loginId_);
             self->loginAvatar_ = QQOfficialNameCache::avatarUrl(qqprotocol::text(u, "avatar"));
             self->applyOfficialPortrait();
             self->connected_ = true; self->connecting_ = false;
@@ -1341,6 +1342,7 @@ private:
         catofficial::api::fetchProfile({}, token(), [self](std::optional<catofficial::api::BotProfile> profile, std::string error){
             if(profile){
                 self->loginId_=profile->id; self->loginName_=profile->username;
+                self->observeLoginDisplayName(self->loginName_, self->loginId_);
                 self->loginAvatar_=QQOfficialNameCache::avatarUrl(profile->avatar); self->shareUrl_=profile->shareUrl;
                 const std::string realQQ=catofficial::api::robotUin(self->shareUrl_); if(!realQQ.empty()) self->displayQQ_=realQQ;
                 self->applyOfficialPortrait();

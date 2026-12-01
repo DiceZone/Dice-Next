@@ -307,6 +307,7 @@ private:
                     const auto user = d.value("user", json::object());
                     loginId_ = user.value("id", std::string());
                     loginName_ = user.value("username", std::string());
+                    observeLoginDisplayName(loginName_, loginId_);
                     connected_ = true; connecting_ = false;
                     DICE_LOG_SUCCESS("Discord「{}」连接就绪：账号「{}」（{}）。", this->name(), loginName_, loginId_);
                 } else if (t == "RESUMED") {

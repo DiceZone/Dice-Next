@@ -113,6 +113,7 @@ public:
         loginId_ = field(d, "uin");
         if (loginId_.empty()) loginId_ = field(d, "user_id");
         loginName_ = field(d, "nickname");
+        observeLoginDisplayName(loginName_, loginId_);
         lastError_.clear();
         refreshGroupList();
         connected_ = false;
