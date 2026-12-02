@@ -51,6 +51,7 @@
 #endif
 #include "platform/autostart_win.h"    // Windows 注册表开机自启；其他平台提供 no-op 接口。
 #include "platform/tray_win.h"
+#include "platform/app_host_win.h"   // 由 Dice!Next App 拉起时：App 管托盘与退出
 #include "platform/crash_diag_win.h"
 #include "adapter/adapter_interface.h"
 #include "adapter/adapter_manager.h"
@@ -3598,12 +3599,16 @@ static int realMain(int argc, char* argv[]) {
     app.setLogLevel(trantor::Logger::kWarn);
     dice::installHttpDiagnostics(app);
     app.addListener(host, static_cast<uint16_t>(port));
+    // Android 壳与桌面 App 都从工作目录的 .panel-url 读实际端口（端口被占用时会顺延）。
 #ifdef __ANDROID__
-    {
+    const bool writePanelUrl = true;
+#else
+    const bool writePanelUrl = dice::app_host::managed();
+#endif
+    if (writePanelUrl) {
         std::ofstream panelUrl(".panel-url", std::ios::trunc);
         panelUrl << "http://127.0.0.1:" << port << "/\n";
     }
-#endif
     app.setThreadNum(4);
     // 上传体积上限：规则包(含 lua/js mod)、牌堆、图片都走 base64 塞进 JSON body，
     // drogon 默认 client_max_body_size 仅 1MB，稍大的规则包就会被拒（报 "string too long"）。
@@ -5735,11 +5740,18 @@ static int realMain(int argc, char* argv[]) {
     app.getLoop()->runEvery(60.0, [&updateService] { updateService.tick(); });
     // System tray icon (Windows): 打开应用目录 / 显示·隐藏控制台 / 打开网页面板 / 退出。
     // 默认启动即最小化到托盘（隐藏控制台+弹气泡+禁用其X）；config dice/console_start_hidden=false 可保留旧行为（启动就显示控制台）。
+    // 由 Dice!Next App 拉起时托盘归 App 管，App 退出时通过具名事件通知这里正常关闭。
     bool startHidden = configMgr.get<bool>("dice/console_start_hidden", true);
-    dice::startSystemTray(static_cast<uint16_t>(port), [] {
+    const auto stopServer = [] {
         g_running.store(false);
         drogon::app().quit();   // unblock app.run() so we shut down cleanly
-    }, startHidden, configMgr.get<std::string>("dice/tray_text", ""));
+    };
+    if (dice::app_host::watchStop(stopServer)) {
+        DICE_LOG_INFO_M("系统", "由 Dice!Next App 启动，托盘与退出由 App 管理。");
+    } else {
+        dice::startSystemTray(static_cast<uint16_t>(port), stopServer, startHidden,
+                              configMgr.get<std::string>("dice/tray_text", ""));
+    }
     configMgr.onConfigChanged([&configMgr] {
         dice::updateSystemTrayText(configMgr.get<std::string>("dice/tray_text", ""));
     });
