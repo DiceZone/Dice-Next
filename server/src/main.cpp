@@ -1949,8 +1949,8 @@ static int realMain(int argc, char* argv[]) {
                 std::string botName;
                 if (auto ba = adapterMgr.getAdapter(msg.adapterId)) botName = ba->getLoginName();
                 if (botName.empty()) botName = "\xe9\xaa\xb0\xe5\xa8\x98";   // 骰娘
-                if (!reply.empty()) dice::GroupChatLog::instance().add(key, botName, msg.selfId, visibleReply, true);
-                if (!broadcast.empty()) dice::GroupChatLog::instance().add(key, "\xF0\x9F\x93\xA2", msg.selfId, broadcast, true);
+                if (!reply.empty()) dice::GroupChatLog::instance().add(key, botName, msg.selfId, visibleReply, true, {}, msg.adapterId);
+                if (!broadcast.empty()) dice::GroupChatLog::instance().add(key, "\xF0\x9F\x93\xA2", msg.selfId, broadcast, true, {}, msg.adapterId);
                 if (!reply.empty() && dice::chat_persistence::enabledFor(
                         configMgr, cmdRouter, msg.platform, msg.adapterId, chatScope)) {
                     if (auto* cst = db.getChatStorage()) {
@@ -2438,7 +2438,7 @@ static int realMain(int argc, char* argv[]) {
                 : (msg.displayContent.empty() ? msg.content : msg.displayContent);
             dice::GroupChatLog::instance().add(key,
                 msg.senderName.empty() ? msg.senderId : msg.senderName, msg.senderId,
-                chatContent, false, msg.id);
+                chatContent, false, msg.id, msg.adapterId);
             // 骰娘回复/广播的模拟聊天与 chat.db 写入移到 finishReply（定稿后）。
             // 保存聊天记录时同步持久化到 chat.db（带 msgId，供撤回标注与保留期管理）。
             auto* chatStore = dice::chat_persistence::enabledFor(
@@ -2705,7 +2705,7 @@ static int realMain(int argc, char* argv[]) {
                 + ",size=" + f.value("size", std::string()) + "]";
             std::string who = e.userId.empty() ? "?" : e.userId;
             std::string key = e.platform + ":" + e.groupId;
-            dice::GroupChatLog::instance().add(key, who, e.userId, line, false);
+            dice::GroupChatLog::instance().add(key, who, e.userId, line, false, {}, e.adapterId);
             if (auto* cst = dice::chat_persistence::enabledFor(configMgr, cmdRouter, e.platform, e.adapterId, e.groupId)
                     ? db.getChatStorage() : nullptr) {
                 try {
@@ -2780,7 +2780,7 @@ static int realMain(int argc, char* argv[]) {
                         if (content.empty()) continue;
                         const int64_t time = m.contains("time") && m["time"].is_number_integer() ? m["time"].get<int64_t>() : 0;
                         dice::GroupChatLog::instance().addHistory(key, sender.empty() ? uid : sender, uid, content,
-                            !e.selfId.empty() && uid == e.selfId, field("message_id"), time);
+                            !e.selfId.empty() && uid == e.selfId, field("message_id"), time, e.adapterId);
                         ++kept;
                     }
                 }

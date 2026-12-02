@@ -30,6 +30,7 @@ set(TEST_SOURCES
     test_image_resource_documents.cpp
     test_image_send.cpp
     test_chat_persistence.cpp
+    test_chat_recent.cpp
     test_causal_rule_manager.cpp
     test_help_entry_filter.cpp
     test_help_catalog.cpp

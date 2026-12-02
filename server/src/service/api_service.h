@@ -46,6 +46,7 @@
 #include "../i18n/i18n.h"
 #include "../common/types.h"
 #include "group_chat_buffer.h"
+#include "chat_recent.h"
 #include "group_management.h"
 #include "group_list.h"
 #include "broadcast_manager.h"
@@ -5258,6 +5259,52 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             cb(resp);
         }, {drogon::Get});
 
+    // GET /api/chat/recent?limit=N&adapterAccount=<适配器 id>
+    // 每个群聊 / 私聊的最后一条消息，最近的会话在前，另附各会话近期入站消息的时间
+    // （客户端据此数未读）。供客户端「活跃」会话列表。带 adapterAccount 时，该账号
+    // 所在平台的会话只看这个账号收发的消息（两个骰娘同群时不重复计）。
+    // 来源：内存聊天窗口 + chat.db 最近 3000 条（按主键区间读取，数据再多也只扫这一段；
+    // 更早无消息的会话本来就不算活跃）。
+    app.registerHandler("/api/chat/recent", [&db, &adapterMgr](Req req, CB&& cb) {
+        try {
+            size_t limit = 100;
+            if (const auto raw = req->getParameter("limit"); !raw.empty()) {
+                try { limit = static_cast<size_t>(std::clamp(std::stol(raw), 1L, 500L)); } catch (...) {}
+            }
+            const std::string account = req->getParameter("adapterAccount");
+            std::string accountPlatform;
+            if (!account.empty())
+                if (auto adapter = adapterMgr.getAdapter(account)) accountPlatform = adapter->platform();
+            chat_recent::Collector recent(accountPlatform.empty() ? std::string() : account, accountPlatform);
+            for (const auto& line : GroupChatLog::instance().snapshot()) {
+                chat_recent::Entry e;
+                if (!chat_recent::splitKey(line.value("key", std::string()), e.platform, e.scope)) continue;
+                e.sender = line.value("sender", std::string());
+                e.userId = line.value("userId", std::string());
+                e.content = line.value("content", std::string());
+                e.self = line.value("self", false);
+                e.recalled = line.value("recalled", false);
+                e.time = line.value("time", int64_t{0});
+                e.order = line.value("id", int64_t{0});
+                e.msgId = line.value("msgId", std::string());
+                e.adapterId = line.value("adapterId", std::string());
+                recent.offer(std::move(e));
+            }
+            if (auto* cst = db.getChatStorage()) {
+                try {
+                    constexpr int64_t kWindow = 3000;
+                    const auto newest = cst->max(&ChatMsgRow::id);
+                    const int64_t floor = newest ? *newest - kWindow : 0;
+                    for (auto& r : cst->get_all<ChatMsgRow>(orm::where(orm::c(&ChatMsgRow::id) > floor))) {
+                        recent.offer({r.platform, r.groupId, r.sender, r.userId, r.content,
+                                      r.self != 0, r.recalled != 0, r.time, r.id, r.adapterId, r.msgId});
+                    }
+                } catch (...) {}
+            }
+            jsonReply(ok(recent.json(limit)), std::move(cb));
+        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
+    }, {drogon::Get});
+
     // GET /api/chat/images/{file} — 服务模拟聊天缓存的入站图片（NTQQ 图收到时
     // 已下到本地，避免网页直连 QQ 图床 rkey 失效 400）。与 logs/images、assets 分开目录。
     app.registerHandler("/api/chat/images/{1}",
@@ -6512,7 +6559,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 }
                 a->sendGroupMessage(targetId, text);
                 std::string me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();  // 骰娘
-                GroupChatLog::instance().add(key, me, a->getLoginId(), text, true);
+                GroupChatLog::instance().add(key, me, a->getLoginId(), text, true, {}, a->id());
                 // 保存聊天记录时，网页发送的消息也持久化。
                 if (auto* cst = chat_persistence::enabledFor(cfg, cmdRouter, plat, a->id(), gid)
                         ? db.getChatStorage() : nullptr) {
@@ -6527,14 +6574,24 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             } else {
                 // 保存聊天记录时读 chat.db（重启不丢，含撤回标注），取最近 100 条按时间升序；
                 // 否则读内存里的近期消息。
+                // ?adapterAccount=<adapter id>: only what that bot account received
+                // or sent. Two bots in one group otherwise show every line twice.
+                const std::string account = req->getParameter("adapterAccount");
                 auto* cst = persisted() ? db.getChatStorage() : nullptr;
-                if (!cst) { jsonReply(ok(GroupChatLog::instance().recent(key, 100)), std::move(cb)); return; }
+                if (!cst) { jsonReply(ok(GroupChatLog::instance().recent(key, 100, account)), std::move(cb)); return; }
                 J arr = J::array();
                 try {
-                    auto rows = cst->get_all<ChatMsgRow>(
-                        orm::where(orm::c(&ChatMsgRow::platform) == plat
-                            and orm::c(&ChatMsgRow::groupId) == gid),
-                        orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
+                    auto rows = account.empty()
+                        ? cst->get_all<ChatMsgRow>(
+                            orm::where(orm::c(&ChatMsgRow::platform) == plat
+                                and orm::c(&ChatMsgRow::groupId) == gid),
+                            orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100))
+                        : cst->get_all<ChatMsgRow>(
+                            orm::where(orm::c(&ChatMsgRow::platform) == plat
+                                and orm::c(&ChatMsgRow::groupId) == gid
+                                and (orm::c(&ChatMsgRow::adapterId) == account
+                                     or orm::c(&ChatMsgRow::adapterId) == std::string())),
+                            orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
                     for (auto it = rows.rbegin(); it != rows.rend(); ++it)
                         arr.push_back(J{{"id", it->id}, {"sender", it->sender}, {"userId", it->userId},
                                         {"content", it->content}, {"self", it->self != 0},
@@ -6583,13 +6640,21 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 }
                 jsonReply(ok(nullptr), std::move(cb));
             } else {
+                const std::string account = req->getParameter("adapterAccount");
                 J arr = J::array();
                 if (auto* cst = db.getChatStorage()) {
                     try {
-                        auto rows = cst->get_all<ChatMsgRow>(
-                            orm::where(orm::c(&ChatMsgRow::platform) == plat
-                                and orm::c(&ChatMsgRow::groupId) == scope),
-                            orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
+                        auto rows = account.empty()
+                            ? cst->get_all<ChatMsgRow>(
+                                orm::where(orm::c(&ChatMsgRow::platform) == plat
+                                    and orm::c(&ChatMsgRow::groupId) == scope),
+                                orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100))
+                            : cst->get_all<ChatMsgRow>(
+                                orm::where(orm::c(&ChatMsgRow::platform) == plat
+                                    and orm::c(&ChatMsgRow::groupId) == scope
+                                    and (orm::c(&ChatMsgRow::adapterId) == account
+                                         or orm::c(&ChatMsgRow::adapterId) == std::string())),
+                                orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
                         for (auto it = rows.rbegin(); it != rows.rend(); ++it)
                             arr.push_back(J{{"id", it->id}, {"sender", it->sender}, {"userId", it->userId},
                                             {"content", it->content}, {"self", it->self != 0},
