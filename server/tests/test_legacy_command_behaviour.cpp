@@ -121,6 +121,28 @@ struct LegacyFixture {
     }
 };
 
+TEST(GroupLicense, IsolatedAndDoesNotExemptFromCleanupOrBypassDenials) {
+    LegacyFixture f;
+    f.cfg.set<bool>("dice/whitelist_only", true);
+    f.msg.content = ".authorize";
+    auto ask = [&] { return f.router.handleGroupAuthorization(f.msg, Locale::kZhHans).value_or("unhandled"); };
+    ASSERT_EQ(ask(), "unhandled");
+    f.cfg.set<bool>("events/group_license_command", true);
+    f.master();
+    ASSERT_TRUE(!ask().empty());
+    ASSERT_FALSE(f.router.isBlocked(f.msg));
+    ASSERT_FALSE(f.router.groupCleanupProtected(f.msg.platform, f.msg.targetId, f.msg.adapterId));
+    auto other = f.msg; other.adapterId = "another-account";
+    ASSERT_TRUE(f.router.isBlocked(other));
+    f.setting("locked", "1");
+    ASSERT_EQ(ask(), "");
+    f.setting("locked", "0");
+    BanlistRow banned; banned.targetId = f.msg.targetId; banned.targetType = 1; banned.listType = 0;
+    f.db.getStorage()->insert(banned);
+    ASSERT_TRUE(f.router.isBlocked(f.msg));
+    ASSERT_EQ(ask(), "");
+}
+
 class BindingAdapter : public IAdapter {
 public:
     std::mutex mu; std::condition_variable cv; bool replied = false;

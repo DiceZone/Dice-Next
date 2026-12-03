@@ -1,4 +1,12 @@
 {
+  "group_license": {
+    "usage": "Send .authorize in the group. Bot masters can DM this bot .authorize <group ID> to approve, or .authorize revoke <group ID> to revoke.",
+    "revoked": "Cleared this account’s group grant or request. The group whitelist is unchanged.",
+    "already": "This group already has access to this bot account.",
+    "no_request": "No pending request for that group on this bot account.",
+    "granted": "This group now has access to this bot account.",
+    "pending": "Request recorded; awaiting bot master approval."
+  },
   "coc7r": {
     "mastery": "Skill reached 90 during play: 2D6 recovers {gain} SAN, now {san}, capped by maximum SAN.",
     "recovery": "Recovered {gain} SAN; now {san}. Recovery does not reduce accumulated loss.",

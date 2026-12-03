@@ -5758,7 +5758,7 @@ public:
         if (banlistHas(0, 0, msg.senderId)) return true;                 // blacklisted user
         if (msg.type != MessageType::kPrivate && !msg.targetId.empty()) {
             if (banlistHas(1, 0, msg.targetId)) return true;            // blacklisted group
-            if (whitelistOnly() && !banlistHas(1, 1, msg.targetId)) return true;
+            if (whitelistOnly() && !banlistHas(1, 1, msg.targetId) && licenseState(msg) != "granted") return true;
             // 退群宣言已发出（随机延时退群中）→ 本群禁止响应一切指令。
             if (getGroupSetting(msg, "leaving") == "1") return true;
         }
@@ -5769,6 +5769,95 @@ public:
     bool isGroupBanned(const std::string& groupId) const { return banlistHas(1, 0, groupId); }
     /// Whether a user is on the whitelist (whiteqq) — used for invite审批 whitelist policy.
     bool isUserWhitelisted(const std::string& userId) const { return banlistHas(0, 1, userId); }
+
+    // A license is deliberately not a whitegroup entry. Never inherit a shared
+    // legacy setting: permission belongs only to this platform/account/group.
+    std::string licenseState(const Message& m) const {
+        if (m.adapterId.empty() || m.targetId.empty() || !db_.getStorage()) return {};
+        namespace orm = sqlite_orm;
+        auto rows = db_.getStorage()->get_all<GroupAccountSettingRow>(orm::where(
+            orm::c(&GroupAccountSettingRow::adapterId) == m.adapterId and
+            orm::c(&GroupAccountSettingRow::platform) == m.platform and
+            orm::c(&GroupAccountSettingRow::groupId) == m.targetId and
+            orm::c(&GroupAccountSettingRow::key) == std::string("groupLicense")), orm::limit(1));
+        return rows.empty() ? std::string() : rows.front().value;
+    }
+    bool licenseOption(const Message& m, const char* option) const {
+        return whitelistOnly() && scoped_settings::resolveSection(cfg_.getAll(), "events", m.platform, m.adapterId).value(option, false);
+    }
+    bool licenseActorTrusted(const Message& m) const {
+        if (m.senderId.empty() || m.senderId == "0" || m.senderId == m.selfId || isUserBlacklisted(m.senderId)) return false;
+        if (isMaster(m)) return true;
+        // Like other privilege checks, never trust a mapped public QQ number in an official group.
+        if (m.platform == "qq_official" && m.type == MessageType::kGroup) return false;
+        return isUserWhitelisted(m.senderId) || getTrust(m.platform, m.senderId) >= 1;
+    }
+    bool licenseGroupAvailable(const Message& m) const {
+        return !m.adapterId.empty() && !m.targetId.empty() && !isGroupBanned(m.targetId) &&
+            !isGroupDisabled(m) && getGroupSetting(m, "leaving") != "1" && getGroupSetting(m, "left") != "1" &&
+            getGroupSetting(m, "__removed") != "1";
+    }
+    void writeLicense(const Message& m, const std::string& state) {
+        setAccountGroupSetting(*db_.getStorage(), m.adapterId, m.platform, m.targetId,
+            m.extra.is_object() ? m.extra.value("__identity_native_target", std::string()) : "", "groupLicense", state);
+    }
+    void grantJoinedGroup(const Message& actor, const char* option) {
+        std::lock_guard lock(groupPresenceMutex());
+        if (licenseOption(actor, option) && licenseGroupAvailable(actor) && licenseActorTrusted(actor))
+            writeLicense(actor, "granted");
+    }
+    std::optional<std::string> handleGroupAuthorization(const Message& msg, std::optional<Locale> forced = {}) {
+        // Most incoming messages are not authorization requests. Avoid copying the command-prefix
+        // configuration for all of them; the full parser below still enforces an exact command.
+        constexpr std::string_view keyword = "authorize";
+        if (std::search(msg.content.begin(), msg.content.end(), keyword.begin(), keyword.end(),
+            [](unsigned char a, char b) { return (a >= 'A' && a <= 'Z' ? a + ('a' - 'A') : a) == b; }) == msg.content.end())
+            return std::nullopt;
+        auto body = commandBody(msg.content);
+        if (!body) return std::nullopt;
+        auto [word, args] = splitCommand(*body);
+        if (toLower(word) != "authorize") return std::nullopt;
+        if (msg.fromSelf || msg.adapterId.empty() || msg.senderId.empty() || msg.senderId == msg.selfId ||
+            isUserBlacklisted(msg.senderId) || isForAnotherBot(msg) || !db_.getStorage()) return "";
+        const bool remote = msg.type == MessageType::kPrivate;
+        if (!remote && msg.type != MessageType::kGroup) return "";
+        const bool master = isMaster(msg);
+        Message group = msg;
+        group.type = MessageType::kGroup;
+        std::istringstream in(args);
+        std::string arg, excess;
+        in >> arg;
+        const bool revoke = arg == "revoke";
+        if (revoke) { arg.clear(); in >> arg; }
+        if (remote) { group.targetId = arg; group.extra = json::object(); }
+        const auto loc = forced.value_or(resolver_.resolve(msg));
+        auto tr = [&](const char* key) { return i18n_.tr(loc, std::string("group_license.") + key); };
+        if (!licenseOption(group, "group_license_command") && !(master && revoke)) return std::nullopt;
+        if (remote && !master) return "";
+        if (!remote && !licenseGroupAvailable(group)) return "";
+        if ((remote && arg.empty()) || (!remote && !arg.empty()) || (in >> excess)) return tr("usage");
+        {
+            std::lock_guard lock(groupPresenceMutex());
+            const auto state = licenseState(group);
+            if (revoke && master) {
+                if (!state.empty()) writeLicense(group, "");
+                if (!getGroupSetting(group, "licenseRosterCheck").empty())
+                    setGroupSettingFor(group.platform, group.targetId, "licenseRosterCheck", "", group.adapterId);
+                return tr("revoked");
+            }
+            if (!licenseGroupAvailable(group)) return "";
+            if (revoke) return i18n_.tr(loc, "gate.not_master");
+            if (state == "granted" || banlistHas(1, 1, group.targetId)) return tr("already");
+            if (remote && state.rfind("pending:", 0) != 0) return tr("no_request");
+            if (master || licenseActorTrusted(msg)) { writeLicense(group, "granted"); return tr("granted"); }
+            const auto now = std::time(nullptr);
+            if (state.rfind("pending:", 0) == 0 && now - std::atoll(state.c_str()+8) < 86400) return tr("pending");
+            writeLicense(group, "pending:" + std::to_string(now));
+        }
+        notifyMasters({"group_license_request", "群使用许可申请", "群 " + group.targetId + " 的用户 " + msg.senderId +
+            " 申请使用骰娘。可在此骰号私聊发送 .authorize " + group.targetId + " 批准。", 1}, msg.adapterId);
+        return tr("pending");
+    }
     /// All black/white-list rows (for WebUI 管理 + JS seal.ban.getList/getUser）。
     std::vector<BanlistRow> banlistAll() const {
         auto* st = db_.getStorage(); std::vector<BanlistRow> v;

@@ -3866,6 +3866,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             static const std::set<std::string> kGroup  = {"manual", "all", "whitelist", "ignore", "reject"};
             static const std::set<std::string> kScopedKeys = {
                 "friend_policy", "friend_keyword", "group_invite_policy",
+                "group_license_command", "group_license_inviter", "group_license_admin",
                 "group_invite_reject_blacklist", "group_invite_reject_nonfriend",
                 "group_name_keyword_leave", "poke", "poke_command", "poke_enabled", "poke_reply",
                 "welcome_min_delay", "welcome_min_cooldown"
@@ -3921,6 +3922,9 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     {"friend_policy", fp},
                     {"friend_keyword", ev.value("friend_keyword", std::string())},
                     {"group_invite_policy", gp},
+                    {"group_license_command", ev.value("group_license_command", false)},
+                    {"group_license_inviter", ev.value("group_license_inviter", false)},
+                    {"group_license_admin", ev.value("group_license_admin", false)},
                     {"group_invite_reject_blacklist", ev.value("group_invite_reject_blacklist", true)},
                     {"group_invite_reject_nonfriend", ev.value("group_invite_reject_nonfriend", false)},
                     {"group_name_keyword_leave", ev.value("group_name_keyword_leave", std::string())},
@@ -3975,6 +3979,8 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     }
                 }
 
+                for (const char* key : {"group_license_command", "group_license_inviter", "group_license_admin"})
+                    if (values.contains(key) && !values[key].is_boolean()) { jsonReply(fail("群许可选项必须是布尔值"), std::move(cb)); return; }
                 if (values.contains("friend_policy")) {
                     std::string v = values["friend_policy"].get<std::string>();
                     if (!kFriend.count(v)) { jsonReply(fail("无效的好友策略"), std::move(cb)); return; }

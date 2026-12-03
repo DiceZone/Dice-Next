@@ -23,7 +23,7 @@ const parent = path.dirname(core);
 const root = fs.mkdtempSync(path.join(parent, 'dice-runtime-log-smoke-'));
 const resources = fileURLToPath(new URL('../server/', import.meta.url));
 const apiKey = randomUUID();
-let child, exited, peer, output = '';
+let child, exited, peer, secondPeer, output = '';
 async function freePort() {
   const server = net.createServer();
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -123,20 +123,21 @@ end`);
   }
   await until(async () => { try { return (await api('/api/auth/status')).code === 0; } catch { return false; } });
   const received = [];
-  const respond = event => {
+  const respond = (connection, loginId, inbox) => event => {
     const request = JSON.parse(event.data);
     if (!request.action) return;
     let data = {};
-    if (request.action === 'get_login_info') data = { user_id: 10000, nickname: '测试骰娘' };
+    if (request.action === 'get_login_info') data = { user_id: loginId, nickname: '测试骰娘' };
     else if (request.action === 'get_group_list') data = [{ group_id: 20000, group_name: '隔离测试群' }];
     else if (request.action === 'get_friend_list') data = [];
     else if (request.action === 'get_group_member_info') data = { user_id: request.params.user_id, role: 'member' };
+    else if (request.action === 'get_group_member_list') data = [{ user_id: 40000, role: 'admin' }];
     const send = request.action.startsWith('send_');
-    if (send) { received.push(request); data = { message_id: received.length + 1000 }; }
+    if (send) { inbox.push(request); data = { message_id: inbox.length + 1000 }; }
     const denied = send && JSON.stringify(request.params).includes('send-fail-marker');
-    peer.send(JSON.stringify({ echo: request.echo, status: denied ? 'failed' : 'ok', retcode: denied ? 100 : 0, message: denied ? 'fake-platform-rejection' : '', data }));
+    connection.send(JSON.stringify({ echo: request.echo, status: denied ? 'failed' : 'ok', retcode: denied ? 100 : 0, message: denied ? 'fake-platform-rejection' : '', data }));
   };
-  const connectPeer = () => { if (peer) peer.close(); peer = localPeer(wsPort); peer.addEventListener('message', respond); };
+  const connectPeer = () => { if (peer) peer.close(); peer = localPeer(wsPort); peer.addEventListener('message', respond(peer, 10000, received)); };
   connectPeer();
   // The HTTP listener can be ready before the deferred adapter startup. Retry
   // connection refusals without declaring the fake protocol ready prematurely.
@@ -191,10 +192,55 @@ end`);
   await editName('');
   await until(() => savedName() === '10000');
   console.log('PASS: optional adapter name, persisted login name, manual override and BotID fallback');
+  // No real platform or credentials. Verify the literal command reaches an unlicensed group
+  // but does not put it on the shared whitelist or unlock unrelated messages.
+  const change = async (url, method, body) => assert.equal((await api(url, method, body)).code, 0);
+  await change('/api/banlist/whitelist-only', 'PUT', { enabled: true });
+  await change('/api/system/events', 'PUT', { group_license_command: true, group_license_inviter: true, group_license_admin: false });
+  await change('/api/masters', 'POST', { platform: 'onebot_v11', adapter_id: account.id, id: '45000' });
+  await change('/api/banlist', 'POST', { targetType: 0, listType: 1, targetId: '40000' });
+  let nextId = 70;
+  const ask = (text, group, user, dm = false, connection = peer, selfId = 10000) => connection.send(JSON.stringify({ post_type: 'message', message_type: dm ? 'private' : 'group',
+    self_id: selfId, user_id: user, group_id: group, message_id: ++nextId, message: text, raw_message: text, sender: { user_id: user, nickname: 'tester' } }));
+  const expectReply = async (text, group, user, expected, dm = false) => {
+    const start = received.length; ask(text, group, user, dm);
+    await until(() => received.slice(start).some(r => String(dm ? r.params.user_id : r.params.group_id) === String(dm ? user : group) && JSON.stringify(r.params.message).includes(expected)));
+  };
+  await expectReply('!authorize', 20000, 30000, '等待骰主');
+  await expectReply('.authorize', 20000, 30000, '等待骰主');
+  await expectReply('.authorize 20000', 0, 45000, '已获准', true);
+  await expectReply('.authorize', 20000, 30000, '已可使用');
+  await expectReply('.authorize revoke 20000', 0, 45000, '已清除', true);
+  await expectReply('.authorize', 20000, 40000, '已获准');
+  const join = group => peer.send(JSON.stringify({ post_type: 'notice', notice_type: 'group_increase', sub_type: 'invite',
+    self_id: 10000, user_id: 10000, group_id: group, operator_id: 40000 }));
+  join(20001);
+  await expectReply('.authorize', 20001, 30000, '已可使用');
+  await change('/api/system/events', 'PUT', { group_license_inviter: false, group_license_admin: true });
+  join(20002);
+  await until(async () => {
+    const start = received.length; ask('.authorize', 20002, 30000); await delay(100);
+    return received.slice(start).some(r => JSON.stringify(r.params.message).includes('已可使用'));
+  });
+  assert.ok(!(await api('/api/banlist')).data.entries.some(r => r.targetType === 1 && r.listType === 1));
+  const secondPort = await freePort(), secondInbox = [];
+  await change('/api/adapters', 'POST', { name: '隔离骰号', type: 'onebot_v11', enabled: true, connectionMode: 'reverse_ws', endpoint: String(secondPort) });
+  await until(() => {
+    if (!secondPeer || secondPeer.readyState === 3) {
+      secondPeer?.close(); secondPeer = localPeer(secondPort);
+      secondPeer.addEventListener('message', respond(secondPeer, 10001, secondInbox));
+    }
+    return secondPeer.readyState === 1;
+  });
+  ask('.authorize', 20000, 30000, false, secondPeer, 10001);
+  await until(() => secondInbox.some(r => Number(r.params.group_id) === 20000 && JSON.stringify(r.params.message).includes('等待骰主')));
+  await expectReply('.authorize', 20000, 30000, '已可使用');
+  console.log('PASS: group license request, private approval/revocation, trusted sender, confirmed inviter, fresh admin roster and two-account isolation');
   console.log('PASS: isolated OneBot receipts, core/Lua/JS/timer origins, planned and actual bodies, msgID failures, six-level API, heartbeat suppression and redaction');
 } catch (error) {
   console.error(output); throw error;
 } finally {
+  secondPeer?.close();
   if (peer) peer.close();
   if (child && child.exitCode === null && child.signalCode === null) { child.kill(); await exited; }
   // Validate the absolute recursive-delete target: only this exact generated

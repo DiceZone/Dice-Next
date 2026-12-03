@@ -1740,6 +1740,11 @@ static int realMain(int argc, char* argv[]) {
             return;
         }
         // Black/white-list: ignore blacklisted users/groups (and non-whitelisted in whitelist mode).
+        if (auto license = cmdRouter.handleGroupAuthorization(msg)) {
+            if (!license->empty()) if (auto adapter = adapterMgr.getAdapter(msg.adapterId))
+                adapter->sendReply(msg, *license);
+            return; // Only the literal authorization command; no plugin/AI fallback.
+        }
         if (cmdRouter.isBlocked(msg)) return;
         if (cmdRouter.isIdentityEmailCommand(msg)) {
             const auto reply = cmdRouter.handleMessage(msg);
@@ -2554,7 +2559,8 @@ static int realMain(int argc, char* argv[]) {
     });
 
     // Non-message events: 入群欢迎词、被加好友欢迎、加好友/加群条件自动同意。
-    adapterMgr.onEvent([&adapterMgr, &configMgr, &i18n, &localeResolver, &cmdRouter, &jsMod, &luaMod, &db, &replyManager, replyFallback](const dice::BotEvent& e) {
+    auto licenseLookups = std::make_shared<dice::BoundedExecutor>(32);
+    adapterMgr.onEvent([licenseLookups, &adapterMgr, &configMgr, &i18n, &localeResolver, &cmdRouter, &jsMod, &luaMod, &db, &replyManager, replyFallback](const dice::BotEvent& e) {
         using ET = dice::EventType;
         const auto eventName = e.type == ET::kGroupIncrease ? "入群欢迎" : e.type == ET::kFriendAdd ? "好友欢迎"
             : e.type == ET::kFriendRequest ? "好友申请" : e.type == ET::kGroupRequest ? "入群申请"
@@ -2927,6 +2933,48 @@ static int realMain(int argc, char* argv[]) {
                     }
                 }
                 // Bot itself was added to a group → greet + refresh group cache.
+                if (!e.selfId.empty() && !e.groupId.empty() && !e.adapterId.empty()) {
+                    auto actor = eventContext;
+                    actor.selfId = e.selfId;
+                    actor.extra = e.extra.is_object() ? e.extra : nlohmann::json::object();
+                    actor.senderId = dice::notice::joinInviter(e);
+                    // Do not treat an approving admin or a historical inviter as this join's inviter.
+                    if (e.platform == "qq_official")
+                        actor.extra["__identity_native_sender"] = actor.senderId == e.operatorId
+                            ? actor.extra.value("__identity_native_operator", std::string()) : "";
+                    if (!actor.senderId.empty() && ev.value("group_license_inviter", false))
+                        cmdRouter.grantJoinedGroup(actor, "group_license_inviter");
+                    if ((e.platform == "onebot_v11" || e.platform == "milky") &&
+                        cmdRouter.licenseOption(actor, "group_license_admin") && cmdRouter.licenseState(actor) != "granted") {
+                        const auto gid = dice::positiveQQId(e.groupId);
+                        if (gid) {
+                            const auto check = dice::utils::generateUuidV4();
+                            cmdRouter.setGroupSettingFor(e.platform, e.groupId, "licenseRosterCheck", check, e.adapterId);
+                            licenseLookups->submit([a, actor, check, gid, &adapterMgr, &cmdRouter]() mutable {
+                                if (adapterMgr.getAdapter(actor.adapterId) != a || !a->isConnected()) return;
+                                auto result = a->invokeAction("get_group_member_list", {{"group_id", *gid}, {"no_cache", true}}, 5000);
+                                if (!result.is_object() || result.value("status", std::string()) != "ok" || result.value("retcode", -1) != 0) return;
+                                const auto data = result.find("data");
+                                if (data == result.end()) return;
+                                const auto* rows = &*data;
+                                if (rows->is_object() && rows->contains("members")) rows = &rows->at("members");
+                                if (!rows->is_array()) return;
+                                for (const auto& member : *rows) {
+                                    if (!member.is_object()) continue;
+                                    auto role = member.value("role", std::string());
+                                    if (role != "owner" && role != "admin") continue;
+                                    actor.senderId = dice::noticeId(member, "user_id");
+                                    if (!dice::positiveQQId(actor.senderId) || !cmdRouter.licenseActorTrusted(actor)) continue;
+                                    std::lock_guard lock(dice::groupPresenceMutex());
+                                    if (adapterMgr.getAdapter(actor.adapterId) == a &&
+                                        cmdRouter.groupSettingValue(actor.platform, actor.targetId, "licenseRosterCheck", actor.adapterId) == check)
+                                        cmdRouter.grantJoinedGroup(actor, "group_license_admin");
+                                    return;
+                                }
+                            });
+                        }
+                    }
+                }
                 a->refreshGroupList();
                 const int maxGroupSize = diceSettings.value("max_group_size", 0);
                 if (maxGroupSize > 0) {
@@ -3106,7 +3154,13 @@ static int realMain(int argc, char* argv[]) {
             // observed 已把「刚提交的退群请求 + 没有其他操作者的踢出回执」改写成主动退出。
             // 自动拉黑只在开关打开、且仍判定为被踢时执行；主动退群回执不会写入黑名单。
             if (!observed.selfId.empty() && observed.userId == observed.selfId && !observed.groupId.empty()) {
-                cmdRouter.setGroupSettingFor(observed.platform, observed.groupId, "left", "1", observed.adapterId);
+                {
+                    std::lock_guard licenseLock(dice::groupPresenceMutex());
+                    cmdRouter.setGroupSettingFor(observed.platform, observed.groupId, "left", "1", observed.adapterId);
+                    if (!cmdRouter.groupSettingValue(observed.platform, observed.groupId, "licenseRosterCheck", observed.adapterId).empty())
+                        cmdRouter.setGroupSettingFor(observed.platform, observed.groupId, "licenseRosterCheck", "", observed.adapterId);
+                    if (!cmdRouter.licenseState(eventContext).empty()) cmdRouter.writeLicense(eventContext, "");
+                }
                 auto intent = dice::notice::LeaveIntents::instance().take(observed.adapterId, observed.platform, observed.groupId);
                 if (!intent && observed.extra.is_object()) {
                     const auto native = observed.extra.find("__identity_native_target");
@@ -5779,6 +5833,7 @@ static int realMain(int argc, char* argv[]) {
     dice::aiwork::Worker::instance().stop();
     deferredReplies.cancel();
     deferredCallbacks->stop();
+    licenseLookups->stop();
     jsCallbacks->stop();
     luaCallbacks->stop();
     adapterMgr.stopAll();

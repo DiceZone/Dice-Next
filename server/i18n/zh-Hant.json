@@ -1,4 +1,12 @@
 {
+  "group_license": {
+    "usage": "在群內傳送 .authorize；骰主可私訊此骰號傳送 .authorize 群號 核准申請，或 .authorize revoke 群號 撤銷許可。",
+    "revoked": "已清除此骰號在該群的許可或申請，不影響群白名單。",
+    "already": "該群已可使用此骰號。",
+    "no_request": "此骰號沒有該群的待批申請。",
+    "granted": "該群已獲准使用此骰號。",
+    "pending": "申請已登記，等待骰主審批。"
+  },
   "coc7r": {
     "mastery": "技能在遊戲中達到 90：按 2D6 恢復 {gain} SAN，現為 {san}（受最大 SAN 限制）。",
     "recovery": "恢復 {gain} SAN，現為 {san}；累計損失不因恢復減少。",
