@@ -120,6 +120,7 @@ public:
     }
 
     void sendMessage(const Message& msg) override { sendTo(msg, msg.content, ContentFormat::kPlainText); }
+    bool supportsMessageReply() const override { return true; }
     void sendReply(const Message& original, const std::string& text) override {
         sendReplyFormatted(original, text, ContentFormat::kPlainText);
     }
@@ -153,7 +154,8 @@ public:
         sendPrivateWire(native, wire);
     }
 private:
-    void sendPrivateWire(const std::string& native, const std::string& wire) {
+    void sendPrivateWire(const std::string& native, const std::string& wire,
+                         const std::string& replyTo = {}) {
         auto plan = activeOutboundContext.output;
         if (!plan) plan = std::make_shared<PreparedOutput>("私聊 " + native, wire);
         OutboundScope outputScope(plan, activeOutboundContext.part, activeOutboundContext.parts);
@@ -161,15 +163,15 @@ private:
         {
             std::lock_guard lock(dmMutex_);
             auto it = dmChannels_.find(native);
-            if (it != dmChannels_.end()) { postChannelMessage(it->second, wire); return; }
+            if (it != dmChannels_.end()) { postChannelMessage(it->second, wire, replyTo); return; }
         }
         auto self = shared_from_this();
         restRequest("POST", "/api/v10/users/@me/channels", json{{"recipient_id", native}},
-            [self, native, wire](const json& resp) {
+            [self, native, wire, replyTo](const json& resp) {
                 const std::string channel = resp.value("id", std::string());
                 if (channel.empty()) { self->lastError_ = "Discord 无法创建私信频道"; return; }
                 { std::lock_guard lock(self->dmMutex_); self->dmChannels_[native] = channel; }
-                self->postChannelMessage(channel, wire);
+                self->postChannelMessage(channel, wire, replyTo);
             });
     }
 
@@ -392,7 +394,8 @@ private:
         if (messageCb_) messageCb_(m);
     }
 
-    void postChannelMessage(const std::string& channelId, const std::string& text) {
+    void postChannelMessage(const std::string& channelId, const std::string& text,
+                            const std::string& replyTo = {}) {
         if (channelId.empty() || text.empty()) return;
         const std::string native = translateCQ(text);
         if (native.empty()) return;
@@ -400,6 +403,10 @@ private:
         // replies as plain text because an embed description is limited to 4096
         // characters and silently truncating dice/log output would be worse.
         json body = outbound::discordPayload(native, effectiveCardMode());
+        if (!replyTo.empty()) {
+            body["message_reference"] = {{"message_id", replyTo}, {"fail_if_not_exists", true}};
+            body["allowed_mentions"] = {{"replied_user", false}};
+        }
         restRequest("POST", "/api/v10/channels/" + channelId + "/messages", body, nullptr);
     }
 
@@ -454,14 +461,18 @@ private:
 
     void sendTo(const Message& m, const std::string& text, ContentFormat format) {
         std::string channel;
-        if (m.extra.is_object()) channel = m.extra.value("channel_id", std::string());   // 入站原生频道
+        std::string replyTo;
+        if (m.extra.is_object()) {
+            channel = m.extra.value("channel_id", std::string());
+            replyTo = m.extra.value("__panel_reply_to", std::string());
+        }
         if (channel.empty() && m.type == MessageType::kPrivate) {
             sendPrivateWire(nativeId(m.targetId, identity::Kind::User),
-                outboundText(text, format, forcePlainTextFor(m)));
+                outboundText(text, format, forcePlainTextFor(m)), replyTo);
             return;
         }
         if (channel.empty()) channel = nativeId(m.targetId, identity::Kind::Group);
-        postChannelMessage(channel, outboundText(text, format, forcePlainTextFor(m)));
+        postChannelMessage(channel, outboundText(text, format, forcePlainTextFor(m)), replyTo);
     }
 
     void fail(const std::string& e) {

@@ -68,7 +68,7 @@ public:
             const auto& l = *lines[i];
             arr.push_back({{"id", l.id}, {"sender", l.sender}, {"userId", l.userId},
                            {"content", l.content}, {"self", l.self}, {"time", l.time},
-                           {"recalled", l.recalled}, {"msgId", l.msgId}});
+                           {"recalled", l.recalled}, {"msgId", l.msgId}, {"adapterId", l.adapterId}});
         }
         return arr;
     }

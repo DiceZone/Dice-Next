@@ -46,6 +46,7 @@
 #include "../i18n/i18n.h"
 #include "../common/types.h"
 #include "group_chat_buffer.h"
+#include "chat_history.h"
 #include "chat_recent.h"
 #include "group_management.h"
 #include "group_list.h"
@@ -2755,8 +2756,12 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     // 群管按钮等，禁止按 platform 字符串硬编码猜功能。
     app.registerHandler("/api/platform-caps", [&adapterMgr](Req, CB&& cb) {
         J caps = J::object();
-        for (auto& a : adapterMgr.allAdapters())
-            if (a && !caps.contains(a->platform())) caps[a->platform()] = a->capabilities();
+        for (auto& a : adapterMgr.allAdapters()) {
+            if (!a || caps.contains(a->platform())) continue;
+            auto platform = a->capabilities();
+            platform["message_reply"] = a->supportsMessageReply();
+            caps[a->platform()] = std::move(platform);
+        }
         jsonReply(ok(caps), std::move(cb));
     }, {drogon::Get});
 
@@ -6529,18 +6534,40 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             });
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Post});
+    auto sendPanelMessage = [](const AdapterPtr& adapter, const std::string& target,
+                               MessageType type, const std::string& text,
+                               const std::string& replyTo,
+                               std::function<void(std::string, std::string, std::string)> complete) {
+        if (!replyTo.empty() && !adapter->supportsMessageReply()) throw std::invalid_argument("adapter does not support message replies");
+        if (replyTo.size() > 256 || replyTo.find_first_of("[]&, \t\r\n") != std::string::npos)
+            throw std::invalid_argument("invalid reply message ID");
+        Message original;
+        original.type = type;
+        original.id = replyTo;
+        original.platform = adapter->platform();
+        original.adapterId = adapter->id();
+        original.selfId = adapter->getLoginId();
+        original.targetId = target;
+        original.extra = {{"__identity_native_target", target}, {"__panel_reply_to", replyTo}};
+        auto displayed = replyTo.empty() ? text : "[CQ:reply,id=" + replyTo + "]" + text;
+        if (auto onebot = std::dynamic_pointer_cast<OneBotV11Adapter>(adapter)) {
+            onebot->sendPanelMessage(std::move(original), text,
+                [complete = std::move(complete), displayed = std::move(displayed)](std::string id, std::string error) mutable {
+                    complete(std::move(displayed), std::move(id), std::move(error));
+                });
+            return;
+        }
+        if (!replyTo.empty()) adapter->sendReply(original, text);
+        else if (type == MessageType::kGroup) adapter->sendGroupMessage(target, text);
+        else adapter->sendPrivateMessage(target, text);
+        complete(std::move(displayed), {}, {});
+    };
+
     // GET/POST /api/groups/{platform}/{groupId}/messages — simulated chat window.
     app.registerHandler("/api/groups/{1}/{2}/messages",
-        [&adapterMgr, &db, &cfg, &cmdRouter](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
+        [&adapterMgr, &db, &cfg, &cmdRouter, sendPanelMessage](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
         try {
             std::string key = plat + ":" + gid;
-            // 本群是否保存聊天记录：平台级设置、该平台任一账号的设置，或本群启用了 AI。
-            auto persisted = [&]() {
-                if (chat_persistence::enabledFor(cfg, cmdRouter, plat, std::string(), gid)) return true;
-                for (const auto& adapter : adapterMgr.allAdapters())
-                    if (adapter->platform() == plat && chat_persistence::configured(cfg, plat, adapter->id())) return true;
-                return false;
-            };
             if (req->method() == drogon::Post) {
                 DICE_LOG_INFO("Web simulated group chat: platform={}, group={}, bodySize={}", plat, gid, req->body().size());
                 auto j = J::parse(req->body(), nullptr, false);
@@ -6563,48 +6590,26 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     jsonReply(fail("selected adapter is not bound to this group"), std::move(cb));
                     return;
                 }
-                a->sendGroupMessage(targetId, text);
-                std::string me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();  // 骰娘
-                GroupChatLog::instance().add(key, me, a->getLoginId(), text, true, {}, a->id());
-                // 保存聊天记录时，网页发送的消息也持久化。
-                if (auto* cst = chat_persistence::enabledFor(cfg, cmdRouter, plat, a->id(), gid)
-                        ? db.getChatStorage() : nullptr) {
-                    try {
-                        ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = gid;
-                        r.userId = a->getLoginId(); r.sender = me; r.content = text;
-                        r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
-                        cst->insert(r);
-                    } catch (...) {}
-                }
-                jsonReply(ok(nullptr), std::move(cb));
+                sendPanelMessage(a, targetId, MessageType::kGroup, text, j.value("replyTo", std::string()),
+                    [cb, a, key, plat, gid, &db, &cfg, &cmdRouter](std::string displayed, std::string id, std::string error) mutable {
+                        if (!error.empty()) { jsonReply(fail(error), std::move(cb)); return; }
+                        const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
+                        GroupChatLog::instance().add(key, me, a->getLoginId(), displayed, true, id, a->id());
+                        if (auto* cst = chat_persistence::enabledFor(cfg, cmdRouter, plat, a->id(), gid)
+                                ? db.getChatStorage() : nullptr) {
+                            try {
+                                ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = gid;
+                                r.msgId = id; r.userId = a->getLoginId(); r.sender = me; r.content = displayed;
+                                r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
+                                cst->insert(r);
+                            } catch (...) {}
+                        }
+                        jsonReply(ok(nullptr), std::move(cb));
+                    });
             } else {
-                // 保存聊天记录时读 chat.db（重启不丢，含撤回标注），取最近 100 条按时间升序；
-                // 否则读内存里的近期消息。
-                // ?adapterAccount=<adapter id>: only what that bot account received
-                // or sent. Two bots in one group otherwise show every line twice.
-                const std::string account = req->getParameter("adapterAccount");
-                auto* cst = persisted() ? db.getChatStorage() : nullptr;
-                if (!cst) { jsonReply(ok(GroupChatLog::instance().recent(key, 100, account)), std::move(cb)); return; }
-                J arr = J::array();
-                try {
-                    auto rows = account.empty()
-                        ? cst->get_all<ChatMsgRow>(
-                            orm::where(orm::c(&ChatMsgRow::platform) == plat
-                                and orm::c(&ChatMsgRow::groupId) == gid),
-                            orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100))
-                        : cst->get_all<ChatMsgRow>(
-                            orm::where(orm::c(&ChatMsgRow::platform) == plat
-                                and orm::c(&ChatMsgRow::groupId) == gid
-                                and (orm::c(&ChatMsgRow::adapterId) == account
-                                     or orm::c(&ChatMsgRow::adapterId) == std::string())),
-                            orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
-                    for (auto it = rows.rbegin(); it != rows.rend(); ++it)
-                        arr.push_back(J{{"id", it->id}, {"sender", it->sender}, {"userId", it->userId},
-                                        {"content", it->content}, {"self", it->self != 0},
-                                        {"time", it->time}, {"recalled", it->recalled != 0},
-                                        {"msgId", it->msgId}});   // 供引用消息(CQ:reply)就地解析
-                } catch (...) {}
-                jsonReply(ok(arr), std::move(cb));
+                jsonReply(ok(chat_history::read(db, plat, gid,
+                    req->getParameter("adapterAccount"), req->getParameter("aroundMessageId"),
+                    req->getParameter("includeQuotes") == "1")), std::move(cb));
             }
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Post});
@@ -6612,7 +6617,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     // 玩家详情里的私聊模拟聊天。复用群聊的 chat.db 行格式，但用
     // private:<用户号> 作用域区分每一位玩家；发送走适配器的私聊接口。
     app.registerHandler("/api/players/{1}/{2}/messages",
-        [&adapterMgr, &db](Req req, CB&& cb, const std::string& plat, const std::string& uid) {
+        [&adapterMgr, &db, &cfg, sendPanelMessage](Req req, CB&& cb, const std::string& plat, const std::string& uid) {
         try {
             const std::string scope = "private:" + uid;
             if (req->method() == drogon::Post) {
@@ -6634,41 +6639,26 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     jsonReply(fail("selected adapter is not bound to this user"), std::move(cb));
                     return;
                 }
-                a->sendPrivateMessage(targetId, text);
-                if (auto* cst = db.getChatStorage()) {
-                    try {
-                        ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = scope;
-                        r.userId = a->getLoginId();
-                        r.sender = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
-                        r.content = text; r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
-                        cst->insert(r);
-                    } catch (...) {}
-                }
-                jsonReply(ok(nullptr), std::move(cb));
+                sendPanelMessage(a, targetId, MessageType::kPrivate, text, j.value("replyTo", std::string()),
+                    [cb, a, plat, scope, &db, &cfg](std::string displayed, std::string id, std::string error) mutable {
+                        if (!error.empty()) { jsonReply(fail(error), std::move(cb)); return; }
+                        const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
+                        GroupChatLog::instance().add(plat + ":" + scope, me, a->getLoginId(), displayed, true, id, a->id());
+                        if (auto* cst = chat_persistence::configured(cfg, plat, a->id()) ? db.getChatStorage() : nullptr) {
+                            try {
+                                ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = scope;
+                                r.userId = a->getLoginId();
+                                r.sender = me;
+                                r.content = displayed; r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
+                                cst->insert(r);
+                            } catch (...) {}
+                        }
+                        jsonReply(ok(nullptr), std::move(cb));
+                    });
             } else {
-                const std::string account = req->getParameter("adapterAccount");
-                J arr = J::array();
-                if (auto* cst = db.getChatStorage()) {
-                    try {
-                        auto rows = account.empty()
-                            ? cst->get_all<ChatMsgRow>(
-                                orm::where(orm::c(&ChatMsgRow::platform) == plat
-                                    and orm::c(&ChatMsgRow::groupId) == scope),
-                                orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100))
-                            : cst->get_all<ChatMsgRow>(
-                                orm::where(orm::c(&ChatMsgRow::platform) == plat
-                                    and orm::c(&ChatMsgRow::groupId) == scope
-                                    and (orm::c(&ChatMsgRow::adapterId) == account
-                                         or orm::c(&ChatMsgRow::adapterId) == std::string())),
-                                orm::order_by(&ChatMsgRow::id).desc(), orm::limit(100));
-                        for (auto it = rows.rbegin(); it != rows.rend(); ++it)
-                            arr.push_back(J{{"id", it->id}, {"sender", it->sender}, {"userId", it->userId},
-                                            {"content", it->content}, {"self", it->self != 0},
-                                            {"time", it->time}, {"recalled", it->recalled != 0},
-                                            {"msgId", it->msgId}});
-                    } catch (...) {}
-                }
-                jsonReply(ok(arr), std::move(cb));
+                jsonReply(ok(chat_history::read(db, plat, scope,
+                    req->getParameter("adapterAccount"), req->getParameter("aroundMessageId"),
+                    req->getParameter("includeQuotes") == "1")), std::move(cb));
             }
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Post});

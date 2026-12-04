@@ -259,6 +259,7 @@ public:
     virtual void sendMessage(const Message& msg) = 0;
 
     virtual bool supportsMessageLike() const { return false; }
+    virtual bool supportsMessageReply() const { return false; }
     virtual bool likeMessage(const Message&) { return false; }
 
     /// Reply to a specific message (platform-specific quoting)

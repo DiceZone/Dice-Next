@@ -24,6 +24,7 @@
 #include "service/webui_legacy.h"
 #include "service/sso_routes.h"        // WebUI 第三方登录（OpenID Connect）
 #include "service/chat_image.h"        // 模拟聊天图片本地化
+#include "service/chat_history.h"
 #include "service/image_host.h"        // 图床（QQ 官方富媒体需要公网 URL）
 #include "service/image_resource_api.h"
 #include "service/image_resource_documents.h"
@@ -2442,6 +2443,15 @@ static int realMain(int argc, char* argv[]) {
             // content 是去掉 CQ 的纯指令文本(无图)，rawContent 才保留图片链接。带 userId 作头像/标识。
             std::string chatContent = !msg.rawContent.empty() ? msg.rawContent
                 : (msg.displayContent.empty() ? msg.content : msg.displayContent);
+            if (msg.extra.is_object()) {
+                const auto quote = msg.extra.find("quoted_message_id");
+                if (quote != msg.extra.end() && quote->is_string()) {
+                    const auto& id = quote->get_ref<const std::string&>();
+                    if (!id.empty() && id.find_first_of("[]&, \t\r\n") == std::string::npos &&
+                        dice::chat_history::replyId(chatContent).empty())
+                        chatContent.insert(0, "[CQ:reply,id=" + id + "]");
+                }
+            }
             dice::GroupChatLog::instance().add(key,
                 msg.senderName.empty() ? msg.senderId : msg.senderName, msg.senderId,
                 chatContent, false, msg.id, msg.adapterId);

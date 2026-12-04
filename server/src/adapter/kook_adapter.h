@@ -95,6 +95,7 @@ public:
     }
 
     void sendMessage(const Message& msg) override { sendTo(msg, msg.content, ContentFormat::kPlainText); }
+    bool supportsMessageReply() const override { return true; }
     void sendReply(const Message& original, const std::string& text) override {
         sendReplyFormatted(original, text, ContentFormat::kPlainText);
     }
@@ -381,9 +382,14 @@ private:
         if (native.empty()) native = nativeId(m.targetId,
             m.type == MessageType::kPrivate ? identity::Kind::User : identity::Kind::Group);
         if (native.empty()) return;
+        auto payload = outboundPayload(native, content, format, forcePlainTextFor(m));
+        if (m.extra.is_object()) {
+            const auto quote = m.extra.value("__panel_reply_to", std::string());
+            if (!quote.empty()) payload["quote"] = quote;
+        }
         restRequest(drogon::Post, m.type == MessageType::kPrivate
             ? "/api/v3/direct-message/create" : "/api/v3/message/create",
-            outboundPayload(native, content, format, forcePlainTextFor(m)), nullptr);
+            payload, nullptr);
     }
 
     void fail(const std::string& e) {

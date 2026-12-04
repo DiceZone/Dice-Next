@@ -30,6 +30,7 @@
 #include <trantor/net/InetAddress.h>
 
 #include <atomic>
+#include <charconv>
 #include <queue>
 #include <set>
 #include <mutex>
@@ -179,44 +180,140 @@ public:
         sendOneBotAction(action, payload);
     }
 
+    bool supportsMessageReply() const override { return true; }
     void sendReply(const Message& original, const std::string& replyText) override {
         sendReplyFormatted(original, replyText, ContentFormat::kPlainText);
     }
     void sendReplyFormatted(const Message& original, const std::string& replyText,
                             ContentFormat format) override {
-        // Build an array-format reply, quoting the original message when possible.
-        json messageArray = json::array();
-        if (!original.id.empty()) {
-            messageArray.push_back({{"type","reply"},{"data",json{{"id",original.id}}}});
-        }
-        for (auto& seg : buildSegments(prepOutgoing(original.targetId, replyText, format))) messageArray.push_back(seg);
+        submitReply(original, replyText, format);
+    }
 
-        // Route to the SAME conversation the message came from — do not
-        // broadcast to both group and private (that was a bug).
+    // Panel sends wait for the message ID so their history entry can also be quoted.
+    using PanelSendCallback = std::function<void(std::string, std::string)>;
+    void sendPanelMessage(Message original, std::string text, PanelSendCallback done) {
+        if (original.id.empty()) {
+            submitPanelMessage(original, text, false, std::move(done));
+            return;
+        }
+        json id = original.id;
+        int64_t number = 0;
+        const auto* end = original.id.data() + original.id.size();
+        const auto parsed = std::from_chars(original.id.data(), end, number);
+        if (parsed.ec == std::errc{} && parsed.ptr == end) id = number;
+        const auto weak = weak_from_this();
+        requestPanelAction("get_msg", {{"message_id", std::move(id)}},
+            [weak, original = std::move(original), text = std::move(text),
+             done = std::move(done)](const json& data, bool accepted) mutable {
+                auto self = weak.lock();
+                if (!self || self->stopping_ || !self->isConnected()) {
+                    done({}, "OneBot is disconnected");
+                } else if (!accepted || !data.is_object() || !data.contains("message") ||
+                           !matchesReplyTarget(original, data)) {
+                    done({}, "OneBot could not resolve the original message in this conversation");
+                } else {
+                    self->submitPanelMessage(original, text, data["message"].is_string(), std::move(done));
+                }
+            });
+    }
+
+private:
+    using PanelActionCallback = std::function<void(const json&, bool)>;
+
+    void requestPanelAction(const std::string& action, const json& params, PanelActionCallback finish) {
+        const auto echo = "panel-chat:" + std::to_string(++echoSeq_);
+        {
+            std::lock_guard lock(panelReplyMutex_);
+            pendingPanelReplies_.emplace(echo, std::move(finish));
+        }
+        try {
+            if (!sendOneBotAction(action, params, echo)) {
+                resolvePanelReply(echo, nullptr, false);
+                return;
+            }
+        } catch (...) {
+            resolvePanelReply(echo, nullptr, false);
+            return;
+        }
+        drogon::app().getLoop()->runAfter(5.0, [weak = weak_from_this(), echo] {
+            if (auto self = weak.lock()) self->resolvePanelReply(echo, nullptr, false);
+        });
+    }
+
+    void submitPanelMessage(const Message& original, const std::string& text,
+                            bool useCq, PanelSendCallback done) {
+        json params;
+        try {
+            auto segments = replySegments(original, text, ContentFormat::kPlainText);
+            if (managedPeer_) imgsend::rewriteLocalImagesToBase64(segments);
+            params = useCq ? json{{"message", serializeCQ(segments)}, {"auto_escape", false}}
+                           : json{{"message", std::move(segments)}};
+            const bool group = original.type == MessageType::kGroup;
+            params[group ? "group_id" : "user_id"] = parseId(original.targetId);
+        } catch (const std::exception& error) {
+            done({}, error.what());
+            return;
+        }
+        requestPanelAction(original.type == MessageType::kGroup ? "send_group_msg" : "send_private_msg",
+            params, [done = std::move(done)](const json& data, bool accepted) {
+                if (accepted) done(data.is_object() ? jsonField(data, "message_id") : "", {});
+                else done({}, "OneBot did not confirm the message");
+            });
+    }
+
+    static bool matchesReplyTarget(const Message& original, const json& data) {
+        const auto type = jsonField(data, "message_type");
+        const auto id = jsonField(data, "message_id");
+        if (!id.empty() && id != original.id) return false;
+        if (original.type == MessageType::kGroup) {
+            const auto group = jsonField(data, "group_id");
+            return (type.empty() || type == "group") &&
+                   (group.empty() || group == original.targetId);
+        }
+        const auto user = jsonField(data, "user_id");
+        const auto peer = jsonField(data, "target_id");
+        return (type.empty() || type == "private") &&
+               (user.empty() || user == original.targetId ||
+                (user == original.selfId && (peer.empty() || peer == original.targetId)));
+    }
+
+    void resolvePanelReply(const std::string& echo, const json& data, bool accepted) {
+        PanelActionCallback finish;
+        {
+            std::lock_guard lock(panelReplyMutex_);
+            auto request = pendingPanelReplies_.extract(echo);
+            if (request.empty()) return;
+            finish = std::move(request.mapped());
+        }
+        finish(data, accepted);
+    }
+
+    json replySegments(const Message& original, const std::string& replyText, ContentFormat format) {
+        auto segments = buildSegments(prepOutgoing(original.targetId, replyText, format));
+        if (!original.id.empty()) {
+            segments.insert(segments.begin(), json{{"type", "reply"}, {"data", {{"id", original.id}}}});
+        }
+        return segments;
+    }
+
+    bool submitReply(const Message& original, const std::string& replyText, ContentFormat format) {
+        json params = {{"message", replySegments(original, replyText, format)}};
         switch (original.type) {
         case MessageType::kPrivate:
-            sendOneBotAction("send_private_msg", {
-                {"user_id", parseId(original.targetId)},
-                {"message", messageArray}
-            });
-            break;
+            params["user_id"] = parseId(original.targetId);
+            return sendOneBotAction("send_private_msg", params);
         case MessageType::kChannel:
-            sendOneBotAction("send_guild_channel_msg", {
-                {"guild_id", original.extra.value("guild_id", original.targetId)},
-                {"channel_id", original.targetId},
-                {"message", messageArray}
-            });
-            break;
+            params["guild_id"] = original.extra.value("guild_id", original.targetId);
+            params["channel_id"] = original.targetId;
+            return sendOneBotAction("send_guild_channel_msg", params);
         case MessageType::kGroup:
         default:
-            sendOneBotAction("send_group_msg", {
-                {"group_id", parseId(original.targetId)},
-                {"message", messageArray}
-            });
-            break;
+            params["group_id"] = parseId(original.targetId);
+            return sendOneBotAction("send_group_msg", params);
         }
     }
 
+public:
     // ─── Event Handlers ──────────────────────────────────────
 
     void onMessage(MessageCallback cb) override {
@@ -1001,10 +1098,12 @@ private:
                     // CQ codes (incl. images) for the transcript.
                     std::string s = rawMsg.get<std::string>();
                     cqContent = s;
-                    if (s.starts_with("[CQ:reply,id=")) {
-                        auto end = s.find_first_of(",]", 13);
-                        if (end != std::string::npos && end > 13)
-                            msg.extra["quoted_message_id"] = s.substr(13, end - 13);
+                    constexpr std::string_view prefix = "[CQ:reply,id=";
+                    if (const auto pos = s.find(prefix); pos != std::string::npos) {
+                        const auto start = pos + prefix.size();
+                        const auto end = s.find_first_of(",]", start);
+                        if (end != std::string::npos && end > start)
+                            msg.extra["quoted_message_id"] = s.substr(start, end - start);
                     }
                     if (auto rp = s.find("[CQ:record,"); rp != std::string::npos) {
                         auto re = s.find(']', rp);
@@ -1039,14 +1138,16 @@ private:
                         } else if (segType == "at") {
                             std::string qq = jsonField(data, "qq");          // string or number
                             if (!qq.empty()) { msg.atList.push_back(qq); cqContent += "[CQ:at,qq=" + qq + "]"; }
-                        } else if (segType == "image") {
+                        } else if (segType == "image" || segType == "mface" || segType == "bface") {
                             std::string url = jsonField(data, "url");
                             std::string file = jsonField(data, "file");
                             std::string ref = !url.empty() ? url : file;     // url is viewable; file as fallback
                             if (!ref.empty()) cqContent += "[CQ:image,file=" + ref + "]";
                         } else if (segType == "reply") {
-                            msg.extra["quoted_message_id"] = jsonField(data, "id");
-                        } else if (segType == "face") {
+                            const auto id = jsonField(data, "id");
+                            msg.extra["quoted_message_id"] = id;
+                            if (!id.empty()) cqContent += "[CQ:reply,id=" + cqEscape(id, true) + "]";
+                        } else if (segType == "face" || segType == "sface") {
                             std::string id = jsonField(data, "id");
                             if (!id.empty()) cqContent += "[CQ:face,id=" + id + "]";
                         } else if (segType == "file") {
@@ -1163,6 +1264,10 @@ private:
                     if (failed) outgoing->failed(fmt::format("平台拒绝请求（错误码 {}）：{}",
                         j.value("retcode", -1), j.value("message", j.value("wording", std::string("平台未提供具体原因")))));
                     else outgoing->accepted(d.is_object() ? jsonField(d, "message_id") : "");
+                }
+                if (echo.starts_with("panel-chat:")) {
+                    resolvePanelReply(echo, d, !failed);
+                    return;
                 }
                 // Group-file upload fallback: a local-path attempt (echo "ufup:*")
                 // that fails (e.g. remote OneBot can't stat the path) is retried as
@@ -1489,6 +1594,36 @@ private:
         return s;
     }
 
+    static std::string cqEscape(const std::string& text, bool parameter) {
+        std::string escaped;
+        for (const char c : text) {
+            if (c == '&') escaped += "&amp;";
+            else if (c == '[') escaped += "&#91;";
+            else if (c == ']') escaped += "&#93;";
+            else if (c == ',' && parameter) escaped += "&#44;";
+            else escaped += c;
+        }
+        return escaped;
+    }
+
+    static std::string serializeCQ(const json& segments) {
+        std::string cq;
+        for (const auto& segment : segments) {
+            const auto type = segment.at("type").get<std::string>();
+            const auto& data = segment.at("data");
+            if (type == "text") {
+                cq += cqEscape(data.at("text").get<std::string>(), false);
+                continue;
+            }
+            cq += "[CQ:" + type;
+            for (const auto& [key, value] : data.items()) {
+                cq += "," + key + "=" + cqEscape(value.get<std::string>(), true);
+            }
+            cq += ']';
+        }
+        return cq;
+    }
+
     /// Parse one bracket body into a OneBot segment, or null if not a known code.
     /// Supports the platform-neutral image code ([img,file=..],), CQ codes
     /// ([CQ:image,file=..]/[CQ:at,qq=..]/[CQ:face,id=..]/[CQ:music,...]) and compatible image
@@ -1591,15 +1726,6 @@ private:
     /// （[CQ:poke] 等仍由平台解析）。
     std::string normalizeCQText(const std::string& text) const {
         std::string out; out.reserve(text.size());
-        auto cqEscape = [](const std::string& s) {
-            std::string r; r.reserve(s.size());
-            for (char c : s) {
-                if (c == '&') r += "&amp;"; else if (c == '[') r += "&#91;";
-                else if (c == ']') r += "&#93;"; else if (c == ',') r += "&#44;";
-                else r += c;
-            }
-            return r;
-        };
         for (size_t i = 0; i < text.size();) {
             if (text[i] == '[' && (text.compare(i, 5, "[img,") == 0 || text.compare(i, 9, "[CQ:image") == 0)) {
                 size_t end = text.find(']', i);
@@ -1609,7 +1735,7 @@ private:
                         auto resolved = imgsend::resolve(
                             seg["data"].value("file", ""), platform(), id(), managedPeer_);
                         if (!resolved.empty())
-                            out += "[CQ:image,file=" + cqEscape(resolved) + "]";
+                            out += "[CQ:image,file=" + cqEscape(resolved, true) + "]";
                         i = end + 1;
                         continue;
                     }
@@ -1878,6 +2004,8 @@ private:
     mutable std::mutex dataMutex_;
     std::mutex outboundLogMutex_;
     std::map<std::string, OutboundAttempt> pendingOutboundLogs_;
+    std::mutex panelReplyMutex_;
+    std::map<std::string, PanelActionCallback> pendingPanelReplies_;
     std::atomic<bool> heartbeatUnhealthy_{false};
     std::map<std::string, std::string> groupList_;   // joined groups: gid -> name
     std::set<std::string> ginfoInflight_;            // get_group_info 反查去重（gid 在查中）

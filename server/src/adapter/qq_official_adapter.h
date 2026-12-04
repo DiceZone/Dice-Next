@@ -570,6 +570,7 @@ public:
     }
 
     void sendMessage(const Message& msg) override { sendTo(msg, msg.content, ContentFormat::kPlainText); }
+    bool supportsMessageReply() const override { return true; }
     void sendReply(const Message& original, const std::string& text) override {
         sendReplyFormatted(original, text, ContentFormat::kPlainText);
     }
