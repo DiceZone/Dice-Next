@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Complete macOS ARM64 Beta package. Usage: ./package-macos.sh
+# Native macOS package. Usage: ./package-macos.sh [arm64|amd64]
 
 set -euo pipefail
 trap 'status=$?; echo "Packaging failed at line ${LINENO} (exit ${status})." >&2; exit "${status}"' ERR
@@ -17,7 +17,11 @@ RELEASE_DIR="$PROJECT_ROOT/release"
 SERVER_BIN="$SERVER_DIR/build/dice-next-server"
 MANAGER_BIN="$SERVER_DIR/build/dice-next"
 VERSION_SOURCE="$SERVER_DIR/build/generated/version_build.cpp"
-TRIPLET="arm64-osx"
+case "${1:-$(uname -m)}" in
+    arm64) ARCH=arm64; MACH_ARCH=arm64; PLATFORM_NAME="Apple Silicon" ;;
+    amd64|x86_64) ARCH=amd64; MACH_ARCH=x86_64; PLATFORM_NAME="Intel" ;;
+    *) echo "Unsupported macOS architecture" >&2; exit 1 ;;
+esac
 
 [[ -f "$SERVER_BIN" ]] || { echo "Missing $SERVER_BIN" >&2; exit 1; }
 [[ -f "$MANAGER_BIN" ]] || { echo "Missing $MANAGER_BIN; rebuild the package manager first" >&2; exit 1; }
@@ -40,12 +44,13 @@ BUILD=$(sed -nE 's/.*buildNumber\(\) \{ return ([0-9]+); \}.*/\1/p' "$VERSION_SO
 COUNTER=$(sed -nE 's/.*:[[:space:]]*([0-9]+).*/\1/p' "$SERVER_DIR/build/generated/build_counter.txt" | head -n1)
 [[ -n "$BUILD" && "$COUNTER" == "$BUILD" ]] || { echo "Build counter and compiled build differ" >&2; exit 1; }
 VERSION=$(sed -nE 's/project\(dice-next-server VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$SERVER_DIR/CMakeLists.txt" | head -n1)
-VERSION=${VERSION:-3.0.0}
+VERSION=${DICENEXT_RELEASE_VERSION:-${VERSION:-3.0.0}}
 BUILD_PADDED=$(printf '%03d' "$BUILD")
 # 文件名时间统一按北京时间（UTC+8），与 runner 所在时区无关；POSIX 写法
 # <+08>-8 不依赖系统时区数据库，GNU 与 BSD date 都支持。
 TIMESTAMP=$(TZ='<+08>-8' date +%Y-%m-%d-%H%M%S)
-PACKAGE_NAME="DiceNext-beta-${VERSION}-${BUILD_PADDED}-macos-arm64-${TIMESTAMP}"
+STEM=${DICENEXT_RELEASE_STEM:-beta-${VERSION}-${BUILD_PADDED}}
+PACKAGE_NAME="DiceNext-${STEM}-macos-${ARCH}-${TIMESTAMP}"
 STAGE_NAME="DiceNext-beta"
 STAGING_DIR="$RELEASE_DIR/$STAGE_NAME"
 ARCHIVE="$RELEASE_DIR/$PACKAGE_NAME.tar.gz"
@@ -54,6 +59,12 @@ rm -rf "$STAGING_DIR"
 mkdir -p "$STAGING_DIR" "$RELEASE_DIR"
 curl_dir="$(dirname "$SERVER_BIN")/lib/curl"
 [[ -x "$curl_dir/curl" ]] || { echo "Missing bundled curl" >&2; exit 1; }
+for binary in "$SERVER_BIN" "$MANAGER_BIN" "$curl_dir/curl"; do
+    [[ "$(lipo -archs "$binary")" == "$MACH_ARCH" ]] || {
+        echo "Expected $MACH_ARCH macOS binary: $binary" >&2
+        exit 1
+    }
+done
 mkdir -p "$STAGING_DIR/lib"
 cp -a "$curl_dir" "$STAGING_DIR/lib/curl"
 install -m 0755 "$SERVER_BIN" "$STAGING_DIR/dice-next-server"
@@ -102,7 +113,7 @@ EOF
 chmod +x "$STAGING_DIR/start.sh"
 
 cat > "$STAGING_DIR/README.txt" << EOF
-DiceNext ${VERSION}(${BUILD_PADDED}) — macOS ARM64 Beta
+DiceNext ${STEM} — macOS ${PLATFORM_NAME}
 
 Run:
   1. Extract this archive.
@@ -113,7 +124,7 @@ Notes:
   - First launch creates the config/ directory automatically.
   - If macOS blocks the binary, allow it in Privacy & Security.
   - This package statically links third-party dependencies. macOS may ask to
-    allow dice-next and dice-next-server because this beta build is not Apple-signed.
+    allow dice-next and dice-next-server because these executables are not notarized.
   - start.sh runs the foreground manager with install/restart and scheduled updates.
     No Gatekeeper or system security checks are disabled by the updater.
   - For launchd, run start.sh or dice-next, not dice-next-server.

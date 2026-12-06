@@ -2,6 +2,20 @@ name: Release Dice!Next
 
 on:
   workflow_dispatch:
+    inputs:
+      release_type:
+        description: 发布类型（stable 正式版 / beta 测试版 / pre 预览版）
+        type: choice
+        options: [stable, beta, pre]
+        default: beta
+      version:
+        description: 手动指定 X.Y.Z（留空则自动递增，升主版本时填写）
+        type: string
+        required: false
+      app_tag:
+        description: Dice!Next App Release tag (empty = latest published App release)
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -15,13 +29,87 @@ env:
   # branch still need those headers. main keeps cloning CatOfficial main.
   CATOFFICIAL_REF: ${{ github.ref_name == 'android' && 'android' || 'main' }}
 
-# Builds are serialized so a successful run can persist its number before the
-# next run calculates its own number.
+# Resolve the next version only after the preceding release finishes.
 concurrency:
   group: dice-next-release
   cancel-in-progress: false
 
 jobs:
+  version:
+    name: Resolve release version and channel
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      channel: ${{ steps.release.outputs.channel }}
+      build: ${{ steps.release.outputs.build }}
+      tag: ${{ steps.release.outputs.tag }}
+      stem: ${{ steps.release.outputs.stem }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      manifest_prerelease: ${{ steps.release.outputs.manifest_prerelease }}
+      webview_apk: ${{ steps.release.outputs.webview_apk }}
+      flutter_apk: ${{ steps.release.outputs.flutter_apk }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.release_type }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -r '.[][] | select(.draft == false) | .tag_name' \
+            | python3 .github/scripts/select-release-version.py --channel "$CHANNEL" \
+                --run "$GITHUB_RUN_NUMBER" --version="$VERSION" | tee -a "$GITHUB_OUTPUT"
+
+  app-release:
+    name: Resolve published App
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.app.outputs.tag }}
+      sha: ${{ steps.app.outputs.sha }}
+      version: ${{ steps.app.outputs.version }}
+    steps:
+      - id: app
+        env:
+          GH_TOKEN: ${{ secrets.DICENEXT_APP_RELEASE_TOKEN || github.token }}
+          APP_TAG: ${{ inputs.app_tag }}
+        run: |
+          set -euo pipefail
+          tag="$APP_TAG"
+          if [[ -z "$tag" ]]; then
+            tag=$(gh api --paginate --slurp repos/DiceZone/Dice-Next-App/releases | jq -r '
+              flatten | map(select(.draft == false and any(.assets[]; .name == "app-release-manifest.json")))
+              | sort_by(.published_at) | last | .tag_name // empty')
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo '::error::No published Dice!Next App release is accessible. Publish the App first and configure read access if the repository is private.'
+            exit 1
+          }
+          gh api "repos/DiceZone/Dice-Next-App/releases/tags/$tag" | jq -e '.draft == false' > /dev/null
+          gh release download "$tag" --repo DiceZone/Dice-Next-App --pattern app-release-manifest.json
+          sha=$(gh api "repos/DiceZone/Dice-Next-App/commits/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          jq -e --arg sha "$sha" --arg version "${tag#v}" '
+            .schema == 1 and .version == $version and .source_sha == $sha
+            and ([.assets[] | select(.os != "android") | [.os,.arch]] | sort) ==
+              [["linux","amd64"],["linux","arm64"],["macos","amd64"],["macos","arm64"],["windows","amd64"],["windows","arm64"]]
+            and ([.assets[] | select(.os == "android") | .arch] | . == [] or . == ["arm64"])
+            and all(.assets[]; (.name | test("^[A-Za-z0-9._-]+$")) and (.sha256 | test("^[a-f0-9]{64}$")))
+          ' app-release-manifest.json > /dev/null
+          printf 'tag=%s\nsha=%s\nversion=%s\n' "$tag" "$sha" "${tag#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-selection
+          path: app-release-manifest.json
+          if-no-files-found: error
+
   backend-tests:
     name: Backend tests (${{ matrix.os }})
     permissions:
@@ -176,7 +264,7 @@ jobs:
           if-no-files-found: error
   linux:
     name: Linux (${{ matrix.arch }})
-    needs: webui
+    needs: [webui, version]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -190,6 +278,11 @@ jobs:
             runner: ubuntu-24.04-arm
             triplet: arm64-linux-dynamic
             build_dir: build-arm64
+    env:
+      DICENEXT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      DICENEXT_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+      DICENEXT_RELEASE_BUILD: ${{ needs.version.outputs.build }}
+      DICENEXT_RELEASE_STEM: ${{ needs.version.outputs.stem }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -315,7 +408,7 @@ jobs:
 
   windows:
     name: Windows (${{ matrix.arch }})
-    needs: webui
+    needs: [webui, version]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -329,6 +422,11 @@ jobs:
             runner: windows-11-arm
             triplet: arm64-windows
             build_dir: build-arm64
+    env:
+      DICENEXT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      DICENEXT_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+      DICENEXT_RELEASE_BUILD: ${{ needs.version.outputs.build }}
+      DICENEXT_RELEASE_STEM: ${{ needs.version.outputs.stem }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -446,14 +544,30 @@ jobs:
             main/server/**/CMakeError.log
           if-no-files-found: ignore
 
-  macos-arm64:
-    name: macOS (arm64)
-    needs: webui
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: [webui, version]
     # macOS 14 runner images retire on 2026-11-02 (actions/runner-images#13518).
     # The package keeps the macOS 14 minimum it had when built on macos-14;
     # vcpkg receives the same target through its clean build environment.
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target_arch: arm64
+            triplet: arm64-osx
+            runner: macos-15
+          - arch: amd64
+            target_arch: x86_64
+            triplet: x64-osx
+            runner: macos-15-intel
     env:
+      DICENEXT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      DICENEXT_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+      DICENEXT_RELEASE_BUILD: ${{ needs.version.outputs.build }}
+      DICENEXT_RELEASE_STEM: ${{ needs.version.outputs.stem }}
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       VCPKG_KEEP_ENV_VARS: MACOSX_DEPLOYMENT_TARGET
     steps:
@@ -523,7 +637,7 @@ jobs:
       - name: Prepare dependencies
         uses: ./main/.github/actions/setup-vcpkg
         with:
-          triplet: arm64-osx
+          triplet: ${{ matrix.triplet }}
           baseline: ${{ env.VCPKG_BASELINE }}
       - uses: actions/setup-node@v7
         with:
@@ -537,7 +651,7 @@ jobs:
       - name: Configure release
         working-directory: main
         run: |
-          cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=arm64-osx -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$VCPKG_ROOT/installed"
+          cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DCMAKE_OSX_ARCHITECTURES=${{ matrix.target_arch }} -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$VCPKG_ROOT/installed"
       - name: Compile release
         working-directory: main
         # Avoid recompiling all backend unit tests on the packaging runner.
@@ -564,21 +678,21 @@ jobs:
           VCPKG_ROOT: ${{ github.workspace }}/vcpkg
         run: |
           chmod +x cross-compile/scripts/package-macos.sh
-          cross-compile/scripts/package-macos.sh
+          cross-compile/scripts/package-macos.sh "${{ matrix.arch }}"
       - name: Test packaged WebUI HTTP
         timeout-minutes: 5
         working-directory: main
         run: node tools/test-webui-package.mjs release
       - uses: actions/upload-artifact@v4
         with:
-          name: DiceNext-macos-arm64
+          name: DiceNext-macos-${{ matrix.arch }}
           path: main/release/*.tar.gz
           if-no-files-found: error
       - name: Upload build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: diagnostics-macos-arm64
+          name: diagnostics-macos-${{ matrix.arch }}
           path: |
             main/server/**/vcpkg-manifest-install.log
             main/server/**/CMakeError.log
@@ -599,13 +713,17 @@ jobs:
 
   android:
     name: Android (arm64)
-    needs: [webui, android-signing]
+    needs: [webui, android-signing, version]
     if: needs.android-signing.outputs.enabled == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
+      DICENEXT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      DICENEXT_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
+      DICENEXT_RELEASE_BUILD: ${{ needs.version.outputs.build }}
+      DICENEXT_RELEASE_STEM: ${{ needs.version.outputs.stem }}
       VCPKG_KEEP_ENV_VARS: ANDROID_NDK_HOME;ANDROID_SDK_ROOT;ANDROID_HOME;JAVA_HOME
     steps:
       - uses: actions/checkout@v4
@@ -742,6 +860,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_VERSION_CODE: ${{ github.run_number }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           umask 077
@@ -749,7 +868,7 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset ANDROID_KEYSTORE_BASE64
-          export ANDROID_VERSION_NAME="$(sed -nE 's/project\(dice-next-server VERSION ([0-9.]+).*/\1/p' server/CMakeLists.txt)-beta.$(sed -nE 's/^int buildNumber\(\) \{ return ([0-9]+); \}/\1/p' server/build-android/generated/version_build.cpp)"
+          export ANDROID_VERSION_NAME="${RELEASE_TAG#v}"
           (cd android && ./gradlew --no-daemon assembleRelease)
           mkdir -p release
           cp -f android/app/build/outputs/apk/release/app-release.apk release/DiceNext-android.apk
@@ -771,15 +890,133 @@ jobs:
             main/server/build-android/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
 
+  app-desktop:
+    name: Desktop App with core (${{ matrix.os }})
+    needs: [version, app-release, linux, windows, macos]
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            arch: amd64
+            runner: ubuntu-24.04
+          - os: windows
+            arch: arm64
+            runner: ubuntu-24.04
+          - os: linux
+            arch: amd64
+            runner: ubuntu-24.04
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04
+          - os: macos
+            arch: arm64
+            runner: macos-15
+          - os: macos
+            arch: amd64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiceNext-${{ matrix.os }}-${{ matrix.arch }}
+          path: core-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-release-selection
+      - name: Combine this core build with the published App
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DICENEXT_APP_RELEASE_TOKEN || github.token }}
+          APP_TAG: ${{ needs.app-release.outputs.tag }}
+          APP_OS: ${{ matrix.os }}
+          APP_ARCH: ${{ matrix.arch }}
+          RELEASE_STEM: ${{ needs.version.outputs.stem }}
+        run: bash cross-compile/scripts/package-integrated-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiceNext-App-with-core-${{ matrix.os }}-${{ matrix.arch }}
+          path: app-dist/*
+          if-no-files-found: error
+
+  android-flutter:
+    name: Android Flutter (arm64)
+    needs: [version, app-release, android]
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: DiceZone/Dice-Next-App
+          ref: ${{ needs.app-release.outputs.sha }}
+          token: ${{ secrets.DICENEXT_APP_RELEASE_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: DiceNext-android.apk
+          path: core-input
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools ndk;27.2.12479018'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+      - name: Embed the core and sign the Flutter APK
+        env:
+          APP_VERSION: ${{ needs.app-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          APK_NAME: ${{ needs.version.outputs.flutter_apk }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mapfile -t cores < <(find core-input -type f -name '*.apk')
+          [[ ${#cores[@]} -eq 1 ]]
+          python3 tool/stage_android_core_from_apk.py "${cores[0]}" android/app/src/main
+          flutter pub get
+          umask 077
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/dicenext-app.keystore"
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          export ANDROID_VERSION_NAME="${RELEASE_TAG#v}"
+          flutter build apk --release --no-pub --target-platform android-arm64 \
+            --build-name "$APP_VERSION" --build-number "$GITHUB_RUN_NUMBER" --dart-define "APP_VERSION=$APP_VERSION"
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/flutter-apk-entries.txt"
+          for entry in assets/web/dist/index.html lib/arm64-v8a/libdice-next.so lib/arm64-v8a/libdnexecwrap.so lib/arm64-v8a/libc++_shared.so; do
+            grep -Fxq "$entry" "$RUNNER_TEMP/flutter-apk-entries.txt"
+          done
+          mkdir -p app-dist
+          cp "$apk" "app-dist/$APK_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiceNext-android-flutter-arm64
+          path: app-dist/*.apk
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [webui, linux, windows, macos-arm64, android-signing, android, backend-tests]
+    needs: [version, webui, linux, windows, macos, android-signing, android, backend-tests, app-release, app-desktop, android-flutter]
     if: >-
-      always() && !cancelled() && needs.webui.result == 'success' && needs.linux.result == 'success' &&
-      needs.windows.result == 'success' && needs.macos-arm64.result == 'success' &&
+      always() && !cancelled() && needs.version.result == 'success' && needs.webui.result == 'success' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.macos.result == 'success' &&
       needs.backend-tests.result == 'success' && needs.android-signing.result == 'success' &&
-      (needs.android.result == 'success' ||
-      (needs.android.result == 'skipped' && needs.android-signing.outputs.enabled == 'false'))
+      needs.app-release.result == 'success' && needs.app-desktop.result == 'success' &&
+      ((needs.android.result == 'success' && needs.android-flutter.result == 'success') ||
+      (needs.android.result == 'skipped' && needs.android-flutter.result == 'skipped' && needs.android-signing.outputs.enabled == 'false'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -787,33 +1024,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
           fetch-depth: 0
-      - name: Calculate release build number
-        id: build
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(sed -nE 's/project\(dice-next-server VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' server/CMakeLists.txt | head -n1)
-          [[ -n "$version" ]] || { echo 'Cannot read server version' >&2; exit 1; }
-          key=$(sed -nE 's/^([0-9]+\.[0-9]+)\..*/\1/p' <<< "$version")
-          counter=$(tr -d '[:space:]' < server/build_counter.txt)
-          build=1
-          if [[ "$counter" =~ ^${key}:([0-9]+)$ ]]; then
-            build=$((BASH_REMATCH[1] + 1))
-          fi
-          printf 'build=%s\n' "$build" >> "$GITHUB_OUTPUT"
-          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-          printf 'base_counter=%s\n' "$counter" >> "$GITHUB_OUTPUT"
-          printf 'tag=v%s-beta.%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
-          printf 'apk_name=DiceNext-beta-%s-%s.apk\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Verify release assets
         shell: bash
         env:
-          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_NAME: ${{ needs.version.outputs.webview_apk }}
         run: |
           set -euo pipefail
           if [[ '${{ needs.android.result }}' == success ]]; then
@@ -840,6 +1059,7 @@ jobs:
             [DiceNext-windows-amd64]='*.zip'
             [DiceNext-windows-arm64]='*.zip'
             [DiceNext-macos-arm64]='*.tar.gz'
+            [DiceNext-macos-amd64]='*.tar.gz'
           )
           if [[ '${{ needs.android.result }}' == success ]]; then expected[DiceNext-android-arm64]="$APK_NAME"; fi
           for artifact in "${!expected[@]}"; do
@@ -850,15 +1070,38 @@ jobs:
             fi
           done
           find artifacts -maxdepth 2 -type f -print
+      - name: Verify bundled App assets
+        shell: bash
+        env:
+          HAS_FLUTTER_APK: ${{ needs.android-flutter.result == 'success' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          verify_one() {
+            [[ $# -eq 1 && -s "$1" ]] || {
+              echo '::error::Missing or duplicate bundled App release asset.'
+              exit 1
+            }
+          }
+          verify_one artifacts/DiceNext-App-with-core-windows-amd64/*.zip
+          verify_one artifacts/DiceNext-App-with-core-windows-arm64/*.zip
+          verify_one artifacts/DiceNext-App-with-core-linux-amd64/*.tar.gz
+          verify_one artifacts/DiceNext-App-with-core-linux-arm64/*.tar.gz
+          verify_one artifacts/DiceNext-App-with-core-macos-arm64/*.dmg
+          verify_one artifacts/DiceNext-App-with-core-macos-amd64/*.dmg
+          verify_one artifacts/app-release-selection/app-release-manifest.json
+          if [[ "$HAS_FLUTTER_APK" == true ]]; then
+            verify_one artifacts/DiceNext-android-flutter-arm64/*.apk
+          fi
       - name: Generate integrity update manifest
         shell: bash
         env:
-          RELEASE_TAG: ${{ steps.build.outputs.tag }}
-          RELEASE_BUILD: ${{ steps.build.outputs.build }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_BUILD: ${{ needs.version.outputs.build }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          MANIFEST_PRERELEASE: ${{ needs.version.outputs.manifest_prerelease }}
         run: |
           set -euo pipefail
-          version=$(sed -nE 's/project\(dice-next-server VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' server/CMakeLists.txt | head -n1)
-          [[ -n "$version" ]] || { echo 'Cannot read server version' >&2; exit 1; }
 
           assets='[]'
           add_asset() {
@@ -890,22 +1133,29 @@ jobs:
           add_asset linux amd64 DiceNext-linux-amd64 '*.tar.gz'
           add_asset linux arm64 DiceNext-linux-arm64 '*.tar.gz'
           add_asset macos arm64 DiceNext-macos-arm64 '*.tar.gz'
+          add_asset macos amd64 DiceNext-macos-amd64 '*.tar.gz'
           if compgen -G 'artifacts/DiceNext-android-arm64/*.apk' > /dev/null; then
             add_asset android arm64 DiceNext-android-arm64 '*.apk'
+          fi
+          if compgen -G 'artifacts/DiceNext-android-flutter-arm64/*.apk' > /dev/null; then
+            add_asset android-flutter arm64 DiceNext-android-flutter-arm64 '*.apk'
           fi
 
           jq -n \
             --arg repository 'DiceZone/Dice-Next' \
             --arg tag "$RELEASE_TAG" \
-            --arg version "$version" \
+            --arg version "$RELEASE_VERSION" \
+            --argjson prerelease "$MANIFEST_PRERELEASE" \
             --argjson build "$RELEASE_BUILD" \
             --arg published_at "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
             --arg release_url "https://github.com/DiceZone/Dice-Next/releases/tag/$RELEASE_TAG" \
             --argjson assets "$assets" \
             '{schema:1, repository:$repository, tag:$tag, version:$version, build:$build,
-              prerelease:true, published_at:$published_at, release_url:$release_url,
-              assets:($assets | map(select(.os != "android"))), android_assets:($assets | map(select(.os == "android")))}' > update-manifest.json
-          jq -e '.schema == 1 and (.assets | length) == 5 and (.android_assets | length) <= 1' update-manifest.json >/dev/null
+              prerelease:$prerelease, published_at:$published_at, release_url:$release_url,
+              assets:($assets | map(select(.os != "android" and .os != "android-flutter"))),
+              android_assets:($assets | map(select(.os == "android"))),
+              android_flutter_assets:($assets | map(select(.os == "android-flutter") | .os = "android"))}' > update-manifest.json
+          jq -e '.schema == 1 and (.assets | length) == 6 and (.android_assets | length) <= 1 and (.android_flutter_assets | length) <= 1' update-manifest.json >/dev/null
           cat update-manifest.json
       - name: Checkout the actual WebUI build source for release notes
         uses: actions/checkout@v4
@@ -922,90 +1172,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CORE_SHA: ${{ github.sha }}
           WEBUI_SHA: ${{ needs.webui.outputs.source_sha }}
-          RELEASE_TAG: ${{ steps.build.outputs.tag }}
+          APP_TAG: ${{ needs.app-release.outputs.tag }}
+          HAS_ANDROID: ${{ needs.android.result == 'success' }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          # The counter checkout tracks main, which can move during a build.
-          # Execute the generator actually covered by this run's source/tests.
+          # Execute the generator covered by this run's source and tests.
           git show "$CORE_SHA":.github/scripts/release-notes.py > release-notes-generator.py
           python3 release-notes-generator.py \
             --core-path . --core-sha "$CORE_SHA" \
             --webui-path release-webui --webui-sha "$WEBUI_SHA" \
             --tag "$RELEASE_TAG" \
             --output release-notes.md --sources-output release-sources.json
+          printf '\n## Dice!Next App\n\n桌面整合包使用客户端 %s，核心来自本次发布。\n' "$APP_TAG" >> release-notes.md
+          if [[ "$HAS_ANDROID" == true ]]; then
+            printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK。\n' >> release-notes.md
+          fi
           # Reuse the user-facing notes, without the full source/commit history.
           # Keep metadata bounded; mirror clients need no extra GitHub API call.
           jq --rawfile notes release-notes.md '.release_notes = ($notes | split("## 源码与完整比较")[0] | .[0:16000])' update-manifest.json > update-manifest-with-notes.json
           mv update-manifest-with-notes.json update-manifest.json
           cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Record successful build number
-        shell: bash
-        env:
-          BUILD_KEY: ${{ steps.build.outputs.key }}
-          BUILD_NUMBER: ${{ steps.build.outputs.build }}
-          BASE_COUNTER: ${{ steps.build.outputs.base_counter }}
-        run: |
-          set -euo pipefail
-          desired_counter="${BUILD_KEY}:${BUILD_NUMBER}"
-          printf '%s\n' "$desired_counter" > server/build_counter.txt
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # .gitattributes routes the counter through a merge driver that keeps the
-          # greatest value. The driver has to be registered in this checkout too, or
-          # the rebase below falls back to a line-wise merge and conflicts every time
-          # main moved while the platform builds were running.
-          git config merge.dicenext-build-counter.name 'Dice!Next monotonic build counter'
-          git config merge.dicenext-build-counter.driver             'cmake -DANCESTOR=%O -DCURRENT=%A -DINCOMING=%B -P server/cmake/merge_build_counter.cmake'
-          git add server/build_counter.txt
-          git commit -m "chore: record successful build ${BUILD_NUMBER}"
-
-          # GitHub occasionally returns a transient HTTP 500 after all expensive
-          # platform builds have completed. Retry the small counter push instead
-          # of throwing away the whole release. Fetch between attempts so a
-          # concurrent ordinary commit can be rebased safely.
-          for attempt in 1 2 3 4 5 6; do
-            if git push origin HEAD:main; then
-              echo "Recorded successful build ${BUILD_NUMBER}."
-              exit 0
-            fi
-
-            if [ "$attempt" -eq 6 ]; then
-              break
-            fi
-
-            delay=$((5 << (attempt - 1)))
-            if [ "$delay" -gt 60 ]; then delay=60; fi
-            echo "::warning::Build counter push failed (attempt ${attempt}/6); retrying in ${delay}s."
-            sleep "$delay"
-
-            if ! git fetch origin main:refs/remotes/origin/main; then
-              echo "::warning::Could not refresh origin/main; the next push attempt will retry the connection."
-              continue
-            fi
-
-            remote_counter=$(git show origin/main:server/build_counter.txt 2>/dev/null | tr -d '[:space:]' || true)
-            if [ "$remote_counter" = "$desired_counter" ]; then
-              echo "Remote already contains build ${BUILD_NUMBER}; treating the previous push as successful."
-              exit 0
-            fi
-            if [ "$remote_counter" != "$BASE_COUNTER" ]; then
-              echo "::error::Remote build counter changed from '${BASE_COUNTER}' to '${remote_counter}' while this release was running. Refusing to overwrite it."
-              exit 1
-            fi
-
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              echo "::error::Could not rebase the build counter commit onto the latest main branch."
-              exit 1
-            fi
-          done
-
-          echo "::error::Failed to record build ${BUILD_NUMBER} after 6 push attempts."
-          exit 1
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.build.outputs.tag }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'false' }}
           target_commitish: ${{ github.sha }}
           body_path: release-notes.md
           generate_release_notes: false
@@ -1015,7 +1208,16 @@ jobs:
             artifacts/DiceNext-windows-amd64/*.zip
             artifacts/DiceNext-windows-arm64/*.zip
             artifacts/DiceNext-macos-arm64/*.tar.gz
+            artifacts/DiceNext-macos-amd64/*.tar.gz
             artifacts/DiceNext-android-arm64/*.apk
+            artifacts/DiceNext-android-flutter-arm64/*.apk
+            artifacts/DiceNext-App-with-core-windows-amd64/*.zip
+            artifacts/DiceNext-App-with-core-windows-arm64/*.zip
+            artifacts/DiceNext-App-with-core-linux-amd64/*.tar.gz
+            artifacts/DiceNext-App-with-core-linux-arm64/*.tar.gz
+            artifacts/DiceNext-App-with-core-macos-arm64/*.dmg
+            artifacts/DiceNext-App-with-core-macos-amd64/*.dmg
+            artifacts/app-release-selection/app-release-manifest.json
             update-manifest.json
             release-sources.json
       - name: Refresh documentation release feed

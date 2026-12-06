@@ -32,7 +32,7 @@ It's currently in public beta, with release packages for Windows, Linux and macO
    | --- | --- | --- |
    | Windows | x64 (amd64) / ARM64 · `.zip` | Double-click `dice-next.exe` |
    | Linux | x64 (amd64) / ARM64 · `.tar.gz` | Run `./start.sh` in the extracted directory |
-   | macOS | Apple Silicon (arm64) · `.tar.gz` | Run `./start.sh` in the extracted directory |
+   | macOS | Apple Silicon (arm64) / Intel (amd64) · `.tar.gz` | Run `./start.sh` in the extracted directory |
 
 3. Open [http://localhost:18088](http://localhost:18088) and follow the prompts to set an admin password. On Windows it runs in the system tray by default, and you can also right-click the tray icon and choose "Open web panel"; if the port is taken, another free port is used automatically.
 4. Add a connection under "Adapters". Once it's connected, send some commands:

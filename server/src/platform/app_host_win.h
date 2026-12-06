@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string>
+#include <cstdlib>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -42,7 +43,14 @@ inline bool watchStop(std::function<void()> onStop) {
 }  // namespace dice::app_host
 #else
 namespace dice::app_host {
-inline bool managed() { return false; }
+inline bool managed() {
+#if defined(__ANDROID__)
+    return false;
+#else
+    const char* flag = std::getenv("DICENEXT_APP_MANAGED");
+    return flag && std::string(flag) == "1";
+#endif
+}
 inline bool watchStop(std::function<void()>) { return false; }
 }  // namespace dice::app_host
 #endif

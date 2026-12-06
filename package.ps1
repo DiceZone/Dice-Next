@@ -88,7 +88,8 @@ if (Test-Path $counter) {
 }
 # 文件名时间统一按北京时间（UTC+8），不随 runner 或本机时区变化（windows-11-arm runner 的本地时间比 UTC 慢 8 小时）。
 $ts   = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
-$name = "DiceNext-beta-$ver-$build-windows-$Architecture-$ts"
+$stem = if ($env:DICENEXT_RELEASE_STEM) { $env:DICENEXT_RELEASE_STEM } else { "beta-$ver-$build" }
+$name = "DiceNext-$stem-windows-$Architecture-$ts"
 
 $out   = [Environment]::GetEnvironmentVariable('DICENEXT_RELEASE_ROOT')
 if ([string]::IsNullOrWhiteSpace($out)) { $out = Join-Path $root 'release' }
@@ -205,7 +206,7 @@ foreach ($runtimeDll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') 
 # ── 3. 使用说明（中文，UTF-8 no BOM） ────────────────────────
 $port = 18088 # 默认端口，与 config\server.json 保持一致
 $readme = @"
-DiceNext $ver($build) — Windows $Architecture 公测版使用说明
+DiceNext $stem — Windows $Architecture 使用说明
 =======================================
 
 【运行】

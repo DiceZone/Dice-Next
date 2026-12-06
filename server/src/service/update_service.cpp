@@ -155,7 +155,7 @@ bool safeFilename(const std::string& value) {
 }
 
 bool safeTag(const std::string& value) {
-    static const std::regex pattern(R"(^v[0-9A-Za-z][0-9A-Za-z._\-+]*$)");
+    static const std::regex pattern(R"(^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+|-(?:beta|pre)\([0-9]+\))?$)");
     return value.size() <= 100 && std::regex_match(value, pattern);
 }
 
@@ -241,7 +241,8 @@ std::vector<std::string> loadMirrorList() {
 
 }  // namespace
 
-bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, std::string& error) {
+bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, std::string& error,
+                          bool flutterAndroid) {
     try {
         const auto root = nlohmann::json::parse(text);
         if (!root.is_object()) {
@@ -269,7 +270,10 @@ bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, st
         }
         const std::string versionTag = "v" + parsed.version;
         const std::string betaTag = versionTag + "-beta." + std::to_string(parsed.build);
-        if (parsed.tag != versionTag && parsed.tag != betaTag) {
+        const std::string buildSuffix = "(" + std::to_string(parsed.build) + ")";
+        if (parsed.tag != versionTag && parsed.tag != betaTag &&
+            parsed.tag != versionTag + "-beta" + buildSuffix &&
+            parsed.tag != versionTag + "-pre" + buildSuffix) {
             error = "release manifest tag does not match version and build";
             return false;
         }
@@ -281,7 +285,8 @@ bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, st
         }
 
         auto assets = root["assets"];
-        if (auto mobile = root.find("android_assets"); mobile != root.end()) {
+        const char* androidAssets = flutterAndroid ? "android_flutter_assets" : "android_assets";
+        if (auto mobile = root.find(androidAssets); mobile != root.end()) {
             if (!mobile->is_array() || mobile->size() > 1 ||
                 (!mobile->empty() && (!(*mobile)[0].is_object() || (*mobile)[0].value("os", std::string()) != "android"))) {
                 error = "release manifest contains invalid Android assets";
@@ -1356,7 +1361,16 @@ UpdateService::ProbeResult UpdateService::probeManifest(
         return result;
     }
 
-    if (!parseReleaseManifest(body, result.manifest, result.error)) return result;
+#if defined(__ANDROID__)
+    const bool flutterAndroid = environmentValue("DICENEXT_ANDROID_APP_VARIANT") == "flutter";
+#else
+    const bool flutterAndroid = false;
+#endif
+    if (!parseReleaseManifest(body, result.manifest, result.error, flutterAndroid)) return result;
+    if (flutterAndroid && !selectAsset(result.manifest, "android", currentArch())) {
+        result.error = "release manifest has no Flutter Android package";
+        return result;
+    }
     result.source.latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     result.ok = true;

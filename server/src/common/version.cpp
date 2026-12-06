@@ -7,14 +7,21 @@
 #ifndef DICE_PRERELEASE
 #define DICE_PRERELEASE 1
 #endif
+#ifndef DICE_RELEASE_CHANNEL
+#define DICE_RELEASE_CHANNEL "legacy-beta"
+#endif
 
 namespace dice {
 
 std::string versionString() { return DICE_VERSION_STRING; }
 bool isPrerelease() { return DICE_PRERELEASE != 0; }
 std::string releaseTag() {
-    return "v" + versionString() +
-        (isPrerelease() ? "-beta." + std::to_string(buildNumber()) : "");
+    const auto version = "v" + versionString();
+    if (!isPrerelease()) return version;
+    const std::string channel = DICE_RELEASE_CHANNEL;
+    const auto build = std::to_string(buildNumber());
+    return channel == "legacy-beta" ? version + "-beta." + build
+                                     : version + "-" + channel + "(" + build + ")";
 }
 
 std::string compilerString() {
@@ -58,7 +65,11 @@ std::string botBanner(const std::string& platform, const std::string& defaultLoc
         compatibility += name;
     }
     compatibility = compatibility.empty() ? "Dice!Next Native" : compatibility + " Compatible";
-    return "Dice!Next By DiceZone/" + author + " Ver " + versionString() + "(" + num + ")\n[" +
+    const std::string channel = DICE_RELEASE_CHANNEL;
+    const auto displayVersion = !isPrerelease() ? versionString()
+        : channel == "legacy-beta" ? versionString() + "(" + num + ")"
+        : releaseTag().substr(1);
+    return "Dice!Next By DiceZone/" + author + " Ver " + displayVersion + "\n[" +
            compilerString() + " " + buildTime() + " For Adapter/" +
            platformDisplay(platform) + "]\n" + compatibility;
 }

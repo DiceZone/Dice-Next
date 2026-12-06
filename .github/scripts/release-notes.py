@@ -16,10 +16,11 @@ from typing import NamedTuple
 REPOSITORIES = {"core": "DiceZone/Dice-Next", "webui": "DiceZone/Dice-Next-WebUI"}
 LABELS = {"core": "主程序", "webui": "WebUI"}
 SOURCE_ASSET = "release-sources.json"
-PLATFORMS = {("windows", "amd64"), ("windows", "arm64"),
-             ("linux", "amd64"), ("linux", "arm64"), ("macos", "arm64")}
+LEGACY_PLATFORMS = {("windows", "amd64"), ("windows", "arm64"),
+                    ("linux", "amd64"), ("linux", "arm64"), ("macos", "arm64")}
+PLATFORMS = LEGACY_PLATFORMS | {("macos", "amd64")}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?\Z")
+TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+)|-(beta|pre)\((\d+)\))?\Z")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CATEGORIES = {"breaking": "兼容性变化", "feat": "新增功能", "fix": "问题修复",
               "perf": "性能优化", "other": "其他改进"}
@@ -54,8 +55,9 @@ def tag_order(value):
     match = TAG.fullmatch(value) if isinstance(value, str) else None
     if not match:
         raise NotesError("Unsupported Dice!Next release tag")
-    major, minor, patch, beta = match.groups()
-    return int(major), int(minor), int(patch), 1 if beta is None else 0, int(beta or 0)
+    major, minor, patch, legacy, channel, build = match.groups()
+    channel_rank = 0 if legacy or channel == "beta" else 1 if channel == "pre" else 2
+    return int(major), int(minor), int(patch), channel_rank, int(legacy or build or 0)
 
 
 def positive_int(value):
@@ -188,7 +190,7 @@ def complete_release(release, manifest):
         return False
     assets = {item.get("name"): item for item in release.get("assets", []) if isinstance(item, dict)}
     rows = manifest.get("assets")
-    if not isinstance(rows, list) or len(rows) != len(PLATFORMS):
+    if not isinstance(rows, list) or len(rows) not in (len(LEGACY_PLATFORMS), len(PLATFORMS)):
         return False
     seen = set()
     for item in rows:
@@ -205,7 +207,7 @@ def complete_release(release, manifest):
                 or not re.fullmatch(r"[0-9a-fA-F]{64}", str(item.get("sha256", "")))):
             return False
         seen.add(platform)
-    return seen == PLATFORMS
+    return seen in (LEGACY_PLATFORMS, PLATFORMS)
 
 
 def recorded_sources(record, tag, core):

@@ -207,12 +207,31 @@ set(VERSION_BUILD_SOURCE ${CMAKE_BINARY_DIR}/generated/version_build.cpp)
 # The same number, as plain macros, for the Windows VERSIONINFO resources.
 set(VERSION_BUILD_HEADER ${CMAKE_BINARY_DIR}/generated/version_build.h)
 set(VERSION_BUILD_PENDING ${CMAKE_BINARY_DIR}/generated/version_build.pending)
-# Tracked, written by the release workflow only: it records the last published
-# build.  Ordinary builds bump the untracked one in the build directory, so
-# compiling never dirties a tracked file (see cmake/bump_build.cmake).
+# Legacy baseline for local builds. Published builds use the fixed version
+# metadata resolved by CI. Local builds bump only their build-directory counter.
 set(VERSION_COUNTER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/build_counter.txt)
 set(VERSION_LOCAL_COUNTER ${CMAKE_BINARY_DIR}/generated/build_counter.txt)
 set(BUMP_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bump_build.cmake)
+set(DICENEXT_BUILD_VERSION "${PROJECT_VERSION}")
+set(DICENEXT_BUILD_CHANNEL "legacy-beta")
+set(DICENEXT_FIXED_BUILD "")
+if(NOT DICENEXT_PRERELEASE)
+    set(DICENEXT_BUILD_CHANNEL "stable")
+endif()
+if(DEFINED ENV{DICENEXT_RELEASE_VERSION})
+    set(DICENEXT_BUILD_VERSION "$ENV{DICENEXT_RELEASE_VERSION}")
+    set(DICENEXT_BUILD_CHANNEL "$ENV{DICENEXT_RELEASE_CHANNEL}")
+    set(DICENEXT_FIXED_BUILD "$ENV{DICENEXT_RELEASE_BUILD}")
+    if(NOT DICENEXT_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$" OR
+       NOT DICENEXT_BUILD_CHANNEL MATCHES "^(stable|legacy-beta|beta|pre)$" OR
+       NOT DICENEXT_FIXED_BUILD MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "Invalid CI release version metadata")
+    endif()
+endif()
+set(DICENEXT_BUILD_PRERELEASE ON)
+if(DICENEXT_BUILD_CHANNEL STREQUAL "stable")
+    set(DICENEXT_BUILD_PRERELEASE OFF)
+endif()
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/generated)
 set_source_files_properties(${VERSION_BUILD_SOURCE} PROPERTIES GENERATED TRUE)
 set_source_files_properties(${VERSION_BUILD_HEADER} PROPERTIES GENERATED TRUE)
@@ -221,7 +240,8 @@ set_source_files_properties(${VERSION_BUILD_HEADER} PROPERTIES GENERATED TRUE)
 # persistent counter. A failed compile therefore does not consume a number.
 add_custom_target(prepare_version ALL
     COMMAND ${CMAKE_COMMAND}
-    -DMODE=PREPARE -DVERSION=${PROJECT_VERSION} -DOUT=${VERSION_BUILD_SOURCE}
+    -DMODE=PREPARE -DVERSION=${DICENEXT_BUILD_VERSION} -DOUT=${VERSION_BUILD_SOURCE}
+    -DCHANNEL=${DICENEXT_BUILD_CHANNEL} -DFIXED_BUILD=${DICENEXT_FIXED_BUILD}
     -DOUTHDR=${VERSION_BUILD_HEADER} -DPENDING=${VERSION_BUILD_PENDING}
     -DCOUNTER=${VERSION_COUNTER_FILE} -DLOCAL_COUNTER=${VERSION_LOCAL_COUNTER}
     -P ${BUMP_SCRIPT}
@@ -284,7 +304,7 @@ add_dependencies(${DICENEXT_CORE_TARGET} prepare_version)
 # the exe's .bot banner in sync with the build number committed after linking.
 add_custom_command(TARGET ${DICENEXT_CORE_TARGET} POST_BUILD
     COMMAND ${CMAKE_COMMAND}
-        -DMODE=COMMIT -DVERSION=${PROJECT_VERSION}
+        -DMODE=COMMIT -DVERSION=${DICENEXT_BUILD_VERSION}
         -DCOUNTER=${VERSION_COUNTER_FILE} -DLOCAL_COUNTER=${VERSION_LOCAL_COUNTER}
         -DPENDING=${VERSION_BUILD_PENDING}
         -P ${BUMP_SCRIPT}
@@ -296,8 +316,9 @@ target_include_directories(${DICENEXT_CORE_TARGET} PRIVATE
 )
 
 target_compile_definitions(${DICENEXT_CORE_TARGET} PRIVATE
-    DICE_VERSION_STRING="${PROJECT_VERSION}"
-    DICE_PRERELEASE=$<BOOL:${DICENEXT_PRERELEASE}>
+    DICE_VERSION_STRING="${DICENEXT_BUILD_VERSION}"
+    DICE_RELEASE_CHANNEL="${DICENEXT_BUILD_CHANNEL}"
+    DICE_PRERELEASE=$<BOOL:${DICENEXT_BUILD_PRERELEASE}>
 )
 
 target_link_libraries(${DICENEXT_CORE_TARGET} PRIVATE

@@ -54,12 +54,13 @@ COUNTER=$(sed -nE 's/.*:[[:space:]]*([0-9]+).*/\1/p' "$SERVER_DIR/$BUILD_DIR/gen
 [[ "$COUNTER" == "$BUILD" ]] || { echo "Build counter ($COUNTER) does not match compiled build ($BUILD)" >&2; exit 1; }
 
 VERSION=$(sed -nE 's/project\(dice-next-server VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$SERVER_DIR/CMakeLists.txt" | head -n1)
-VERSION=${VERSION:-3.0.0}
+VERSION=${DICENEXT_RELEASE_VERSION:-${VERSION:-3.0.0}}
 BUILD_PADDED=$(printf '%03d' "$BUILD")
 # 文件名时间统一按北京时间（UTC+8），与 runner 所在时区无关；POSIX 写法
 # <+08>-8 不依赖系统时区数据库，GNU 与 BSD date 都支持。
 TIMESTAMP=$(TZ='<+08>-8' date +%Y-%m-%d-%H%M%S)
-PACKAGE_NAME="DiceNext-beta-${VERSION}-${BUILD_PADDED}-linux-${ARCH}-${TIMESTAMP}"
+STEM=${DICENEXT_RELEASE_STEM:-beta-${VERSION}-${BUILD_PADDED}}
+PACKAGE_NAME="DiceNext-${STEM}-linux-${ARCH}-${TIMESTAMP}"
 STAGE_NAME="DiceNext-beta"
 STAGING_DIR="$RELEASE_DIR/$STAGE_NAME"
 ARCHIVE="$RELEASE_DIR/$PACKAGE_NAME.tar.gz"
@@ -115,7 +116,7 @@ EOF
 chmod +x "$STAGING_DIR/start.sh"
 
 cat > "$STAGING_DIR/README.txt" << EOF
-DiceNext ${VERSION}(${BUILD_PADDED}) — Linux ${ARCH} Beta
+DiceNext ${STEM} — Linux ${ARCH}
 
 Run:
   1. Extract this archive.

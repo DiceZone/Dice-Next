@@ -921,6 +921,32 @@ TEST(UpdateManifest, AcceptsAndroidApkAndIgnoresUnknownOs) {
     ASSERT_TRUE(selectAsset(manifest, "freebsd", "amd64") == nullptr);
 }
 
+TEST(UpdateManifest, SelectsAndroidPackageForTheRunningVariant) {
+    auto root = nlohmann::json::parse(validManifest());
+    nlohmann::json apk = {
+        {"os", "android"}, {"arch", "arm64"},
+        {"name", "DiceNext-android.apk"},
+        {"sha256", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+        {"size", 30000000}
+    };
+    root["android_assets"].push_back(apk);
+    ReleaseManifest manifest;
+    std::string error;
+    ASSERT_TRUE(parseReleaseManifest(root.dump(), manifest, error, true));
+    EXPECT_EQ(selectAsset(manifest, "android", "arm64"), nullptr);
+
+    apk["name"] = "DiceNext-App-android-arm64.apk";
+    root["android_flutter_assets"].push_back(apk);
+    ASSERT_TRUE(parseReleaseManifest(root.dump(), manifest, error, true));
+    auto* flutter = selectAsset(manifest, "android", "arm64");
+    ASSERT_TRUE(flutter);
+    EXPECT_EQ(flutter->name, "DiceNext-App-android-arm64.apk");
+    ASSERT_TRUE(parseReleaseManifest(root.dump(), manifest, error));
+    auto* webview = selectAsset(manifest, "android", "arm64");
+    ASSERT_TRUE(webview);
+    EXPECT_EQ(webview->name, "DiceNext-android.apk");
+}
+
 TEST(UpdateApk, StagesApkWithoutExtractingAnArchive) {
     ASSERT_TRUE(looksLikeAndroidApk("DiceNext-android.apk"));
     ASSERT_TRUE(looksLikeAndroidApk(std::filesystem::path("updates") / "DiceNext-android.APK"));

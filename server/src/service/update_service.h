@@ -38,7 +38,8 @@ struct ReleaseManifest {
     std::vector<ReleaseAsset> assets;
 };
 
-bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, std::string& error);
+bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, std::string& error,
+                          bool flutterAndroid = false);
 int compareRelease(const std::string& leftVersion, int leftBuild,
                    const std::string& rightVersion, int rightBuild);
 const ReleaseAsset* selectAsset(const ReleaseManifest& manifest,

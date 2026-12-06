@@ -10,9 +10,8 @@
 # Both counter files store "<major>.<minor>:<number>".
 #
 # Two counters, on purpose:
-#   COUNTER       server/build_counter.txt, tracked by git. It records what CI
-#                 last released and is READ-ONLY here; only the release workflow
-#                 writes it.
+#   COUNTER       server/build_counter.txt, the tracked legacy build baseline.
+#                 Release CI supplies FIXED_BUILD from the selected GitHub tag.
 #   LOCAL_COUNTER <build dir>/generated/build_counter.txt, untracked. Ordinary
 #                 builds bump this one.
 # The split exists because the tracked file used to be rewritten by every local
@@ -61,6 +60,9 @@ if(MODE STREQUAL "PREPARE")
     endif()
   endforeach()
   math(EXPR NUM "${NUM} + 1")
+  if(FIXED_BUILD MATCHES "^[0-9]+$")
+    set(NUM "${FIXED_BUILD}")
+  endif()
 
   string(TIMESTAMP TS "%Y-%m-%d %H:%M:%S")
   file(WRITE "${OUT}"
@@ -68,6 +70,12 @@ if(MODE STREQUAL "PREPARE")
   file(WRITE "${PENDING}" "${KEY}:${NUM}\n")
 
   if(DEFINED OUTHDR)
+    set(PRODUCT_VERSION "${VERSION} (build ${NUM})")
+    if(CHANNEL STREQUAL "stable")
+      set(PRODUCT_VERSION "${VERSION}")
+    elseif(CHANNEL STREQUAL "beta" OR CHANNEL STREQUAL "pre")
+      set(PRODUCT_VERSION "${VERSION}-${CHANNEL}(${NUM})")
+    endif()
     string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)" _ignore "${VERSION}")
     set(V_MAJOR "${CMAKE_MATCH_1}")
     set(V_MINOR "${CMAKE_MATCH_2}")
@@ -80,7 +88,7 @@ if(MODE STREQUAL "PREPARE")
       "#define DICE_VER_PATCH ${V_PATCH}\n"
       "#define DICE_VER_BUILD ${NUM}\n"
       "#define DICE_VER_STRING \"${V_MAJOR}.${V_MINOR}.${V_PATCH}.${NUM}\"\n"
-      "#define DICE_PRODUCT_VERSION_STRING \"${VERSION} (build ${NUM})\"\n")
+      "#define DICE_PRODUCT_VERSION_STRING \"${PRODUCT_VERSION}\"\n")
   endif()
 elseif(MODE STREQUAL "COMMIT")
   if(NOT EXISTS "${PENDING}")
@@ -94,7 +102,7 @@ elseif(MODE STREQUAL "COMMIT")
   if(NOT _pending MATCHES "^${KEY}:([0-9]+)$")
     message(FATAL_ERROR "Invalid pending build number: ${_pending}")
   endif()
-  # Never the tracked counter: that one belongs to the release workflow.
+  # Keep the tracked baseline read-only.
   file(WRITE "${LOCAL_COUNTER}" "${_pending}\n")
   file(REMOVE "${PENDING}")
 else()

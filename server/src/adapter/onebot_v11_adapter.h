@@ -1138,18 +1138,22 @@ private:
                         } else if (segType == "at") {
                             std::string qq = jsonField(data, "qq");          // string or number
                             if (!qq.empty()) { msg.atList.push_back(qq); cqContent += "[CQ:at,qq=" + qq + "]"; }
-                        } else if (segType == "image" || segType == "mface" || segType == "bface") {
+                        } else if (segType == "image") {
                             std::string url = jsonField(data, "url");
                             std::string file = jsonField(data, "file");
                             std::string ref = !url.empty() ? url : file;     // url is viewable; file as fallback
                             if (!ref.empty()) cqContent += "[CQ:image,file=" + ref + "]";
+                        } else if (segType == "mface" || segType == "marketface" || segType == "bface") {
+                            cqContent += chatStickerCode(data);
                         } else if (segType == "reply") {
                             const auto id = jsonField(data, "id");
                             msg.extra["quoted_message_id"] = id;
                             if (!id.empty()) cqContent += "[CQ:reply,id=" + cqEscape(id, true) + "]";
                         } else if (segType == "face" || segType == "sface") {
-                            std::string id = jsonField(data, "id");
-                            if (!id.empty()) cqContent += "[CQ:face,id=" + id + "]";
+                            auto id = jsonField(data, "id");
+                            if (id.empty()) id = jsonField(data, "face_id");
+                            cqContent += !id.empty() && id.find_first_not_of("0123456789") == std::string::npos
+                                ? "[CQ:face,id=" + id + "]" : "[表情]";
                         } else if (segType == "file") {
                             // NTQQ 群文件可作为消息段到达（NapCat）。带出可下载引用，
                             // 模拟聊天/记录里渲染成文件条目（file_id 供 get_group_file_url）。
@@ -1585,6 +1589,25 @@ private:
         return "";
     }
 
+    static std::string chatStickerCode(const json& data) {
+        auto url = jsonField(data, "url");
+        if (url.empty()) url = jsonField(data, "file");
+        if (url.starts_with("//")) url = "https:" + url;
+        if (url.starts_with("https://") || url.starts_with("http://") ||
+            url.starts_with("/api/chat/images/") || url.starts_with("base64://"))
+            return "[CQ:image,file=" + cqEscape(url, true) + "]";
+        auto id = jsonField(data, "emoji_id");
+        if (id.size() == 32 && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+            std::transform(id.begin(), id.end(), id.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            return "[CQ:image,file=https://gxh.vip.qq.com/club/item/parcel/item/"
+                + id.substr(0, 2) + "/" + id + "/raw300.gif]";
+        }
+        auto name = jsonField(data, "summary");
+        if (name.empty()) name = jsonField(data, "name");
+        return name.empty() ? "[表情]" : "[CQ:mface,summary=" + cqEscape(name, true) + "]";
+    }
+
     /// CQ-code value unescape (commas/brackets/amp are escaped inside CQ codes).
     static std::string cqUnescape(std::string s) {
         auto rep = [&](const std::string& a, const std::string& b) {
@@ -1821,7 +1844,7 @@ private:
             return qq == "all" ? "@全体成员" : ("@" + qq);
         }
         if (type == "image") return "[图片]";
-        if (type == "face" || type == "mface" || type == "sface") return "[表情]";
+        if (type == "face" || type == "sface" || type == "mface" || type == "marketface" || type == "bface") return "[表情]";
         if (type == "record") return "[语音]";
         if (type == "video") return "[视频]";
         if (type == "file") return "[文件]";

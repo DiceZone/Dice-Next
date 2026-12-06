@@ -4,24 +4,49 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 
 
 class ReleaseTargetsTests(unittest.TestCase):
+    def select_version(self, tags, channel, explicit=""):
+        selector = pathlib.Path(__file__).with_name("select-release-version.py")
+        return subprocess.run(
+            [sys.executable, str(selector), "--channel", channel, "--run", "123", "--version", explicit],
+            input="\n".join(tags), text=True, capture_output=True,
+        )
+
+    def test_transition_and_decimal_carry(self):
+        cases = (
+            (["v3.0.0-beta.998"], "beta", "", "v3.0.0-beta.999"),
+            (["v3.0.0-beta.999"], "stable", "", "v3.0.1"),
+            (["v3.0.1"], "pre", "", "v3.0.2-pre(123)"),
+            (["v3.0.1", "v3.0.2-pre(123)"], "beta", "", "v3.0.3-beta(123)"),
+            (["v3.9.9-beta(120)"], "stable", "", "v3.10.1"),
+            (["v3.10.1"], "stable", "4.0.0", "v4.0.0"),
+        )
+        for tags, channel, explicit, expected in cases:
+            with self.subTest(expected=expected):
+                run = self.select_version(tags, channel, explicit)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(f"tag={expected}", run.stdout.splitlines())
+        for channel in ("beta", "pre"):
+            self.assertNotEqual(self.select_version(["v3.0.0-beta.999"], channel).returncode, 0)
+
     def test_windows_zip_regression_runs_before_packaging(self):
         root = pathlib.Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        windows = workflow.split("  windows:", 1)[1].split("  macos-arm64:", 1)[0]
+        windows = workflow.split("  windows:", 1)[1].split("  macos:", 1)[0]
         self.assertLess(windows.index("run: ./tools/test-release-zip.ps1"),
                         windows.index("- name: Package"))
 
     def test_every_platform_checks_the_actual_package_before_upload(self):
         root = pathlib.Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        for job, following in (("linux", "windows"), ("windows", "macos-arm64"),
-                               ("macos-arm64", "release")):
+        for job, following in (("linux", "windows"), ("windows", "macos"),
+                               ("macos", "android-signing")):
             with self.subTest(job=job):
                 steps = workflow.split(f"  {job}:", 1)[1].split(f"  {following}:", 1)[0]
                 smoke = steps.index("node tools/test-webui-package.mjs release")
@@ -53,32 +78,29 @@ class ReleaseTargetsTests(unittest.TestCase):
         self.assertIsNotNone(bash, "Release steps require bash")
         with tempfile.TemporaryDirectory() as temp:
             workspace = pathlib.Path(temp)
-            server = workspace / "server"
-            server.mkdir()
-            (server / "CMakeLists.txt").write_text("project(dice-next-server VERSION 3.2.1)\n")
-            (server / "build_counter.txt").write_text("3.2:1000\n")
             artifacts = workspace / "artifacts"
             artifacts.mkdir()
             (artifacts / "DiceNext-android.apk").write_bytes(b"signed-apk")
-            for platform in ("linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64", "windows-arm64"):
+            for platform in ("linux-amd64", "linux-arm64", "macos-arm64", "macos-amd64", "windows-amd64", "windows-arm64"):
                 directory = artifacts / f"DiceNext-{platform}"
                 directory.mkdir()
                 (directory / ("app.zip" if platform.startswith("windows") else "app.tar.gz")).touch()
-            subprocess.run([bash, "-c", 'export GITHUB_OUTPUT=build.outputs\n' + shell_step("Calculate release build number")],
-                           cwd=temp, check=True)
-            outputs = dict(line.split("=", 1) for line in (workspace / "build.outputs").read_text().splitlines())
-            self.assertEqual(outputs["tag"], "v3.2.1-beta.1001")
-            self.assertEqual(outputs["apk_name"], "DiceNext-beta-3.2.1-1001.apk")
+            run = self.select_version(["v3.0.0-beta.992"], "beta")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            outputs = dict(line.split("=", 1) for line in run.stdout.splitlines())
+            self.assertEqual(outputs["tag"], "v3.0.0-beta.993")
+            self.assertEqual(outputs["webview_apk"], "DiceNext-beta-3.0.0-993-arm64-webview.apk")
+            self.assertEqual(outputs["flutter_apk"], "DiceNext-App-beta-3.0.0-993-arm64.apk")
             verify = shell_step("Verify release assets").replace("${{ needs.android.result }}", "success")
-            subprocess.run([bash, "-c", verify], cwd=temp, check=True, env={**os.environ, "APK_NAME": outputs["apk_name"]})
+            subprocess.run([bash, "-c", verify], cwd=temp, check=True, env={**os.environ, "APK_NAME": outputs["webview_apk"]})
             published, = artifacts.rglob("*.apk")
-            self.assertEqual(published.name, outputs["apk_name"])
+            self.assertEqual(published.name, outputs["webview_apk"])
             self.assertEqual(published.read_bytes(), b"signed-apk")
 
     def test_macos_builds_manager_core_and_mcp_probe(self):
         root = pathlib.Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        macos = workflow.split("  macos-arm64:", 1)[1].split("  release:", 1)[0]
+        macos = workflow.split("  macos:", 1)[1].split("  release:", 1)[0]
         command = re.search(r"cmake --build server/build --target (.*?) --parallel", macos)
         self.assertIsNotNone(command)
         self.assertTrue({"dice-next-server", "dice-next-launcher", "dice-next-mcp-probe"}
