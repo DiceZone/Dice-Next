@@ -95,6 +95,7 @@ set(TEST_SOURCES
     test_identity_email.cpp
     test_milky_adapter.cpp
     test_adapter_manager_start.cpp
+    test_request_event_dedupe.cpp
     test_openopq_runtime.cpp
 
     # Project source files needed by tests

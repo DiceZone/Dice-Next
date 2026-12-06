@@ -5,6 +5,7 @@
 // a QQ bot via OneBot v11, a Discord bot via gateway, etc.)
 
 #include "adapter_interface.h"
+#include "request_event_dedupe.h"
 #include "../storage/database.h"
 #include "../storage/group_account_settings.h"
 #include "../core/identity/identity_binding.h"
@@ -237,6 +238,12 @@ public:
     /// Route an incoming non-message event to all event handlers.
     void routeEvent(const BotEvent& ev) {
         markActive(ev.adapterId);
+        if (!requestDedupe_.firstSeen(ev)) {
+            DICE_LOG_INFO("已忽略平台重复推送的{}：申请人 {}{}。",
+                ev.type == EventType::kFriendRequest ? "好友申请" : "加群申请", ev.userId,
+                ev.groupId.empty() ? std::string() : "，群 " + ev.groupId);
+            return;
+        }
         BotEvent routed = ev;
         // QQ 官方事件携带的是 OpenID，而消息路径已把群号映射为公共群号。
         // 这里做同样的归一化，避免事件写出的 left/__removed/inviter 挂在
@@ -498,6 +505,7 @@ private:
     std::map<std::string, AdapterPtr> adapters_;
     std::vector<IAdapter::MessageCallback> messageHandlers_;
     std::vector<IAdapter::EventCallback> eventHandlers_;
+    RequestEventDedupe requestDedupe_;
     mutable std::mutex mutex_;
     //: 由 startAdapter / startAll 启动过的适配器对象。按对象记而不是按 id：改配置会
     //: 换一个新对象注册到同一个 id 上，新对象必须照常启动。
