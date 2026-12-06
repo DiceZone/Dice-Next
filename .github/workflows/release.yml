@@ -634,6 +634,16 @@ jobs:
             sleep 15
           done
           [ -d docs/.git ] || { echo "Dice-Next-Doc clone failed after 3 attempts" >&2; exit 1; }
+      - name: Hide Homebrew Brotli headers
+        # Intel runners keep Homebrew in /usr/local, which compilers search by
+        # default, so its Brotli headers would be used instead of the patched
+        # vcpkg copy. Unlinking keeps the formula installed for its dependents.
+        shell: bash
+        run: |
+          if [ -e /usr/local/include/brotli ] && command -v brew > /dev/null; then
+            brew unlink brotli
+          fi
+          test ! -e /usr/local/include/brotli
       - name: Prepare dependencies
         uses: ./main/.github/actions/setup-vcpkg
         with:
