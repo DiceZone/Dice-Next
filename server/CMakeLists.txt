@@ -58,9 +58,26 @@ int main() { return 0; }
     if(NOT DICENEXT_BROTLI_HAS_BLOCK_SWITCH_FIX)
         # 把编译器输出带进报错：CI 只留控制台日志，否则看不出是缺补丁还是编译/链接环境出错。
         get_target_property(brotli_includes unofficial::brotli::brotlidec INTERFACE_INCLUDE_DIRECTORIES)
+        # 同时列出：装好的 decode.h 里有没有修复，以及编译器实际读的是哪一份 decode.h。
+        set(header_report "")
+        foreach(dir IN LISTS brotli_includes)
+            if(EXISTS "${dir}/brotli/decode.h")
+                file(STRINGS "${dir}/brotli/decode.h" lines REGEX "BLOCK_SWITCH|-17 code|BROTLI_VERSION")
+                string(APPEND header_report "${dir}/brotli/decode.h:\n  ${lines}\n")
+            endif()
+        endforeach()
+        set(include_flags "")
+        foreach(dir IN LISTS brotli_includes)
+            list(APPEND include_flags "-isystem" "${dir}")
+        endforeach()
+        execute_process(
+            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 ${include_flags} -E -H "${probe_dir}/probe.cpp" -o "${probe_dir}/probe.i"
+            ERROR_VARIABLE include_trace OUTPUT_QUIET)
         message(FATAL_ERROR "Brotli is missing the CVE-2026-111497 fix, or the check could not be compiled. "
             "Install dependencies using server/vcpkg-configuration.json (or --overlay-ports=server/vcpkg-overlays).\n"
             "Brotli include directories: ${brotli_includes}\n"
+            "Installed headers:\n${header_report}"
+            "Headers the compiler included:\n${include_trace}\n"
             "Probe output:\n${probe_output}")
     endif()
 endfunction()
