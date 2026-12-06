@@ -45,15 +45,23 @@ find_package(unofficial-brotli CONFIG REQUIRED)
 
 # Fail configuration rather than silently building with unpatched system or
 # cached Brotli. Compile/link only (not try_run), including for cross builds.
-include(CheckCXXSourceCompiles)
 function(dicenext_require_secure_brotli)
-    set(CMAKE_REQUIRED_LIBRARIES unofficial::brotli::brotlidec)
-    unset(DICENEXT_BROTLI_HAS_BLOCK_SWITCH_FIX CACHE)
-    check_cxx_source_compiles("#include <brotli/decode.h>
-        static_assert(BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH == -17);
-        int main() { return 0; }" DICENEXT_BROTLI_HAS_BLOCK_SWITCH_FIX)
+    set(probe_dir "${CMAKE_BINARY_DIR}/CMakeFiles/brotli-security-probe")
+    file(WRITE "${probe_dir}/probe.cpp" "#include <brotli/decode.h>
+static_assert(BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH == -17);
+int main() { return 0; }
+")
+    try_compile(DICENEXT_BROTLI_HAS_BLOCK_SWITCH_FIX "${probe_dir}/build" "${probe_dir}/probe.cpp"
+        LINK_LIBRARIES unofficial::brotli::brotlidec
+        CXX_STANDARD 20
+        OUTPUT_VARIABLE probe_output)
     if(NOT DICENEXT_BROTLI_HAS_BLOCK_SWITCH_FIX)
-        message(FATAL_ERROR "Brotli is missing the CVE-2026-111497 fix. Install dependencies using server/vcpkg-configuration.json (or --overlay-ports=server/vcpkg-overlays).")
+        # 把编译器输出带进报错：CI 只留控制台日志，否则看不出是缺补丁还是编译/链接环境出错。
+        get_target_property(brotli_includes unofficial::brotli::brotlidec INTERFACE_INCLUDE_DIRECTORIES)
+        message(FATAL_ERROR "Brotli is missing the CVE-2026-111497 fix, or the check could not be compiled. "
+            "Install dependencies using server/vcpkg-configuration.json (or --overlay-ports=server/vcpkg-overlays).\n"
+            "Brotli include directories: ${brotli_includes}\n"
+            "Probe output:\n${probe_output}")
     endif()
 endfunction()
 dicenext_require_secure_brotli()
