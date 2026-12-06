@@ -12,6 +12,33 @@ vcpkg_from_github(
         block-switch-security.patch
 )
 
+# 2026-12-07 macOS（x64-osx，macos-15-intel）上 vcpkg 显示补丁已套用，装出来的
+# decode.h 却没有改动，DiceNext 配置时的 Brotli 安全检查因此失败。这里确认源码真的
+# 带上了修复；没有就用 patch(1) 再套一次，仍然没有则中止，绝不产出未修复的包。
+function(brotli_block_switch_fix_present out)
+    file(READ "${SOURCE_PATH}/c/include/brotli/decode.h" header)
+    file(READ "${SOURCE_PATH}/c/dec/decode.c" source)
+    if(header MATCHES "BLOCK_SWITCH, -17" AND source MATCHES "BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH")
+        set(${out} TRUE PARENT_SCOPE)
+    else()
+        set(${out} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+brotli_block_switch_fix_present(fixed)
+if(NOT fixed)
+    message(WARNING "block-switch-security.patch was reported as applied but the sources are unchanged; applying it with patch(1).")
+    find_program(PATCH_TOOL patch PATHS "$ENV{ProgramFiles}/Git/usr/bin" REQUIRED)
+    execute_process(
+        COMMAND "${PATCH_TOOL}" -p1 --forward --input "${CMAKE_CURRENT_LIST_DIR}/block-switch-security.patch"
+        WORKING_DIRECTORY "${SOURCE_PATH}"
+        OUTPUT_VARIABLE patch_output
+        ERROR_VARIABLE patch_output)
+    brotli_block_switch_fix_present(fixed)
+    if(NOT fixed)
+        message(FATAL_ERROR "Could not apply the CVE-2026-111497 fix to Brotli.\n${patch_output}")
+    endif()
+endif()
+
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS -DBROTLI_DISABLE_TESTS=ON

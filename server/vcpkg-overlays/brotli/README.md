@@ -8,6 +8,8 @@
 - [Node.js 对 CVE-2026-111497 的修复说明](https://nodejs.org/en/blog/release/v26.12.1)
 
 `server/vcpkg-configuration.json` 会让 manifest 构建优先使用此端口。
+`portfile.cmake` 在打完补丁后会核对源码确实带上修复（2026-12-07 macOS x64 上出现过
+补丁显示已套用、源码却没变的情况），没有就用 `patch` 再套一次，仍然没有则中止构建。
 CI 缓存键包含配置与补丁内容；补丁变动后不能沿用未修复的二进制包。
 经典模式的构建脚本与 Docker 构建也必须显式传入此 overlay。
 
