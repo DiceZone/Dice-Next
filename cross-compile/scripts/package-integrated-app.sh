@@ -38,12 +38,14 @@ case "$APP_OS" in
       mkdir "$mount"
       hdiutil attach "$work/$client" -readonly -nobrowse -mountpoint "$mount"
       trap 'hdiutil detach "$mount" || true' EXIT
-      ditto "$mount/Dice!Next.app" "$stage/client/Dice!Next.app"
+      app="$work/dmg/Dice!Next.app"
+      mkdir "$work/dmg"
+      ditto "$mount/Dice!Next.app" "$app"
       hdiutil detach "$mount"
       trap - EXIT
-      test -x "$stage/client/Dice!Next.app/Contents/MacOS/Dice!Next"
-      install -m 0755 cross-compile/scripts/launch-integrated-app.sh "$stage/Launch Dice!Next App.command"
-      hdiutil create -volname 'Dice!Next App with core' -srcfolder "$stage" -format UDZO "$PWD/app-dist/$name.dmg"
+      bash cross-compile/scripts/embed-core-macos.sh "$app" "$stage/core" "$APP_ARCH"
+      ln -s /Applications "$work/dmg/Applications"
+      hdiutil create -volname 'Dice!Next' -srcfolder "$work/dmg" -format UDZO "$PWD/app-dist/$name.dmg"
     else
       install -m 0755 "$work/$client" "$stage/client/DiceNext.AppImage"
       install -m 0755 cross-compile/scripts/launch-integrated-app.sh "$stage/Launch DiceNext App.sh"

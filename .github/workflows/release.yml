@@ -1195,6 +1195,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --output release-notes.md --sources-output release-sources.json
           printf '\n## Dice!Next App\n\n桌面整合包使用客户端 %s，核心来自本次发布。\n' "$APP_TAG" >> release-notes.md
+          printf '\nmacOS 整合包将 Dice!Next.app 拖入「应用程序」即可使用。该 App 未经 Apple 公证，首次打开会被拦截，请在「系统设置 › 隐私与安全性」中选择「仍要打开」，之后不再询问。\n' >> release-notes.md
           if [[ "$HAS_ANDROID" == true ]]; then
             printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK。\n' >> release-notes.md
           fi

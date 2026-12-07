@@ -3,14 +3,11 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")" && pwd)
 core="$root/core"
-if [[ $(uname -s) == Darwin ]]; then
-  client="$root/client/Dice!Next.app/Contents/MacOS/Dice!Next"
-  state="$HOME/Library/Application Support/DiceNext/Core"
-else
-  client="$root/client/DiceNext.AppImage"
-  state="${XDG_DATA_HOME:-$HOME/.local/share}/dicenext/core"
-  export APPIMAGE_EXTRACT_AND_RUN=${APPIMAGE_EXTRACT_AND_RUN:-1}
-fi
+# Linux only. On macOS cross-compile/macos/app-launcher.c does this job from
+# inside the App bundle.
+client="$root/client/DiceNext.AppImage"
+state="${XDG_DATA_HOME:-$HOME/.local/share}/dicenext/core"
+export APPIMAGE_EXTRACT_AND_RUN=${APPIMAGE_EXTRACT_AND_RUN:-1}
 
 mkdir -p "$state"
 lock="$state/.app-instance"
@@ -64,9 +61,7 @@ rm -f -- "$state/.panel-url"
 (
   cd -- "$state"
   export DICENEXT_APP_MANAGED=1
-  if [[ $(uname -s) == Linux ]]; then
-    export LD_LIBRARY_PATH="$core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-  fi
+  export LD_LIBRARY_PATH="$core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   exec "$core/dice-next-server"
 ) &
 core_pid=$!
