@@ -1301,12 +1301,15 @@
     "update_latest": "已是最新版本：{current}",
     "update_available": "發現新版本：{latest}\n目前版本：{current}\n發布頁：{url}\n{hint}",
     "update_install_hint": "發送 .system update install 下載並安裝，安裝時將重啟。",
+    "update_install_hint_android": "發送 .system update install 下載更新；下載完成後會在手機上開啟系統安裝介面，需在手機上確認安裝。",
     "update_container": "Dice!Next 執行於容器中，無法自行安裝更新，請更新容器映像。",
     "update_no_installer": "Dice!Next 未透過 dice-next.exe 或 start.sh 啟動，無法自動安裝更新，請前往發布頁手動更新。",
     "update_check_failed": "檢查更新失敗：{error}",
     "update_downloading": "開始下載 {latest}（{size} MB），下載完成後將重啟並安裝。",
+    "update_downloading_android": "開始下載 {latest}（{size} MB），下載完成後會在手機上開啟系統安裝介面，需在手機上確認安裝。",
     "update_download_failed": "下載更新失敗：{error}",
     "update_installing": "正在重啟並安裝 {latest}，稍後恢復。",
+    "update_installing_android": "即將在手機上開啟 {latest} 的系統安裝介面，請在手機上點「安裝」完成更新。安裝時 Dice!Next 會短暫離線，完成後自動恢復。",
     "update_install_failed": "無法開始安裝更新：{error}",
     "update_timeout": "更新工作長時間未完成，請在網頁「關於專案」頁面查看進度。"
   }

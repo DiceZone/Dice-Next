@@ -6589,6 +6589,15 @@ public:
             return i18n_.tr(loc, "system.update_no_installer");
         return "";
     }
+    // Android cannot install updates by itself: the core opens the system
+    // installer and the update waits for the user to confirm it on the phone.
+    static std::string updateKey(const char* key) {
+#if defined(__ANDROID__)
+        return std::string(key) + "_android";
+#else
+        return key;
+#endif
+    }
     std::string updateAvailableText(Locale loc, const nlohmann::json& status) {
         const std::string blocked = updateInstallBlocked(loc, status);
         const auto& latest = status["latest"];
@@ -6596,7 +6605,7 @@ public:
             {"latest", updateVersionText(latest)},
             {"current", updateVersionText(status["current"])},
             {"url", latest.is_object() ? latest.value("releaseUrl", std::string()) : std::string()},
-            {"hint", blocked.empty() ? i18n_.tr(loc, "system.update_install_hint") : blocked},
+            {"hint", blocked.empty() ? i18n_.tr(loc, updateKey("system.update_install_hint")) : blocked},
         });
     }
 
@@ -6630,7 +6639,7 @@ public:
             installUpdateSoon(watch);
             std::string tag = updateVersionText(status["latest"]);
             if (tag.empty()) tag = status.value("pendingTag", std::string());
-            return i18n_.tr(loc, "system.update_installing", {{"latest", tag}});
+            return i18n_.tr(loc, updateKey("system.update_installing"), {{"latest", tag}});
         }
         // 刚检查过、已知有新版本：省掉一次检查，直接下载。
         if (install && status.value("updateAvailable", false) && status["latest"].is_object()) {
@@ -6640,7 +6649,7 @@ public:
             watch->stage = UpdateWatch::Stage::download;
             watch->deadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
             watchUpdateLater(watch);
-            return i18n_.tr(loc, "system.update_downloading",
+            return i18n_.tr(loc, updateKey("system.update_downloading"),
                 {{"latest", updateVersionText(status["latest"])}, {"size", updateSizeText(status)}});
         }
         if (!updateControl.check(error))
@@ -6700,21 +6709,21 @@ public:
                 if (!updateControl.download(failed))
                     return finish("system.update_download_failed", {{"error", failed}});
             }
-            updateWatchSay(*watch, "system.update_downloading",
+            updateWatchSay(*watch, updateKey("system.update_downloading"),
                 {{"latest", updateVersionText(status["latest"])}, {"size", updateSizeText(status)}});
             return watchUpdateLater(watch);
         }
 
         // 下载阶段。设成「自动安装」时，下载完更新服务会自己排安装任务。
         if (phase == "installing")
-            return finish("system.update_installing", {{"latest", updateVersionText(status["latest"])}});
+            return finish(updateKey("system.update_installing"), {{"latest", updateVersionText(status["latest"])}});
         if (updateBusyPhase(phase)) {
             if (timedOut) return finish("system.update_timeout");
             return watchUpdateLater(watch);
         }
         if (phase == "error" || phase == "cancelled" || !status.value("pending", false))
             return finish("system.update_download_failed", {{"error", error.empty() ? phase : error}});
-        updateWatchSay(*watch, "system.update_installing", {{"latest", updateVersionText(status["latest"])}});
+        updateWatchSay(*watch, updateKey("system.update_installing"), {{"latest", updateVersionText(status["latest"])}});
         installUpdateSoon(watch);
     }
     /// 把秒数格式化为「Xd Yh Zm Ws」（去掉为 0 的高位）。

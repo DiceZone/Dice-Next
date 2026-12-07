@@ -1295,12 +1295,15 @@
     "update_latest": "Already up to date: {current}",
     "update_available": "New version available: {latest}\nCurrent version: {current}\nRelease page: {url}\n{hint}",
     "update_install_hint": "Send .system update install to download and install it; Dice!Next restarts during installation.",
+    "update_install_hint_android": "Send .system update install to download it. When the download finishes, the phone opens the system installer, where the installation must be confirmed.",
     "update_container": "Dice!Next is running in a container and cannot install updates itself. Update the container image instead.",
     "update_no_installer": "Dice!Next was not started through dice-next.exe or start.sh, so it cannot install updates automatically. Update manually from the release page.",
     "update_check_failed": "Update check failed: {error}",
     "update_downloading": "Downloading {latest} ({size} MB). Dice!Next restarts and installs it once the download finishes.",
+    "update_downloading_android": "Downloading {latest} ({size} MB). When the download finishes, the phone opens the system installer, where the installation must be confirmed.",
     "update_download_failed": "Update download failed: {error}",
     "update_installing": "Restarting to install {latest}. Dice!Next will be back shortly.",
+    "update_installing_android": "Opening the system installer for {latest} on the phone. Tap Install there to finish the update. Dice!Next goes offline briefly during installation and comes back automatically.",
     "update_install_failed": "Could not start the installation: {error}",
     "update_timeout": "The update task has not finished. Check its progress on the About page in the web console."
   }

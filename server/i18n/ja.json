@@ -1296,12 +1296,15 @@
     "update_latest": "最新バージョンです：{current}",
     "update_available": "新しいバージョンがあります：{latest}\n現在のバージョン：{current}\nリリースページ：{url}\n{hint}",
     "update_install_hint": ".system update install を送信するとダウンロードしてインストールします。インストール時に再起動します。",
+    "update_install_hint_android": ".system update install を送信するとダウンロードします。完了後に端末でシステムのインストール画面が開くので、端末上でインストールを確定してください。",
     "update_container": "Dice!Next はコンテナ内で動作しているため、自身で更新をインストールできません。コンテナイメージを更新してください。",
     "update_no_installer": "Dice!Next が dice-next.exe または start.sh から起動されていないため、更新を自動でインストールできません。リリースページから手動で更新してください。",
     "update_check_failed": "更新の確認に失敗しました：{error}",
     "update_downloading": "{latest}（{size} MB）のダウンロードを開始しました。完了後に再起動してインストールします。",
+    "update_downloading_android": "{latest}（{size} MB）のダウンロードを開始しました。完了後に端末でシステムのインストール画面が開くので、端末上でインストールを確定してください。",
     "update_download_failed": "更新のダウンロードに失敗しました：{error}",
     "update_installing": "{latest} をインストールするため再起動します。まもなく復帰します。",
+    "update_installing_android": "端末で {latest} のシステムインストール画面を開きます。端末上で「インストール」をタップして更新を完了してください。インストール中は Dice!Next が一時的にオフラインになり、完了後に自動で復帰します。",
     "update_install_failed": "インストールを開始できませんでした：{error}",
     "update_timeout": "更新処理が長時間完了していません。Web 管理画面の「プロジェクトについて」ページで進捗を確認してください。"
   }
