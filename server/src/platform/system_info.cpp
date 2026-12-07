@@ -874,8 +874,12 @@ std::string refineQualcommPlatformName(std::string_view mapped,
         if (maxCpuMhz >= 3000) return "Snapdragon 865+";
         return "Snapdragon 865";
     };
+    // SM7325 covers the 778G, 778G+ and 782G; the 780G is SM7350. Once the part
+    // number is known the GPU node may not override it: it reads "Adreno642"
+    // on some 778G kernels and is only readable from some app sandboxes.
+    const bool sm7325 = silicon && hasSiliconMappedName(candidates, "Snapdragon 778G");
     auto clock778 = [&]() -> std::string {
-        if (adreno642) return "Snapdragon 780G";
+        if (adreno642 && !sm7325) return "Snapdragon 780G";
         if (maxCpuMhz >= 2650) return "Snapdragon 782G";
         if (maxCpuMhz >= 2480) return "Snapdragon 778G+";
         return "Snapdragon 778G";
