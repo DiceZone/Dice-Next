@@ -50,6 +50,8 @@ jobs:
       manifest_prerelease: ${{ steps.release.outputs.manifest_prerelease }}
       webview_apk: ${{ steps.release.outputs.webview_apk }}
       flutter_apk: ${{ steps.release.outputs.flutter_apk }}
+      webview_apk_x86_64: ${{ steps.release.outputs.webview_apk_x86_64 }}
+      flutter_apk_x86_64: ${{ steps.release.outputs.flutter_apk_x86_64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,7 +102,7 @@ jobs:
             .schema == 1 and .version == $version and .source_sha == $sha
             and ([.assets[] | select(.os != "android") | [.os,.arch]] | sort) ==
               [["linux","amd64"],["linux","arm64"],["macos","amd64"],["macos","arm64"],["windows","amd64"],["windows","arm64"]]
-            and ([.assets[] | select(.os == "android") | .arch] | . == [] or . == ["arm64"])
+            and ([.assets[] | select(.os == "android") | .arch] | sort | . == [] or . == ["arm64"] or . == ["amd64","arm64"])
             and all(.assets[]; (.name | test("^[A-Za-z0-9._-]+$")) and (.sha256 | test("^[a-f0-9]{64}$")))
           ' app-release-manifest.json > /dev/null
           printf 'tag=%s\nsha=%s\nversion=%s\n' "$tag" "$sha" "${tag#v}" >> "$GITHUB_OUTPUT"
@@ -243,9 +245,35 @@ jobs:
           npm run build
           # Relative assets keep reverse-proxy prefixes working.
           if grep -Eq '(src|href)="/assets/' dist/index.html; then echo "WebUI must be built with Vite base './'" >&2; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webui-dist
+          path: web/dist
+          if-no-files-found: error
+
+  # The browser suites take several minutes. They run beside the platform
+  # builds and only gate publishing, so they no longer hold up every build.
+  webui-browser:
+    name: WebUI browser tests
+    needs: webui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: DiceZone/Dice-Next-WebUI
+          ref: ${{ needs.webui.outputs.source_sha }}
+          path: web
+          token: ${{ secrets.DICEZONE_CI_TOKEN || github.token }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          check-latest: true
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Test pages, themes and interactions in Chromium
         working-directory: web
         run: |
+          npm ci
           npx --no-install playwright install --with-deps chromium --only-shell
           npm run test:v2-browser
           npm run test:notice-browser
@@ -257,11 +285,6 @@ jobs:
           name: webui-browser-diagnostics
           path: web/test-results/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: webui-dist
-          path: web/dist
-          if-no-files-found: error
   linux:
     name: Linux (${{ matrix.arch }})
     needs: [webui, version]
@@ -722,13 +745,26 @@ jobs:
         run: echo "enabled=$HAS_SIGNING" >> "$GITHUB_OUTPUT"
 
   android:
-    name: Android (arm64)
+    name: Android (${{ matrix.arch }})
     needs: [webui, android-signing, version]
     if: needs.android-signing.outputs.enabled == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            abi: arm64-v8a
+            triplet: arm64-android
+            ndk_triple: aarch64-linux-android
+          # Android emulators on PCs and x86 Chromebooks.
+          - arch: amd64
+            abi: x86_64
+            triplet: x64-android
+            ndk_triple: x86_64-linux-android
     env:
       DICENEXT_RELEASE_VERSION: ${{ needs.version.outputs.version }}
       DICENEXT_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
@@ -792,7 +828,7 @@ jobs:
       - name: Prepare dependencies
         uses: ./main/.github/actions/setup-vcpkg
         with:
-          triplet: arm64-android
+          triplet: ${{ matrix.triplet }}
           baseline: ${{ env.VCPKG_BASELINE }}
       - name: Configure Android native library
         working-directory: main
@@ -802,11 +838,11 @@ jobs:
             -DBUILD_TESTING=OFF \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DVCPKG_TARGET_TRIPLET=arm64-android \
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
             -DVCPKG_OVERLAY_TRIPLETS="$GITHUB_WORKSPACE/main/server/vcpkg-overlays/triplets" \
             -DVCPKG_MANIFEST_MODE=OFF \
             -DVCPKG_INSTALLED_DIR="$VCPKG_ROOT/installed" \
-            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_ABI=${{ matrix.abi }} \
             -DANDROID_PLATFORM=android-26 \
             -DANDROID_STL=c++_shared \
             -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
@@ -820,7 +856,7 @@ jobs:
           DICENEXT_DOC_ROOT: ${{ github.workspace }}/docs
         run: |
           set -euo pipefail
-          abi=arm64-v8a
+          abi=${{ matrix.abi }}
           jni="android/app/src/main/jniLibs/${abi}"
           mkdir -p "$jni"
           so="$(find server/build-android -name 'libdice-next.so' | head -n1)"
@@ -828,7 +864,7 @@ jobs:
           wrap="$(find server/build-android -name 'libdnexecwrap.so' | head -n1)"
           [[ -n "$wrap" ]] || { echo "libdnexecwrap.so not found" >&2; exit 1; }
           cp -f "$wrap" "$jni/libdnexecwrap.so"
-          stl="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'libc++_shared.so' | grep aarch64-linux-android | head -n1 || true)"
+          stl="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'libc++_shared.so' | grep ${{ matrix.ndk_triple }} | head -n1 || true)"
           [[ -n "$stl" ]] && cp -f "$stl" "$jni/libc++_shared.so"
           strip="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'llvm-strip' | head -n1 || true)"
           if [[ -n "$strip" ]]; then find "$jni" -name '*.so' -exec "$strip" --strip-unneeded {} \;; fi
@@ -879,22 +915,23 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset ANDROID_KEYSTORE_BASE64
           export ANDROID_VERSION_NAME="${RELEASE_TAG#v}"
+          export DICENEXT_ANDROID_ABI=${{ matrix.abi }}
           (cd android && ./gradlew --no-daemon assembleRelease)
           mkdir -p release
-          cp -f android/app/build/outputs/apk/release/app-release.apk release/DiceNext-android.apk
+          cp -f android/app/build/outputs/apk/release/app-release.apk release/DiceNext-android-${{ matrix.arch }}.apk
       # archive: false so the Actions UI / gh run download yield the APK itself,
       # not DiceNext-android-arm64.zip wrapping it. The artifact name becomes
       # the filename; `name:` is ignored.
       - uses: actions/upload-artifact@v7
         with:
-          path: main/release/DiceNext-android.apk
+          path: main/release/DiceNext-android-${{ matrix.arch }}.apk
           archive: false
           if-no-files-found: error
       - name: Upload build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: diagnostics-android-arm64
+          name: diagnostics-android-${{ matrix.arch }}
           path: |
             vcpkg/buildtrees/**/*.log
             main/server/build-android/CMakeFiles/CMakeConfigureLog.yaml
@@ -953,11 +990,21 @@ jobs:
           if-no-files-found: error
 
   android-flutter:
-    name: Android Flutter (arm64)
+    name: Android Flutter (${{ matrix.arch }})
     needs: [version, app-release, android]
     permissions:
       contents: read
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            abi: arm64-v8a
+            platform: android-arm64
+          - arch: amd64
+            abi: x86_64
+            platform: android-x64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -967,7 +1014,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: DiceNext-android.apk
+          name: DiceNext-android-${{ matrix.arch }}.apk
           path: core-input
       - uses: actions/setup-java@v4
         with:
@@ -985,7 +1032,8 @@ jobs:
         env:
           APP_VERSION: ${{ needs.app-release.outputs.version }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
-          APK_NAME: ${{ needs.version.outputs.flutter_apk }}
+          APK_NAME: ${{ matrix.arch == 'arm64' && needs.version.outputs.flutter_apk || needs.version.outputs.flutter_apk_x86_64 }}
+          ABI: ${{ matrix.abi }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -994,7 +1042,16 @@ jobs:
           set -euo pipefail
           mapfile -t cores < <(find core-input -type f -name '*.apk')
           [[ ${#cores[@]} -eq 1 ]]
-          python3 tool/stage_android_core_from_apk.py "${cores[0]}" android/app/src/main
+          if [[ "$ABI" == arm64-v8a ]]; then
+            python3 tool/stage_android_core_from_apk.py "${cores[0]}" android/app/src/main
+          elif grep -q DICENEXT_ANDROID_ABI android/app/build.gradle.kts; then
+            python3 tool/stage_android_core_from_apk.py --abi "$ABI" "${cores[0]}" android/app/src/main
+          else
+            # App releases before the ABI switch build arm64 only.
+            echo "::notice::App $APP_VERSION cannot build $ABI yet; this release has no $ABI App APK."
+            exit 0
+          fi
+          export DICENEXT_ANDROID_ABI="$ABI"
           flutter pub get
           umask 077
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/dicenext-app.keystore"
@@ -1002,26 +1059,26 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset ANDROID_KEYSTORE_BASE64
           export ANDROID_VERSION_NAME="${RELEASE_TAG#v}"
-          flutter build apk --release --no-pub --target-platform android-arm64 \
+          flutter build apk --release --no-pub --target-platform ${{ matrix.platform }} \
             --build-name "$APP_VERSION" --build-number "$GITHUB_RUN_NUMBER" --dart-define "APP_VERSION=$APP_VERSION"
           apk=build/app/outputs/flutter-apk/app-release.apk
           unzip -Z1 "$apk" > "$RUNNER_TEMP/flutter-apk-entries.txt"
-          for entry in assets/web/dist/index.html lib/arm64-v8a/libdice-next.so lib/arm64-v8a/libdnexecwrap.so lib/arm64-v8a/libc++_shared.so; do
+          for entry in assets/web/dist/index.html lib/$ABI/libdice-next.so lib/$ABI/libdnexecwrap.so lib/$ABI/libc++_shared.so; do
             grep -Fxq "$entry" "$RUNNER_TEMP/flutter-apk-entries.txt"
           done
           mkdir -p app-dist
           cp "$apk" "app-dist/$APK_NAME"
       - uses: actions/upload-artifact@v4
         with:
-          name: DiceNext-android-flutter-arm64
+          name: DiceNext-android-flutter-${{ matrix.arch }}
           path: app-dist/*.apk
-          if-no-files-found: error
+          if-no-files-found: ${{ matrix.arch == 'arm64' && 'error' || 'ignore' }}
 
   release:
     name: Publish GitHub Release
-    needs: [version, webui, linux, windows, macos, android-signing, android, backend-tests, app-release, app-desktop, android-flutter]
+    needs: [version, webui, webui-browser, linux, windows, macos, android-signing, android, backend-tests, app-release, app-desktop, android-flutter]
     if: >-
-      always() && !cancelled() && needs.version.result == 'success' && needs.webui.result == 'success' && needs.linux.result == 'success' &&
+      always() && !cancelled() && needs.version.result == 'success' && needs.webui.result == 'success' && needs.webui-browser.result == 'success' && needs.linux.result == 'success' &&
       needs.windows.result == 'success' && needs.macos.result == 'success' &&
       needs.backend-tests.result == 'success' && needs.android-signing.result == 'success' &&
       needs.app-release.result == 'success' && needs.app-desktop.result == 'success' &&
@@ -1043,25 +1100,29 @@ jobs:
         shell: bash
         env:
           APK_NAME: ${{ needs.version.outputs.webview_apk }}
+          APK_NAME_X86_64: ${{ needs.version.outputs.webview_apk_x86_64 }}
         run: |
           set -euo pipefail
-          if [[ '${{ needs.android.result }}' == success ]]; then
-            mkdir -p artifacts/DiceNext-android-arm64
-            dest=artifacts/DiceNext-android-arm64/DiceNext-android.apk
-            if [[ -f "$dest" ]]; then
-              :
-            elif [[ -f artifacts/DiceNext-android.apk ]]; then
-              mv artifacts/DiceNext-android.apk "$dest"
-            elif [[ -f artifacts/DiceNext-android.apk/DiceNext-android.apk ]]; then
-              mv artifacts/DiceNext-android.apk/DiceNext-android.apk "$dest"
-              rmdir artifacts/DiceNext-android.apk 2>/dev/null || true
+          # The APK artifacts are uploaded unarchived: the file is the artifact.
+          stage_apk() {
+            local arch="$1" final="$2" upload="DiceNext-android-$1.apk"
+            local dir="artifacts/DiceNext-android-$arch"
+            mkdir -p "$dir"
+            if [[ -f "artifacts/$upload" ]]; then
+              mv "artifacts/$upload" "$dir/$final"
+            elif [[ -f "artifacts/$upload/$upload" ]]; then
+              mv "artifacts/$upload/$upload" "$dir/$final"
+              rmdir "artifacts/$upload" 2>/dev/null || true
             else
-              echo '::error::Missing DiceNext-android.apk after artifact download' >&2
+              echo "::error::Missing $upload after artifact download" >&2
               find artifacts -maxdepth 3 -print >&2 || true
               exit 1
             fi
-            [[ -s "$dest" ]] || { echo '::error::Android APK is empty' >&2; exit 1; }
-            mv -- "$dest" "artifacts/DiceNext-android-arm64/$APK_NAME"
+            [[ -s "$dir/$final" ]] || { echo "::error::Android APK $upload is empty" >&2; exit 1; }
+          }
+          if [[ '${{ needs.android.result }}' == success ]]; then
+            stage_apk arm64 "$APK_NAME"
+            stage_apk amd64 "$APK_NAME_X86_64"
           fi
           declare -A expected=(
             [DiceNext-linux-amd64]='*.tar.gz'
@@ -1071,7 +1132,10 @@ jobs:
             [DiceNext-macos-arm64]='*.tar.gz'
             [DiceNext-macos-amd64]='*.tar.gz'
           )
-          if [[ '${{ needs.android.result }}' == success ]]; then expected[DiceNext-android-arm64]="$APK_NAME"; fi
+          if [[ '${{ needs.android.result }}' == success ]]; then
+            expected[DiceNext-android-arm64]="$APK_NAME"
+            expected[DiceNext-android-amd64]="$APK_NAME_X86_64"
+          fi
           for artifact in "${!expected[@]}"; do
             pattern="artifacts/${artifact}/${expected[$artifact]}"
             if ! compgen -G "$pattern" > /dev/null; then
@@ -1102,6 +1166,9 @@ jobs:
           verify_one artifacts/app-release-selection/app-release-manifest.json
           if [[ "$HAS_FLUTTER_APK" == true ]]; then
             verify_one artifacts/DiceNext-android-flutter-arm64/*.apk
+            # x86_64 needs an App release that can build it; at most one APK.
+            x64=(artifacts/DiceNext-android-flutter-amd64/*.apk)
+            [[ ${#x64[@]} -le 1 ]] || { echo '::error::Duplicate x86_64 App APK.'; exit 1; }
           fi
       - name: Generate integrity update manifest
         shell: bash
@@ -1144,12 +1211,22 @@ jobs:
           add_asset linux arm64 DiceNext-linux-arm64 '*.tar.gz'
           add_asset macos arm64 DiceNext-macos-arm64 '*.tar.gz'
           add_asset macos amd64 DiceNext-macos-amd64 '*.tar.gz'
-          if compgen -G 'artifacts/DiceNext-android-arm64/*.apk' > /dev/null; then
-            add_asset android arm64 DiceNext-android-arm64 '*.apk'
-          fi
-          if compgen -G 'artifacts/DiceNext-android-flutter-arm64/*.apk' > /dev/null; then
-            add_asset android-flutter arm64 DiceNext-android-flutter-arm64 '*.apk'
-          fi
+          for arch in arm64 amd64; do
+            if compgen -G "artifacts/DiceNext-android-$arch/*.apk" > /dev/null; then
+              add_asset android "$arch" "DiceNext-android-$arch" '*.apk'
+            fi
+            if compgen -G "artifacts/DiceNext-android-flutter-$arch/*.apk" > /dev/null; then
+              add_asset android-flutter "$arch" "DiceNext-android-flutter-$arch" '*.apk'
+            fi
+          done
+          # Packages of the App together with this core. The App replaces itself
+          # from these where the core lives inside it (the macOS App bundle).
+          add_asset bundle-windows amd64 DiceNext-App-with-core-windows-amd64 '*.zip'
+          add_asset bundle-windows arm64 DiceNext-App-with-core-windows-arm64 '*.zip'
+          add_asset bundle-linux amd64 DiceNext-App-with-core-linux-amd64 '*.tar.gz'
+          add_asset bundle-linux arm64 DiceNext-App-with-core-linux-arm64 '*.tar.gz'
+          add_asset bundle-macos amd64 DiceNext-App-with-core-macos-amd64 '*.dmg'
+          add_asset bundle-macos arm64 DiceNext-App-with-core-macos-arm64 '*.dmg'
 
           jq -n \
             --arg repository 'DiceZone/Dice-Next' \
@@ -1162,10 +1239,13 @@ jobs:
             --argjson assets "$assets" \
             '{schema:1, repository:$repository, tag:$tag, version:$version, build:$build,
               prerelease:$prerelease, published_at:$published_at, release_url:$release_url,
-              assets:($assets | map(select(.os != "android" and .os != "android-flutter"))),
-              android_assets:($assets | map(select(.os == "android"))),
-              android_flutter_assets:($assets | map(select(.os == "android-flutter") | .os = "android"))}' > update-manifest.json
-          jq -e '.schema == 1 and (.assets | length) == 6 and (.android_assets | length) <= 1 and (.android_flutter_assets | length) <= 1' update-manifest.json >/dev/null
+              assets:($assets | map(select(.os != "android" and .os != "android-flutter" and (.os | startswith("bundle-") | not)))),
+              android_assets:($assets | map(select(.os == "android" and .arch == "arm64"))),
+              android_abi_assets:($assets | map(select(.os == "android"))),
+              android_flutter_assets:($assets | map(select(.os == "android-flutter" and .arch == "arm64") | .os = "android")),
+              android_flutter_abi_assets:($assets | map(select(.os == "android-flutter") | .os = "android")),
+              app_bundle_assets:($assets | map(select(.os | startswith("bundle-")) | .os |= ltrimstr("bundle-")))}' > update-manifest.json
+          jq -e '.schema == 1 and (.assets | length) == 6 and (.android_assets | length) <= 1 and (.android_flutter_assets | length) <= 1 and (.android_abi_assets | length) <= 2 and (.android_flutter_abi_assets | length) <= 2 and (.app_bundle_assets | length) == 6' update-manifest.json >/dev/null
           cat update-manifest.json
       - name: Checkout the actual WebUI build source for release notes
         uses: actions/checkout@v4
@@ -1197,7 +1277,7 @@ jobs:
           printf '\n## Dice!Next App\n\n桌面整合包使用客户端 %s，核心来自本次发布。\n' "$APP_TAG" >> release-notes.md
           printf '\nmacOS 整合包将 Dice!Next.app 拖入「应用程序」即可使用。该 App 未经 Apple 公证，首次打开会被拦截，请在「系统设置 › 隐私与安全性」中选择「仍要打开」，之后不再询问。\n' >> release-notes.md
           if [[ "$HAS_ANDROID" == true ]]; then
-            printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK。\n' >> release-notes.md
+            printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK。手机和平板请下载 arm64 版；x86_64 版用于电脑上的安卓模拟器和 x86 Chromebook。\n' >> release-notes.md
           fi
           # Reuse the user-facing notes, without the full source/commit history.
           # Keep metadata bounded; mirror clients need no extra GitHub API call.
@@ -1221,7 +1301,9 @@ jobs:
             artifacts/DiceNext-macos-arm64/*.tar.gz
             artifacts/DiceNext-macos-amd64/*.tar.gz
             artifacts/DiceNext-android-arm64/*.apk
+            artifacts/DiceNext-android-amd64/*.apk
             artifacts/DiceNext-android-flutter-arm64/*.apk
+            artifacts/DiceNext-android-flutter-amd64/*.apk
             artifacts/DiceNext-App-with-core-windows-amd64/*.zip
             artifacts/DiceNext-App-with-core-windows-arm64/*.zip
             artifacts/DiceNext-App-with-core-linux-amd64/*.tar.gz

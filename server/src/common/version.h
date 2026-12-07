@@ -20,6 +20,16 @@ int buildNumber();
 /// Build timestamp "YYYY-MM-DD HH:MM:SS".
 std::string buildTime();
 
+/// Level of the HTTP API that clients such as Dice!Next App rely on. Raise it
+/// when the API gains something a client needs, or changes so that a client
+/// built for an earlier level misbehaves.
+inline constexpr int kApiLevel = 1;
+
+/// Oldest client API level this core still serves correctly. Raise it to the
+/// new kApiLevel when a change breaks clients built for earlier levels; they
+/// then ask their users to update the client.
+inline constexpr int kMinClientApiLevel = 0;
+
 /// Compiler that built this binary, e.g. "MSVC 19.44" / "GNUC 11.4.0".
 std::string compilerString();
 

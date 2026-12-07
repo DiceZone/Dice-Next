@@ -558,6 +558,8 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             {"prerelease",isPrerelease()},
             {"buildNumber",bn},
             {"buildTime",buildTime()},
+            {"api_level", kApiLevel},
+            {"min_client_api_level", kMinClientApiLevel},
             {"uptime", static_cast<int>(std::time(nullptr) - utils::getStartupEpoch())}
         }), std::move(cb));
     }, {drogon::Get});

@@ -51,6 +51,8 @@ def resolve(tags, channel, run, explicit=""):
         "manifest_prerelease": str(channel != "stable").lower(),
         "webview_apk": f"DiceNext-{stem}-arm64-webview.apk",
         "flutter_apk": f"DiceNext-App-{stem}-arm64.apk",
+        "webview_apk_x86_64": f"DiceNext-{stem}-x86_64-webview.apk",
+        "flutter_apk_x86_64": f"DiceNext-App-{stem}-x86_64.apk",
     }
 
 

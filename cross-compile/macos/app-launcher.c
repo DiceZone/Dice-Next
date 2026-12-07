@@ -241,8 +241,12 @@ int main(int argc, char *argv[]) {
     join(lock_path, g_state, ".app-instance.lock");
     int lock = open(lock_path, O_RDWR | O_CREAT, 0644);
     if (lock < 0) alert_and_exit("无法写入核心数据目录。");
-    if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
-        alert_and_exit("Dice!Next 已在运行，或上一次的内置核心仍在关闭中。");
+    // A relaunch right after quitting (an App update, or the user reopening
+    // it) finds the previous core still stopping; give it time to finish.
+    int attempts = 0;
+    while (flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        if (++attempts > 150) alert_and_exit("Dice!Next 已在运行，或上一次的内置核心仍在关闭中。");
+        usleep(100 * 1000);
     }
 
     prepare_state(core);

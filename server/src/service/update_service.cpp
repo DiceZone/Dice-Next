@@ -285,10 +285,23 @@ bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, st
         }
 
         auto assets = root["assets"];
+        // *_abi_assets lists the APK of every Android ABI. The older keys keep
+        // only arm64, because cores before it reject more than one entry there.
+        const char* androidAbiAssets =
+            flutterAndroid ? "android_flutter_abi_assets" : "android_abi_assets";
         const char* androidAssets = flutterAndroid ? "android_flutter_assets" : "android_assets";
-        if (auto mobile = root.find(androidAssets); mobile != root.end()) {
-            if (!mobile->is_array() || mobile->size() > 1 ||
-                (!mobile->empty() && (!(*mobile)[0].is_object() || (*mobile)[0].value("os", std::string()) != "android"))) {
+        std::size_t androidLimit = 4;
+        auto mobile = root.find(androidAbiAssets);
+        if (mobile == root.end()) {
+            mobile = root.find(androidAssets);
+            androidLimit = 1;
+        }
+        if (mobile != root.end()) {
+            const bool valid = mobile->is_array() && mobile->size() <= androidLimit &&
+                std::all_of(mobile->begin(), mobile->end(), [](const nlohmann::json& item) {
+                    return item.is_object() && item.value("os", std::string()) == "android";
+                });
+            if (!valid) {
                 error = "release manifest contains invalid Android assets";
                 return false;
             }

@@ -4,6 +4,8 @@ plugins {
 }
 
 val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+// One ABI per APK: arm64-v8a (default) or x86_64, matching the bundled core.
+val targetAbi = System.getenv("DICENEXT_ANDROID_ABI")?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
 android {
     namespace = "zone.dice.dicenext"
     compileSdk = 35
@@ -15,7 +17,7 @@ android {
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orElse("8").get().toInt()
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").orElse("3.0.0-android").get()
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += targetAbi
         }
     }
     signingConfigs {

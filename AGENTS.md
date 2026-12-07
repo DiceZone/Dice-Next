@@ -10,6 +10,17 @@
 - WebUI behavior/API changes still need their translations, search entries,
   help, tests and docs updated together.
 
+## Dice-Next-App API contract
+
+- `server/api/app-contract.json` lists every endpoint, method and response
+  field the native App (Dice-Next-App) relies on;
+  `.github/scripts/test_app_contract.py` fails when a listed route, method or
+  field disappears from the core. Do not delete entries to make it pass:
+  keep the route working or change the App first, then edit the contract.
+- Breaking the App on purpose also means raising `kMinClientApiLevel` in
+  `server/src/common/version.h`; adding an endpoint the App needs means raising
+  `kApiLevel`.
+
 - Do not create a Git commit unless the user explicitly asks for one.
 - When a commit is requested, use the repository's existing human-configured
   Git identity. Never set, replace, or inject an LLM/AI author or committer

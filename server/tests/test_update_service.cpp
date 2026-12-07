@@ -947,6 +947,30 @@ TEST(UpdateManifest, SelectsAndroidPackageForTheRunningVariant) {
     EXPECT_EQ(webview->name, "DiceNext-android.apk");
 }
 
+TEST(UpdateManifest, PrefersTheAbiListOverTheArm64OnlyAndroidKeys) {
+    auto root = nlohmann::json::parse(validManifest());
+    auto apk = [](const char* arch, const char* name) {
+        return nlohmann::json{{"os", "android"}, {"arch", arch}, {"name", name},
+            {"sha256", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+            {"size", 30000000}};
+    };
+    root["android_flutter_assets"].push_back(apk("arm64", "old-arm64.apk"));
+    root["android_flutter_abi_assets"].push_back(apk("arm64", "App-arm64.apk"));
+    root["android_flutter_abi_assets"].push_back(apk("amd64", "App-x86_64.apk"));
+    ReleaseManifest manifest;
+    std::string error;
+    ASSERT_TRUE(parseReleaseManifest(root.dump(), manifest, error, true));
+    auto* x64 = selectAsset(manifest, "android", "amd64");
+    ASSERT_TRUE(x64);
+    EXPECT_EQ(x64->name, "App-x86_64.apk");
+    EXPECT_EQ(selectAsset(manifest, "android", "arm64")->name, "App-arm64.apk");
+
+    // The arm64-only key still may hold one entry; that is all older cores accept.
+    root["android_assets"].push_back(apk("arm64", "a.apk"));
+    root["android_assets"].push_back(apk("amd64", "b.apk"));
+    EXPECT_FALSE(parseReleaseManifest(root.dump(), manifest, error));
+}
+
 TEST(UpdateApk, StagesApkWithoutExtractingAnArchive) {
     ASSERT_TRUE(looksLikeAndroidApk("DiceNext-android.apk"));
     ASSERT_TRUE(looksLikeAndroidApk(std::filesystem::path("updates") / "DiceNext-android.APK"));
