@@ -2,6 +2,7 @@
 #include "../src/config/config_manager.h"
 #include "../src/config/scoped_settings.h"
 #include "../src/service/web_auth.h"
+#include "../src/service/heart_settings.h"
 #include "../src/common/hot_reload.h"
 #include "test_watchdog.h"
 
@@ -44,6 +45,42 @@ TEST(ConfigManager, IgnoresTemporarySessionAndNestedFiles) {
     for (const auto& file : {"webui_sessions.json", "default_config.json", "dice.json.tmp", ".dice.json",
                             "runtime.log", "data/dice.json", "nested\\server.json", "dice.json~", "server"})
         ASSERT_FALSE(ConfigManager::isConfigurationFile(file));
+}
+
+TEST(Heartbeat, DefaultsToAdaptersWithKeysAndPreservesSavedPreference) {
+    ReloadFixture f;
+    auto settings = [&] { return heart::reportingSettings(f.cfg); };
+    auto adapters = json::array({{{"id", 1}, {"type", "openopq"}, {"heart_api_key", ""}},
+                                 {{"id", "2"}, {"type", "onebot_v11"}, {"heartApiKey", ""}}});
+    f.cfg.set("adapters", adapters);
+    ASSERT_FALSE(settings().enabled);
+    ASSERT_TRUE(settings().automatic);
+    adapters[0]["heart_api_key"] = "bdc_test_openopq";
+    f.cfg.set("adapters", adapters);
+    ASSERT_TRUE(settings().enabled);
+    ASSERT_TRUE(f.cfg.save());
+    ASSERT_TRUE(f.cfg.reload());
+    ASSERT_TRUE(settings().enabled);
+    adapters[1]["heartApiKey"] = "bdc_test_other";
+    f.cfg.set("adapters", adapters);
+    ASSERT_EQ(settings().keys.size(), size_t(2));
+    adapters[0]["heart_api_key"] = "";
+    f.cfg.set("adapters", adapters);
+    ASSERT_TRUE(settings().enabled);
+    adapters[1]["heartApiKey"] = "";
+    f.cfg.set("adapters", adapters);
+    ASSERT_FALSE(settings().enabled);
+    f.cfg.set("dice/heart_enabled", false);
+    adapters[0]["heart_api_key"] = "bdc_test_replaced";
+    f.cfg.set("adapters", adapters);
+    ASSERT_TRUE(f.cfg.save());
+    ASSERT_TRUE(f.cfg.reload());
+    ASSERT_FALSE(settings().enabled);
+    ASSERT_FALSE(settings().automatic);
+    f.cfg.set("dice/heart_enabled", true);
+    f.cfg.set("adapters", json::array());
+    ASSERT_TRUE(settings().enabled);
+    ASSERT_TRUE(settings().keys.empty());
 }
 
 TEST(ConfigManager, RepeatedIdenticalReloadsDoNotEmitCallbacksOrSnapshots) {

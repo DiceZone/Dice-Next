@@ -3623,10 +3623,12 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             }
             J st = hs.lastState();
             J master = hs.masterIdentityState();
+            const auto settings = dice::heart::reportingSettings(cfg);
             jsonReply(ok(J{
-                {"enabled", cfg.get<bool>("dice/heart_enabled", false)},
+                {"enabled", settings.enabled},
+                {"automatic", settings.automatic},
                 {"url", hs.url()},
-                {"configured_adapters", hs.configuredAdapterCount()},
+                {"configured_adapters", settings.keys.size()},
                 {"public_show", cfg.get<bool>("dice/heart_public_show", true)},
                 {"master_qq", cfg.get<std::string>("dice/heart_master_qq", std::string())},
                 {"master_nickname", cfg.get<std::string>("dice/heart_master_nickname", std::string())},

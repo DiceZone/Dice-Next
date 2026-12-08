@@ -12,6 +12,7 @@
 #include "../adapter/qq_official_adapter.h"
 #include "ai_gateway.h"
 #include "heart_debounce.h"
+#include "heart_settings.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -63,7 +64,6 @@ public:
         loadAutoCredentials();
     }
 
-    bool enabled() const { return cfg_ && cfg_->get<bool>("dice/heart_enabled", false); }
     std::string url() const {
         std::string u = cfg_ ? cfg_->get<std::string>("dice/heart_url", std::string(kOfficialHeartUrl))
                              : std::string(kOfficialHeartUrl);
@@ -81,8 +81,9 @@ public:
 
     void tick() {
         if (!cfg_ || !adapters_) return;
-        auto autoWork = pendingAutoReports(false);
-        auto work = enabled() ? pendingReports(false) : std::vector<WorkItem>{};
+        const auto settings = reportingSettings(*cfg_);
+        auto autoWork = pendingAutoReports(false, settings.keys);
+        auto work = settings.enabled ? pendingReports(false, settings.keys) : std::vector<WorkItem>{};
         if ((work.empty() && autoWork.empty()) || busy_.exchange(true)) return;
         try {
             std::thread([this, work = std::move(work), autoWork = std::move(autoWork)]() {
@@ -97,7 +98,8 @@ public:
 
     /// WebUI 立即测试所有已配置 Key 的适配器。
     std::pair<int, std::string> testReport() {
-        auto targets = reportTargets();
+        if (!cfg_) return {0, "心跳服务尚未初始化"};
+        auto targets = reportTargets(reportingSettings(*cfg_).keys);
         if (targets.empty()) {
             return {0, "没有适配器配置骰娘 API Key，请在适配器页面填写"};
         }
@@ -119,7 +121,8 @@ public:
 
     void shutdownReport() {
         if (!cfg_ || !adapters_) return;
-        if (enabled()) for (const auto& target : reportTargets()) {
+        const auto settings = reportingSettings(*cfg_);
+        if (settings.enabled) for (const auto& target : reportTargets(settings.keys)) {
             bool wasOnline = false;
             {
                 std::lock_guard<std::mutex> lock(mu_);
@@ -166,10 +169,6 @@ public:
             {"last_error", error},
             {"reported_adapters", states_.size()},
         };
-    }
-
-    std::size_t configuredAdapterCount() const {
-        return configuredKeys().size();
     }
 
     json masterIdentityState() const {
@@ -298,28 +297,9 @@ private:
         } catch (...) {}
     }
 
-    std::unordered_map<std::string, std::string> configuredKeys() const {
-        std::unordered_map<std::string, std::string> result;
-        if (!cfg_) return result;
-        try {
-            json all = cfg_->getAll();
-            if (!all.contains("adapters") || !all["adapters"].is_array()) return result;
-            for (const auto& item : all["adapters"]) {
-                if (!item.is_object()) continue;
-                std::string id;
-                if (item.contains("id") && item["id"].is_string()) id = item["id"].get<std::string>();
-                else if (item.contains("id") && item["id"].is_number_integer()) id = std::to_string(item["id"].get<int>());
-                const std::string key = item.value("heart_api_key", item.value("heartApiKey", std::string()));
-                if (!id.empty() && !key.empty()) result[id] = key;
-            }
-        } catch (...) {}
-        return result;
-    }
-
-    std::vector<Target> reportTargets() const {
+    std::vector<Target> reportTargets(const AdapterKeys& keys) const {
         std::vector<Target> result;
         if (!adapters_) return result;
-        const auto keys = configuredKeys();
         for (const auto& adapter : adapters_->allAdapters()) {
             if (!adapter) continue;
             auto it = keys.find(adapter->id());
@@ -329,10 +309,9 @@ private:
     }
 
 
-    std::vector<WorkItem> pendingAutoReports(bool bypassThrottle) {
+    std::vector<WorkItem> pendingAutoReports(bool bypassThrottle, const AdapterKeys& verifiedKeys) {
         std::vector<WorkItem> result;
         const long long now = epoch();
-        const auto verifiedKeys = configuredKeys();
         for (const auto& adapter : adapters_->allAdapters()) {
             if (!adapter) continue;
             bool shouldReport = bypassThrottle;
@@ -368,10 +347,10 @@ private:
         return result;
     }
 
-    std::vector<WorkItem> pendingReports(bool bypassThrottle) {
+    std::vector<WorkItem> pendingReports(bool bypassThrottle, const AdapterKeys& keys) {
         std::vector<WorkItem> result;
         const long long now = epoch();
-        for (const auto& target : reportTargets()) {
+        for (const auto& target : reportTargets(keys)) {
             const std::string id = target.adapter->id();
             const std::string desired = target.adapter->isConnected() ? "online" : "offline";
             bool shouldReport = bypassThrottle;
