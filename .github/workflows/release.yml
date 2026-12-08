@@ -1020,6 +1020,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
+            pubspec.lock
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools ndk;27.2.12479018'
