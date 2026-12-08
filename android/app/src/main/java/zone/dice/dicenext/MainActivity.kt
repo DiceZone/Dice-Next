@@ -31,7 +31,10 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -45,6 +48,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
 import java.io.InputStream
@@ -229,11 +233,77 @@ class MainActivity : AppCompatActivity() {
         window.setBackgroundDrawable(ColorDrawable(splashBg))
         applySystemChrome(dark = splashDark)
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        KeepAlive.ensureService(this)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
+        val webViewMajor = webViewMajorVersion()
+        if (webViewMajor in 1 until MIN_WEBVIEW_MAJOR) {
+            showOutdatedWebView(webViewMajor, splashBg, splashDark)
+            return
+        }
+        startPanel(splashBg, splashDark)
+    }
 
+    /** Chromium major version of the system WebView, or 0 when it cannot be read. */
+    private fun webViewMajorVersion(): Int {
+        val agent = try {
+            WebSettings.getDefaultUserAgent(this)
+        } catch (_: Exception) {
+            ""
+        }
+        Regex("""Chrome/(\d+)""").find(agent)?.let { return it.groupValues[1].toInt() }
+        val name = try {
+            WebViewCompat.getCurrentWebViewPackage(this)?.versionName
+        } catch (_: Exception) {
+            null
+        }
+        return name.orEmpty().substringBefore('.').toIntOrNull() ?: 0
+    }
+
+    // TV boxes without Google Play keep their factory WebView, which renders a
+    // broken panel. Say so instead, and still allow opening it.
+    private fun showOutdatedWebView(major: Int, background: Int, dark: Boolean) {
+        val density = resources.displayMetrics.density
+        val pad = (32 * density).toInt()
+        val title = TextView(this).apply {
+            text = getString(R.string.webview_outdated_title)
+            textSize = 20f
+            setTextColor(if (dark) 0xFFF1F5F9.toInt() else 0xFF0F172A.toInt())
+        }
+        val message = TextView(this).apply {
+            text = getString(R.string.webview_outdated_message, major, MIN_WEBVIEW_MAJOR)
+            textSize = 15f
+            setLineSpacing(0f, 1.3f)
+            setTextColor(if (dark) 0xFFCBD5E1.toInt() else 0xFF334155.toInt())
+            setPadding(0, (12 * density).toInt(), 0, (20 * density).toInt())
+        }
+        val proceed = Button(this).apply {
+            text = getString(R.string.webview_outdated_continue)
+            // startPanel's setContentView replaces this page.
+            setOnClickListener { startPanel(background, dark) }
+        }
+        val page = ScrollView(this).apply {
+            setBackgroundColor(background)
+            fitsSystemWindows = true
+            isFillViewport = true
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(pad, pad, pad, pad)
+                addView(title)
+                addView(message)
+                addView(proceed, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ))
+            })
+        }
+        setContentView(page)
+        proceed.requestFocus()
+    }
+
+    private fun startPanel(splashBg: Int, splashDark: Boolean) {
+        KeepAlive.ensureService(this)
         web = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -913,7 +983,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (foregroundRef?.get() == this) foregroundRef = null
-        web.removeCallbacks(pollPanel)
+        if (::web.isInitialized) web.removeCallbacks(pollPanel)
         if (::splashWeb.isInitialized) {
             splashWeb.removeCallbacks(introBackup)
             splashWeb.removeJavascriptInterface("Splash")
@@ -935,6 +1005,8 @@ class MainActivity : AppCompatActivity() {
         // CSS: bloom 1.1s; faces 0.52s + delay ≤0.08s; particles 0.9s + delay ≤0.52s (~1.42s).
         // Wait 1.8s so the intro can finish even if HTTP is already up, then fade 480ms.
         private const val INTRO_MS = 1800L
+        // The WebUI's CSS (Tailwind 4 and newer features) needs Chromium 113.
+        private const val MIN_WEBVIEW_MAJOR = 113
         private const val INTRO_FAILSAFE_MS = 2800L
         private const val FADE_MS = 480L
         private const val THEME_PREF_KEY = "theme_pref"

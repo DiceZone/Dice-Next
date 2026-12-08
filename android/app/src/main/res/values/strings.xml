@@ -16,6 +16,9 @@
     <string name="keep_alive_undetectable">无法自动检测，点击去系统设置确认</string>
     <string name="keep_alive_lock_hint">请在最近任务中下拉锁定本应用。这项无法自动检测。</string>
     <string name="keep_alive_manual">请在系统设置中允许自启动、后台运行和后台联网</string>
+    <string name="webview_outdated_title">系统 WebView 版本过旧</string>
+    <string name="webview_outdated_message">当前系统 WebView 为 Chrome %1$d，Dice!Next 面板需要 Chrome %2$d 或更新版本，否则无法正常显示。\n\n请在应用商店更新「Android System WebView」。无法更新的设备（例如没有 Google Play 的电视盒子）请改为安装 Dice!Next App 版（文件名以 DiceNext-App 开头），App 版不使用系统 WebView。</string>
+    <string name="webview_outdated_continue">仍要打开面板</string>
     <string name="splash_starting">Dice!Next\n正在启动…</string>
     <string name="splash_timeout">核心仍在初始化，请稍候…</string>
     <string name="splash_missing_lib">缺少 libdice-next.so。请重新安装完整 APK。</string>

@@ -1300,7 +1300,7 @@ jobs:
           printf '\n## Dice!Next App\n\n桌面整合包使用客户端 %s，核心来自本次发布。\n' "$APP_TAG" >> release-notes.md
           printf '\nmacOS 整合包将 Dice!Next.app 拖入「应用程序」即可使用。该 App 未经 Apple 公证，首次打开会被拦截，请在「系统设置 › 隐私与安全性」中选择「仍要打开」，之后不再询问。\n' >> release-notes.md
           if [[ "$HAS_ANDROID" == true ]]; then
-            printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK，最低支持 Android 7.0。手机和平板请下载 arm64 版；armv7 版用于 32 位系统的电视盒子等设备；x86_64 版用于电脑上的安卓模拟器和 x86 Chromebook。电视盒子建议使用 App 版：WebView 版要求系统 WebView 为 Chrome 87 或更新版本。\n' >> release-notes.md
+            printf '\nAndroid 提供现有 WebView APK 和单独的 Dice!Next App APK，最低支持 Android 7.0。手机和平板请下载 arm64 版；armv7 版用于 32 位系统的电视盒子等设备；x86_64 版用于电脑上的安卓模拟器和 x86 Chromebook。WebView 版要求系统 WebView 为 Chrome 113 或更新版本，版本过旧时启动会提示改用 App 版；没有 Google Play 的电视盒子通常达不到，建议直接使用 App 版。\n' >> release-notes.md
           fi
           # Reuse the user-facing notes, without the full source/commit history.
           # Keep metadata bounded; mirror clients need no extra GitHub API call.

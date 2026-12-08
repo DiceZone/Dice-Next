@@ -16,7 +16,7 @@
 - **armeabi-v7a**（文件名为 armv7）：32 位系统的电视盒子等设备，包括 64 位芯片上运行 32 位系统的盒子。
 - **x86_64**：电脑上的安卓模拟器和 x86 Chromebook。
 
-WebView 版要求系统 WebView 为 Chrome 87 或更新版本。没有 Google Play 的电视盒子常停留在出厂时的 WebView，面板可能无法显示，这类设备请使用 Dice!Next App 版。
+WebView 版要求系统 WebView 为 Chrome 113 或更新版本（WebUI 使用的 Tailwind CSS 4 等特性），低于此版本时启动会显示提示页，并可选择仍要打开面板。没有 Google Play 的电视盒子常停留在出厂时的 WebView，这类设备请使用 Dice!Next App 版；有 Google Play 的 32 位 Android TV 可以更新 WebView，armv7 WebView 版也能使用。
 
 ## 编译
 
