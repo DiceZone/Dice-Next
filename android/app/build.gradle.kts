@@ -4,7 +4,8 @@ plugins {
 }
 
 val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
-// One ABI per APK: arm64-v8a (default) or x86_64, matching the bundled core.
+// One ABI per APK, matching the bundled core: arm64-v8a (default), x86_64 or
+// armeabi-v7a (32-bit TV boxes).
 val targetAbi = System.getenv("DICENEXT_ANDROID_ABI")?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
 android {
     namespace = "zone.dice.dicenext"
@@ -12,7 +13,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "zone.dice.dicenext"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 35
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orElse("8").get().toInt()
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").orElse("3.0.0-android").get()

@@ -46,7 +46,7 @@ bool systemWord(std::uint64_t& value) noexcept {
     do { result = getentropy(&value, sizeof(value)); } while (result != 0 && errno == EINTR);
     return result == 0;
 #elif defined(__ANDROID__)
-    // Bionic exposes getrandom() from API 28; minSdk is 26. arc4random_buf is
+    // Bionic exposes getrandom() from API 28; minSdk is 24. arc4random_buf is
     // ChaCha20 seeded from the kernel and is available from API 9.
     arc4random_buf(&value, sizeof(value));
     return true;

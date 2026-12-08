@@ -65,6 +65,7 @@ class ReleaseTargetsTests(unittest.TestCase):
         self.assertIn("uses: actions/download-artifact@v8", release)
         self.assertIn("artifacts/DiceNext-android-arm64/*.apk", release)
         self.assertIn("artifacts/DiceNext-android-amd64/*.apk", release)
+        self.assertIn("artifacts/DiceNext-android-armv7/*.apk", release)
 
     def test_signed_apk_gets_the_same_version_and_build_as_the_release_tag(self):
         root = pathlib.Path(__file__).resolve().parents[2]
@@ -84,6 +85,7 @@ class ReleaseTargetsTests(unittest.TestCase):
             (artifacts / "DiceNext-android-arm64.apk").write_bytes(b"signed-apk")
             (artifacts / "DiceNext-android-amd64.apk").mkdir()
             (artifacts / "DiceNext-android-amd64.apk" / "DiceNext-android-amd64.apk").write_bytes(b"x64-apk")
+            (artifacts / "DiceNext-android-armv7.apk").write_bytes(b"armv7-apk")
             for platform in ("linux-amd64", "linux-arm64", "macos-arm64", "macos-amd64", "windows-amd64", "windows-arm64"):
                 directory = artifacts / f"DiceNext-{platform}"
                 directory.mkdir()
@@ -95,14 +97,18 @@ class ReleaseTargetsTests(unittest.TestCase):
             self.assertEqual(outputs["webview_apk"], "DiceNext-beta-3.0.0-993-arm64-webview.apk")
             self.assertEqual(outputs["flutter_apk"], "DiceNext-App-beta-3.0.0-993-arm64.apk")
             self.assertEqual(outputs["webview_apk_x86_64"], "DiceNext-beta-3.0.0-993-x86_64-webview.apk")
+            self.assertEqual(outputs["webview_apk_armv7"], "DiceNext-beta-3.0.0-993-armv7-webview.apk")
+            self.assertEqual(outputs["flutter_apk_armv7"], "DiceNext-App-beta-3.0.0-993-armv7.apk")
             verify = shell_step("Verify release assets").replace("${{ needs.android.result }}", "success")
             subprocess.run([bash, "-c", verify], cwd=temp, check=True, env={
                 **os.environ, "APK_NAME": outputs["webview_apk"],
-                "APK_NAME_X86_64": outputs["webview_apk_x86_64"]})
+                "APK_NAME_X86_64": outputs["webview_apk_x86_64"],
+                "APK_NAME_ARMV7": outputs["webview_apk_armv7"]})
             published = sorted(p for p in artifacts.rglob("*.apk") if p.is_file())
             self.assertEqual([(p.parent.name, p.name, p.read_bytes()) for p in published], [
                 ("DiceNext-android-amd64", outputs["webview_apk_x86_64"], b"x64-apk"),
                 ("DiceNext-android-arm64", outputs["webview_apk"], b"signed-apk"),
+                ("DiceNext-android-armv7", outputs["webview_apk_armv7"], b"armv7-apk"),
             ])
 
     def test_macos_builds_manager_core_and_mcp_probe(self):

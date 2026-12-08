@@ -53,6 +53,8 @@ def resolve(tags, channel, run, explicit=""):
         "flutter_apk": f"DiceNext-App-{stem}-arm64.apk",
         "webview_apk_x86_64": f"DiceNext-{stem}-x86_64-webview.apk",
         "flutter_apk_x86_64": f"DiceNext-App-{stem}-x86_64.apk",
+        "webview_apk_armv7": f"DiceNext-{stem}-armv7-webview.apk",
+        "flutter_apk_armv7": f"DiceNext-App-{stem}-armv7.apk",
     }
 
 

@@ -10,7 +10,13 @@
 - **系统托盘 / 开机自启注册表**：没有。用通知栏常驻；可选开机启动前台服务。
 - **适配器**：OneBot / 官方机器人 / Discord / KOOK 走网络协议。OpenOPQ 若下载 Linux ARM64 二进制，需要能在应用私有目录执行。
 
-最低系统 Android 8.0（API 26），目前只编 **arm64-v8a**。
+最低系统 Android 7.0（API 24）。发布页提供三种架构：
+
+- **arm64-v8a**：手机、平板和大多数新设备。
+- **armeabi-v7a**（文件名为 armv7）：32 位系统的电视盒子等设备，包括 64 位芯片上运行 32 位系统的盒子。
+- **x86_64**：电脑上的安卓模拟器和 x86 Chromebook。
+
+WebView 版要求系统 WebView 为 Chrome 87 或更新版本。没有 Google Play 的电视盒子常停留在出厂时的 WebView，面板可能无法显示，这类设备请使用 Dice!Next App 版。
 
 ## 编译
 
@@ -29,6 +35,8 @@ Linux / macOS / CI：
 ./scripts/build-android.sh
 ```
 
+默认构建 arm64-v8a。设置 `DICENEXT_ANDROID_ABI` 为 `x86_64` 或 `armeabi-v7a` 可构建其他架构。
+
 本地构建产物为 `release/DiceNext-android.apk`。GitHub Release 下载页的文件名包含版本和构建号，例如 `DiceNext-beta-3.0.0-989.apk`。
 
 vcpkg 第一次编 Drogon、Lua、QuickJS 给 Android 会比较久。
@@ -45,4 +53,4 @@ vcpkg 第一次编 Drogon、Lua、QuickJS 给 Android 会比较久。
 - `ANDROID_KEYSTORE_BASE64`：正式发布密钥库的 Base64 内容。
 - `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`：密钥库密码、密钥别名和密钥密码。
 
-配置齐全时，Release 同时构建并签名 Android arm64 安装包。缺少配置时仅发布桌面包。请备份签名密钥库，后续版本须沿用同一把密钥。本地发布构建使用 `ANDROID_KEYSTORE_PATH` 指向密钥库文件，并设置上述密码和别名。本地测试可用 Gradle 的 `assembleDebug`。
+配置齐全时，Release 同时构建并签名三种架构的 Android 安装包。缺少配置时仅发布桌面包。请备份签名密钥库，后续版本须沿用同一把密钥。本地发布构建使用 `ANDROID_KEYSTORE_PATH` 指向密钥库文件，并设置上述密码和别名。本地测试可用 Gradle 的 `assembleDebug`。

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build Dice!Next for Android (arm64-v8a): native .so + WebUI assets + Gradle APK.
+# Build Dice!Next for Android: native .so + WebUI assets + Gradle APK.
+# DICENEXT_ANDROID_ABI selects arm64-v8a (default), x86_64 or armeabi-v7a.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,9 +25,15 @@ for dep in onedice-cpp-lib dicescript-c-lib CatOfficial; do
     [[ -d "$GITHUB/$dep" ]] || { echo "Missing sibling repository: $GITHUB/$dep" >&2; exit 1; }
 done
 
-TRIPLET=arm64-android
-ABI=arm64-v8a
-API=26
+ABI="${DICENEXT_ANDROID_ABI:-arm64-v8a}"
+case "$ABI" in
+    arm64-v8a) TRIPLET=arm64-android; NDK_TRIPLE=aarch64-linux-android ;;
+    x86_64) TRIPLET=x64-android; NDK_TRIPLE=x86_64-linux-android ;;
+    armeabi-v7a) TRIPLET=arm-neon-android; NDK_TRIPLE=arm-linux-androideabi ;;
+    *) echo "Unsupported DICENEXT_ANDROID_ABI: $ABI" >&2; exit 1 ;;
+esac
+export DICENEXT_ANDROID_ABI="$ABI"
+API=24
 BUILD_DIR="$ROOT/server/build-android"
 JNI_DIR="$ROOT/android/app/src/main/jniLibs/$ABI"
 ASSETS="$ROOT/android/app/src/main/assets"
@@ -64,7 +71,7 @@ cp -f "$SO" "$JNI_DIR/libdice-next.so"
 WRAP="$(find "$BUILD_DIR" -name 'libdnexecwrap.so' | head -n1)"
 [[ -n "$WRAP" ]] || { echo "libdnexecwrap.so not found" >&2; exit 1; }
 cp -f "$WRAP" "$JNI_DIR/libdnexecwrap.so"
-STL="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'libc++_shared.so' | grep aarch64-linux-android | head -n1 || true)"
+STL="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'libc++_shared.so' | grep "$NDK_TRIPLE" | head -n1 || true)"
 [[ -n "$STL" ]] && cp -f "$STL" "$JNI_DIR/libc++_shared.so"
 STRIP="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name 'llvm-strip' | head -n1 || true)"
 if [[ -n "$STRIP" ]]; then

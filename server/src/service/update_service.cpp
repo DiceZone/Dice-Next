@@ -285,13 +285,21 @@ bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, st
         }
 
         auto assets = root["assets"];
-        // *_abi_assets lists the APK of every Android ABI. The older keys keep
-        // only arm64, because cores before it reject more than one entry there.
+        // Each generation of Android keys stays readable by the cores that
+        // use it: *_assets holds arm64 only (older cores accept one entry),
+        // *_abi_assets arm64 and amd64 (older cores reject other arches), and
+        // *_assets_v3 every ABI. Read the newest key the manifest has.
+        const char* androidAllAssets =
+            flutterAndroid ? "android_flutter_assets_v3" : "android_assets_v3";
         const char* androidAbiAssets =
             flutterAndroid ? "android_flutter_abi_assets" : "android_abi_assets";
         const char* androidAssets = flutterAndroid ? "android_flutter_assets" : "android_assets";
-        std::size_t androidLimit = 4;
-        auto mobile = root.find(androidAbiAssets);
+        std::size_t androidLimit = 8;
+        auto mobile = root.find(androidAllAssets);
+        if (mobile == root.end()) {
+            mobile = root.find(androidAbiAssets);
+            androidLimit = 4;
+        }
         if (mobile == root.end()) {
             mobile = root.find(androidAssets);
             androidLimit = 1;
@@ -319,13 +327,14 @@ bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, st
                 std::all_of(asset.sha256.begin(), asset.sha256.end(), [](unsigned char ch) {
                     return std::isxdigit(ch) != 0;
                 });
-            // Unknown future platforms are ignored so a desktop client can still
-            // parse a manifest that also lists the Android APK.
+            // Unknown future platforms and architectures are ignored, so this
+            // core can still read a manifest that adds a package it cannot use.
             if (asset.os != "windows" && asset.os != "linux" && asset.os != "macos" &&
                 asset.os != "android")
                 continue;
-            if ((asset.arch != "amd64" && asset.arch != "arm64") ||
-                !safeFilename(asset.name) || !digestOk || asset.size == 0 ||
+            if (asset.arch != "amd64" && asset.arch != "arm64" && asset.arch != "armv7")
+                continue;
+            if (!safeFilename(asset.name) || !digestOk || asset.size == 0 ||
                 asset.size > kMaximumAssetSize) {
                 error = "release manifest contains an invalid asset";
                 return false;
@@ -448,6 +457,8 @@ std::string currentOs() {
 std::string currentArch() {
 #if defined(_M_ARM64) || defined(__aarch64__)
     return "arm64";
+#elif defined(__arm__) || defined(_M_ARM)
+    return "armv7";
 #else
     return "amd64";
 #endif

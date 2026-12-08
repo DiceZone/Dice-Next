@@ -971,6 +971,36 @@ TEST(UpdateManifest, PrefersTheAbiListOverTheArm64OnlyAndroidKeys) {
     EXPECT_FALSE(parseReleaseManifest(root.dump(), manifest, error));
 }
 
+TEST(UpdateManifest, PrefersTheV3ListAndSkipsUnknownArchitectures) {
+    auto root = nlohmann::json::parse(validManifest());
+    auto apk = [](const char* arch, const char* name) {
+        return nlohmann::json{{"os", "android"}, {"arch", arch}, {"name", name},
+            {"sha256", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+            {"size", 30000000}};
+    };
+    root["android_flutter_assets"].push_back(apk("arm64", "old-arm64.apk"));
+    root["android_flutter_abi_assets"].push_back(apk("arm64", "abi-arm64.apk"));
+    root["android_flutter_abi_assets"].push_back(apk("amd64", "abi-x86_64.apk"));
+    root["android_flutter_assets_v3"].push_back(apk("arm64", "App-arm64.apk"));
+    root["android_flutter_assets_v3"].push_back(apk("amd64", "App-x86_64.apk"));
+    root["android_flutter_assets_v3"].push_back(apk("armv7", "App-armv7.apk"));
+    root["android_flutter_assets_v3"].push_back(apk("riscv64", "App-riscv64.apk"));
+    ReleaseManifest manifest;
+    std::string error;
+    ASSERT_TRUE(parseReleaseManifest(root.dump(), manifest, error, true));
+    auto* armv7 = selectAsset(manifest, "android", "armv7");
+    ASSERT_TRUE(armv7);
+    EXPECT_EQ(armv7->name, "App-armv7.apk");
+    EXPECT_EQ(selectAsset(manifest, "android", "arm64")->name, "App-arm64.apk");
+    EXPECT_EQ(selectAsset(manifest, "android", "riscv64"), nullptr);
+
+    // A desktop package for an architecture this core does not know is skipped too.
+    root["assets"].push_back({{"os", "linux"}, {"arch", "riscv64"}, {"name", "linux-riscv64.tar.gz"},
+        {"sha256", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"},
+        {"size", 30000000}});
+    EXPECT_TRUE(parseReleaseManifest(root.dump(), manifest, error));
+}
+
 TEST(UpdateApk, StagesApkWithoutExtractingAnArchive) {
     ASSERT_TRUE(looksLikeAndroidApk("DiceNext-android.apk"));
     ASSERT_TRUE(looksLikeAndroidApk(std::filesystem::path("updates") / "DiceNext-android.APK"));

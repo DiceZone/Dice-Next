@@ -1,4 +1,5 @@
-# Build Dice!Next for Android (arm64-v8a): native .so + WebUI assets + Gradle APK.
+# Build Dice!Next for Android: native .so + WebUI assets + Gradle APK.
+# DICENEXT_ANDROID_ABI selects arm64-v8a (default), x86_64 or armeabi-v7a.
 # Requires: Android SDK + NDK, CMake, Ninja, vcpkg, Node.js, JDK 17.
 # Sibling repos (same parent as this repository): onedice-cpp-lib, dicescript-c-lib, CatOfficial.
 # Optional env: ANDROID_HOME / ANDROID_SDK_ROOT, ANDROID_NDK_HOME, VCPKG_ROOT, JAVA_HOME,
@@ -72,9 +73,15 @@ $Ndk = Require-Env "ANDROID_NDK_HOME"
 $Vcpkg = Require-Env "VCPKG_ROOT"
 $Sdk = Require-Env "ANDROID_HOME"
 $env:VCPKG_KEEP_ENV_VARS = "ANDROID_NDK_HOME;ANDROID_SDK_ROOT;ANDROID_HOME;JAVA_HOME"
-$Triplet = "arm64-android"
-$Abi = "arm64-v8a"
-$Api = "26"
+$Abi = if ($env:DICENEXT_ANDROID_ABI) { $env:DICENEXT_ANDROID_ABI } else { "arm64-v8a" }
+$Triplet, $NdkTriple = switch ($Abi) {
+    "arm64-v8a" { "arm64-android", "aarch64-linux-android" }
+    "x86_64" { "x64-android", "x86_64-linux-android" }
+    "armeabi-v7a" { "arm-neon-android", "arm-linux-androideabi" }
+    default { throw "Unsupported DICENEXT_ANDROID_ABI: $Abi" }
+}
+$env:DICENEXT_ANDROID_ABI = $Abi
+$Api = "24"
 $BuildDir = Join-Path $Root "server\build-android"
 $JniDir = Join-Path $Root "android\app\src\main\jniLibs\$Abi"
 $Assets = Join-Path $Root "android\app\src\main\assets"
@@ -129,7 +136,7 @@ if (-not $Wrap) { throw "libdnexecwrap.so not found" }
 Copy-Item $Wrap.FullName (Join-Path $JniDir "libdnexecwrap.so") -Force
 
 $Stl = Get-ChildItem (Join-Path $Ndk "toolchains\llvm\prebuilt") -Recurse -Filter "libc++_shared.so" |
-    Where-Object { $_.FullName -match "aarch64-linux-android" } |
+    Where-Object { $_.FullName -match [regex]::Escape($NdkTriple) } |
     Select-Object -First 1
 if ($Stl) { Copy-Item $Stl.FullName (Join-Path $JniDir "libc++_shared.so") -Force }
 else { Write-Warning "libc++_shared.so not found in NDK" }
