@@ -171,7 +171,7 @@ std::string androidGnuLinuxBinary(const fs::path& binary) {
         for (const char* n : needles) {
             if (window.find(n) != std::string::npos) {
                 return "这份 openopq 是 GNU/Linux 动态链接（glibc），Android 无法运行。"
-                       "请改用中心的 android-arm64 包（NDK / bionic）。";
+                       "请改用中心为 Android 编译的包（NDK / bionic）。";
             }
         }
         carry = window.size() > maxn ? window.substr(window.size() - maxn) : window;
@@ -195,6 +195,8 @@ std::string currentOs() {
 std::string currentArch() {
 #if defined(_M_ARM64) || defined(__aarch64__)
     return "arm64";
+#elif defined(__arm__) || defined(_M_ARM)
+    return "armv7";
 #else
     return "amd64";
 #endif
