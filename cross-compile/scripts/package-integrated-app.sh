@@ -19,9 +19,15 @@ printf '%s  %s\n' "$digest" "$work/$client" | shasum -a 256 -c -
 name="DiceNext-App-with-core-$RELEASE_STEM-$APP_OS-$APP_ARCH"
 case "$APP_OS" in
   windows)
-    unzip -q "$core_archive" -d "$work/extracted"
+    # Info-ZIP unzip on the Ubuntu runner ignores the zip's UTF-8 name flag and
+    # garbles Chinese names (使用说明.txt, data/helpdoc/*); Python honours it.
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+      "$core_archive" "$work/extracted"
     core_roots=("$work"/extracted/*)
     [[ ${#core_roots[@]} -eq 1 && -f "${core_roots[0]}/dice-next.exe" && -f "${core_roots[0]}/app/dice-next-core.exe" ]]
+    test -f "${core_roots[0]}/data/helpdoc/COC/COC技能查询.json"
+    # The core zip's readme covers running dice-next.exe directly; the App starts the core itself.
+    rm -f -- "${core_roots[0]}/使用说明.txt"
     mv -- "${core_roots[0]}" "$stage/core"
     mv -- "$work/$client" "$stage/DiceNext-App.exe"
     rmdir "$stage/client"
