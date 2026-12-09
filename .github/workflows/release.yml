@@ -1348,3 +1348,15 @@ jobs:
             exit 0
           fi
           gh api --method POST repos/DiceZone/Dice-Next-Doc/dispatches -f event_type=release-published
+
+  mirror:
+    name: Sync official download mirror
+    needs: [version, release]
+    if: always() && !cancelled() && needs.release.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mirror-release.yml
+    with:
+      repository: Dice-Next
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit

@@ -222,21 +222,32 @@ std::string readFileLimited(const fs::path& path, std::uint64_t limit, std::stri
 // then pulls executables through them matches the static profile of a
 // downloader trojan closely enough for machine-learning scanners to flag it.
 // Entries are validated as safe HTTPS prefixes by the caller.
-std::vector<std::string> loadMirrorList() {
-    constexpr std::size_t kMaxMirrors = 16;
+struct MirrorList {
+    // DiceZone's own mirror ("official"): trusted for the manifest, and the
+    // last place packages are downloaded from so it does not carry every user.
+    std::string official;
     std::vector<std::string> mirrors;
+};
+
+MirrorList loadMirrorList() {
+    constexpr std::size_t kMaxMirrors = 16;
+    MirrorList list;
     std::ifstream input("update-mirrors.json", std::ios::binary);
-    if (!input) return mirrors;
+    if (!input) return list;
     const auto parsed = nlohmann::json::parse(input, nullptr, false);
-    if (!parsed.is_object()) return mirrors;
+    if (!parsed.is_object()) return list;
+    if (const auto official = parsed.find("official");
+        official != parsed.end() && official->is_string()) {
+        list.official = official->get<std::string>();
+    }
     const auto entries = parsed.find("mirrors");
-    if (entries == parsed.end() || !entries->is_array()) return mirrors;
+    if (entries == parsed.end() || !entries->is_array()) return list;
     for (const auto& entry : *entries) {
         if (!entry.is_string()) continue;
-        mirrors.push_back(entry.get<std::string>());
-        if (mirrors.size() >= kMaxMirrors) break;
+        list.mirrors.push_back(entry.get<std::string>());
+        if (list.mirrors.size() >= kMaxMirrors) break;
     }
-    return mirrors;
+    return list;
 }
 
 }  // namespace
@@ -668,10 +679,12 @@ ContainerEnvironment detectContainerEnvironment() {
 
 UpdateService::UpdateService(ConfigManager& config, std::function<void()> restart,
                              NotifyCallback notify, ContainerEnvironment container,
-                             FetchCallback fetch, DownloadPolicy downloadPolicy, Clock clock)
+                             FetchCallback fetch, DownloadPolicy downloadPolicy, Clock clock,
+                             RangeFetchCallback rangeFetch)
     : config_(config), restart_(std::move(restart)), notify_(std::move(notify)),
       container_(std::move(container)), fetch_(std::move(fetch)),
-      downloadPolicy_(downloadPolicy), clock_(std::move(clock)) {
+      downloadPolicy_(downloadPolicy), clock_(std::move(clock)),
+      rangeFetch_(std::move(rangeFetch)) {
     const DownloadPolicy defaults;
     if (downloadPolicy_.idleTimeout.count() <= 0) downloadPolicy_.idleTimeout = defaults.idleTimeout;
     if (downloadPolicy_.attemptTimeout.count() <= 0) downloadPolicy_.attemptTimeout = defaults.attemptTimeout;
@@ -1270,23 +1283,39 @@ void UpdateService::workerLoop() {
 
 std::vector<UpdateService::Source> UpdateService::configuredSources(const Settings& current) const {
     std::vector<Source> result;
-    auto add = [&](std::string prefix) {
+    auto add = [&](std::string prefix, bool trusted, bool official) {
         while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
         if (!prefix.empty() && !safeHttpsUrl(prefix)) return;
         if (std::none_of(result.begin(), result.end(), [&](const Source& item) {
                 return item.prefix == prefix;
             })) {
-            result.push_back(Source{prefix, sourceLabel(prefix), 0});
+            Source source{prefix, sourceLabel(prefix), 0};
+            if (official && !prefix.empty()) source.label += "（官方镜像）";
+            source.trusted = trusted;
+            source.official = official && !prefix.empty();
+            result.push_back(std::move(source));
         }
     };
 
     if (current.source == "direct") {
-        add("");
+        add("", true, false);
     } else if (current.source == "custom") {
-        add(current.customMirror);
+        add(current.customMirror, true, false);
     } else {
-        if (current.source == "auto") add("");
-        for (const auto& mirror : loadMirrorList()) add(mirror);
+        const bool direct = current.source == "auto";
+        if (direct) add("", true, false);
+        const auto list = loadMirrorList();
+        if (!list.official.empty()) add(list.official, true, true);
+        // Let GitHub answer first when it can, so the official mirror only
+        // serves the manifest to those who cannot reach GitHub.
+        if (direct) {
+            for (auto& source : result) {
+                if (source.official) source.startDelayMs = 2500;
+            }
+        }
+        for (const auto& mirror : list.mirrors) {
+            if (!mirror.empty()) add(mirror, false, false);
+        }
     }
     return result;
 }
@@ -1340,6 +1369,160 @@ bool UpdateService::fetchToFile(const std::string& url, const fs::path& output,
     if (ec || size == 0 || size > maxBytes) {
         fs::remove(output, ec);
         error = "downloaded file size is invalid";
+        return false;
+    }
+    return true;
+}
+
+bool UpdateService::fetchRangeToFile(const std::string& url, const fs::path& output,
+                                     std::uint64_t first, std::uint64_t last,
+                                     int timeoutSeconds, std::string& error,
+                                     const CancellationCheck& cancelled) {
+    if (!safeHttpsUrl(url) || last < first || last >= kMaximumAssetSize) {
+        error = "unsafe or invalid download request";
+        return false;
+    }
+    const std::uint64_t length = last - first + 1;
+    dice::http::Fetch req;
+    req.url = url;
+    req.output = output;
+    req.maxBytes = length;
+    req.range = std::to_string(first) + "-" + std::to_string(last);
+    req.connectTimeoutSec = 5;
+    req.timeoutSec = (std::max)(timeoutSeconds, 6);
+    req.userAgent = "DiceNext-Updater/3";
+    req.headers.emplace_back("Accept", "application/octet-stream");
+    req.cancelled = cancelled;
+    const auto result = dice::http::fetch(req);
+    std::error_code ec;
+    if (result.cancelled) {
+        fs::remove(output, ec);
+        error = "update operation cancelled";
+        return false;
+    }
+    if (!result.ok() || !fs::is_regular_file(output, ec) ||
+        fs::file_size(output, ec) != length || ec) {
+        fs::remove(output, ec);
+        error = "download failed";
+        if (!result.error.empty()) error += " (" + result.error + ")";
+        else if (result.http > 0) error += " (HTTP " + std::to_string(result.http) + ")";
+        return false;
+    }
+    return true;
+}
+
+bool UpdateService::fetchSegmented(const std::string& url, const fs::path& output,
+                                   std::uint64_t size, int timeoutSeconds, std::string& error,
+                                   const CancellationCheck& cancelled,
+                                   const std::function<void(std::uint64_t)>& progress) {
+    const auto segments = static_cast<std::uint64_t>(
+        (std::clamp)(downloadPolicy_.officialSegments, 1, 16));
+    const std::uint64_t chunk = (size + segments - 1) / segments;
+    struct Piece {
+        std::uint64_t first = 0;
+        std::uint64_t last = 0;
+        fs::path file;
+        std::string error;
+        bool ok = false;
+    };
+    std::vector<Piece> pieces;
+    for (std::uint64_t first = 0; first < size; first += chunk) {
+        Piece piece;
+        piece.first = first;
+        piece.last = (std::min)(first + chunk, size) - 1;
+        piece.file = output;
+        piece.file += ".seg" + std::to_string(pieces.size());
+        pieces.push_back(std::move(piece));
+    }
+
+    std::atomic<bool> failed{false};
+    std::atomic<std::size_t> finished{0};
+    std::mutex errorMutex;
+    std::string firstError;
+    const auto stop = [&] {
+        return failed.load(std::memory_order_acquire) || (cancelled && cancelled());
+    };
+    const auto removePieces = [&] {
+        std::error_code ignored;
+        for (const auto& piece : pieces) fs::remove(piece.file, ignored);
+    };
+    const auto fetchPiece = [&](Piece& piece) {
+        const int attempts = (std::max)(downloadPolicy_.segmentAttempts, 1);
+        for (int attempt = 0; attempt < attempts && !stop(); ++attempt) {
+            piece.error.clear();
+            piece.ok = rangeFetch_
+                ? rangeFetch_(url, piece.file, piece.first, piece.last, timeoutSeconds,
+                              piece.error, stop)
+                : fetchRangeToFile(url, piece.file, piece.first, piece.last, timeoutSeconds,
+                                   piece.error, stop);
+            std::error_code ec;
+            if (piece.ok && fs::file_size(piece.file, ec) == piece.last - piece.first + 1 && !ec) {
+                finished.fetch_add(1, std::memory_order_acq_rel);
+                return;
+            }
+            piece.ok = false;
+            fs::remove(piece.file, ec);
+            // A server without range support fails every piece the same way.
+            if (piece.error.find("byte range") != std::string::npos) break;
+        }
+        {
+            // Pieces stopped because another failed report "cancelled"; keep
+            // the error of the one that actually failed.
+            std::lock_guard<std::mutex> lock(errorMutex);
+            if (firstError.empty() && !failed.load(std::memory_order_acquire))
+                firstError = piece.error.empty() ? "segmented download failed" : piece.error;
+        }
+        failed.store(true, std::memory_order_release);
+        finished.fetch_add(1, std::memory_order_acq_rel);
+    };
+
+    std::vector<std::thread> workers;
+    workers.reserve(pieces.size());
+    try {
+        for (auto& piece : pieces) workers.emplace_back([&fetchPiece, &piece] { fetchPiece(piece); });
+    } catch (...) {
+        failed.store(true, std::memory_order_release);
+        for (auto& worker : workers) if (worker.joinable()) worker.join();
+        removePieces();
+        throw;
+    }
+
+    // Report progress from here; each worker only touches its own piece.
+    while (finished.load(std::memory_order_acquire) < pieces.size()) {
+        std::uint64_t received = 0;
+        for (const auto& piece : pieces) {
+            std::error_code ec;
+            const auto current = fs::file_size(piece.file, ec);
+            if (!ec) received += current;
+        }
+        if (progress) progress((std::min)(received, size));
+        std::this_thread::sleep_for(downloadPolicy_.pollInterval);
+    }
+    for (auto& worker : workers) worker.join();
+
+    if (cancelled && cancelled()) {
+        removePieces();
+        error = "update operation cancelled";
+        return false;
+    }
+    if (failed.load(std::memory_order_acquire)) {
+        error = firstError.empty() ? "segmented download failed" : firstError;
+        removePieces();
+        return false;
+    }
+
+    std::ofstream joined(output, std::ios::binary | std::ios::trunc);
+    for (const auto& piece : pieces) {
+        std::ifstream part(piece.file, std::ios::binary);
+        joined << part.rdbuf();
+        if (!part || !joined) break;
+    }
+    joined.close();
+    removePieces();
+    std::error_code ec;
+    if (!joined || fs::file_size(output, ec) != size || ec) {
+        fs::remove(output, ec);
+        error = "cannot assemble downloaded segments";
         return false;
     }
     return true;
@@ -1408,11 +1591,22 @@ std::vector<UpdateService::ProbeResult> UpdateService::raceManifestSources(
         std::condition_variable wake;
         std::vector<ProbeResult> results;
         std::size_t completed = 0;
+        std::size_t trustedPending = 0;
+        bool untrustedOk = false;
         bool hasWinner = false;
         std::atomic<bool> cancel{false};
+        // Trusted sources that start at once; a delayed one stops waiting
+        // as soon as all of these have failed.
+        std::atomic<std::size_t> immediateTrustedPending{0};
     } state;
 
     state.results.reserve(sources.size());
+    state.trustedPending = static_cast<std::size_t>(std::count_if(
+        sources.begin(), sources.end(), [](const Source& source) { return source.trusted; }));
+    state.immediateTrustedPending.store(static_cast<std::size_t>(std::count_if(
+        sources.begin(), sources.end(), [](const Source& source) {
+            return source.trusted && source.startDelayMs <= 0;
+        })));
     // Keep this on std::thread rather than std::jthread: the macOS release
     // runner still targets the Xcode 15.4 libc++ that lacks jthread/stop_token.
     std::vector<std::thread> workers;
@@ -1422,9 +1616,22 @@ std::vector<UpdateService::ProbeResult> UpdateService::raceManifestSources(
             workers.emplace_back([this, source, &state] {
                 ProbeResult result;
                 try {
-                    result = probeManifest(source, [&state] {
-                        return state.cancel.load(std::memory_order_acquire);
-                    });
+                    const auto until = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds((std::max)(source.startDelayMs, 0));
+                    while (std::chrono::steady_clock::now() < until &&
+                           state.immediateTrustedPending.load(std::memory_order_acquire) > 0 &&
+                           !state.cancel.load(std::memory_order_acquire) &&
+                           !stopping_.load(std::memory_order_acquire)) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                    if (state.cancel.load(std::memory_order_acquire)) {
+                        result.source = source;
+                        result.error = "not needed";
+                    } else {
+                        result = probeManifest(source, [&state] {
+                            return state.cancel.load(std::memory_order_acquire);
+                        });
+                    }
                 } catch (const std::exception& ex) {
                     result.source = source;
                     result.error = ex.what();
@@ -1435,7 +1642,15 @@ std::vector<UpdateService::ProbeResult> UpdateService::raceManifestSources(
 
                 {
                     std::lock_guard<std::mutex> lock(state.mutex);
-                    if (result.ok && !state.hasWinner) {
+                    if (!result.ok && source.trusted && source.startDelayMs <= 0)
+                        state.immediateTrustedPending.fetch_sub(1, std::memory_order_acq_rel);
+                    if (source.trusted) --state.trustedPending;
+                    else if (result.ok) state.untrustedOk = true;
+                    // A third-party manifest only counts once every trusted
+                    // source has failed: it decides which SHA-256 we accept.
+                    if (!state.hasWinner &&
+                        ((result.ok && source.trusted) ||
+                         (state.trustedPending == 0 && state.untrustedOk))) {
                         state.hasWinner = true;
                         state.cancel.store(true, std::memory_order_release);
                     }
@@ -1501,6 +1716,7 @@ void UpdateService::doCheck(bool force) {
 
     if (!cachedSources.empty()) {
         for (const auto& source : cachedSources) {
+            if (!source.trusted) continue;
             selected = probeManifest(source);
             if (stopping_.load(std::memory_order_acquire)) return;
             if (selected.ok) break;
@@ -1516,22 +1732,32 @@ void UpdateService::doCheck(bool force) {
         }
         raced = raceManifestSources(configured);
         if (stopping_.load(std::memory_order_acquire)) return;
-        const auto found = std::find_if(raced.begin(), raced.end(),
-            [](const ProbeResult& result) { return result.ok; });
+        auto found = std::find_if(raced.begin(), raced.end(),
+            [](const ProbeResult& result) { return result.ok && result.source.trusted; });
+        if (found == raced.end()) {
+            found = std::find_if(raced.begin(), raced.end(),
+                [](const ProbeResult& result) { return result.ok; });
+        }
         if (found != raced.end()) selected = *found;
     }
 
     if (!selected.ok) {
         std::string details = "GitHub 与已配置的镜像更新源均不可用";
-        size_t count=0;
-        for (const auto& result : raced) {
-            if (!result.error.empty()) {
-                details += "\n- " + result.source.label + "：" + result.error;
-                if(++count>=5)break;
-            }
+        // List in configured order so GitHub and the official mirror always show.
+        size_t count = 0;
+        for (const auto& source : configured) {
+            const auto result = std::find_if(raced.begin(), raced.end(),
+                [&](const ProbeResult& item) { return item.source.prefix == source.prefix; });
+            if (result == raced.end() || result->error.empty()) continue;
+            details += "\n- " + result->source.label + "：" + result->error;
+            if (++count >= 8) break;
         }
         failCheck(details);
         return;
+    }
+    if (!selected.source.trusted) {
+        DICE_LOG_WARN("GitHub 与官方镜像均无法读取更新清单，改用第三方镜像 {} 提供的清单。",
+            selected.source.label);
     }
 
     if (!selectAsset(selected.manifest, currentOs(), currentArch())) {
@@ -1557,6 +1783,9 @@ void UpdateService::doCheck(bool force) {
         if (found != ordered.end()) std::rotate(ordered.begin(), found, found + 1);
     }
     if (ordered.empty()) ordered.push_back(selected.source);
+    // The official mirror carries packages only when nothing else can.
+    std::stable_partition(ordered.begin(), ordered.end(),
+        [](const Source& source) { return !source.official; });
 
     const bool available = compareRelease(versionString(), buildNumber(),
         selected.manifest.version, selected.manifest.build) < 0;
@@ -1731,16 +1960,36 @@ bool UpdateService::downloadAsset(const ReleaseManifest& manifest, const Release
             std::string timeoutError;
             const auto timeoutSeconds = static_cast<int>(std::clamp<long long>(
                 (downloadPolicy_.attemptTimeout.count() + 999) / 1000, 1, 20 * 60));
+            const bool segmented = source.official &&
+                asset.size >= (std::max<std::uint64_t>)(downloadPolicy_.segmentThreshold, 1) &&
+                downloadPolicy_.officialSegments > 1 && (rangeFetch_ || !fetch_);
+            std::atomic<std::uint64_t> segmentedBytes{0};
             auto transfer = std::async(std::launch::async, [&] {
-                return fetch_
-                    ? fetch_(url, partial, asset.size + 1, timeoutSeconds, fetchError,
-                             attemptCancelled)
-                    : fetchToFile(url, partial, asset.size + 1, timeoutSeconds, fetchError,
-                                  attemptCancelled);
+                const auto single = [&] {
+                    return fetch_
+                        ? fetch_(url, partial, asset.size + 1, timeoutSeconds, fetchError,
+                                 attemptCancelled)
+                        : fetchToFile(url, partial, asset.size + 1, timeoutSeconds, fetchError,
+                                      attemptCancelled);
+                };
+                if (!segmented) return single();
+                if (fetchSegmented(url, partial, asset.size, timeoutSeconds, fetchError,
+                        attemptCancelled, [&](std::uint64_t bytes) {
+                            segmentedBytes.store(bytes, std::memory_order_release);
+                        })) {
+                    return true;
+                }
+                if (attemptCancelled() || fetchError.find("byte range") == std::string::npos)
+                    return false;
+                DICE_LOG_WARN("{} 不支持分段下载，改为单线下载。", source.label);
+                fetchError.clear();
+                return single();
             });
             while (transfer.wait_for(downloadPolicy_.pollInterval) != std::future_status::ready) {
                 std::error_code progressError;
-                const auto currentSize = fs::file_size(partial, progressError);
+                const auto currentSize = segmented && segmentedBytes.load(std::memory_order_acquire) > 0
+                    ? segmentedBytes.load(std::memory_order_acquire)
+                    : fs::file_size(partial, progressError);
                 if (!progressError) {
                     if (currentSize > previousSize) {
                         lastProgress = std::chrono::steady_clock::now();
@@ -2086,6 +2335,8 @@ void UpdateService::doDownload() {
                         return existing.prefix == source.prefix;
                     })) sources.push_back(source);
             }
+            std::stable_partition(sources.begin(), sources.end(),
+                [](const Source& source) { return !source.official; });
         }
     }
 

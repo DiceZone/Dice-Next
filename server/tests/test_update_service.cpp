@@ -1432,3 +1432,205 @@ TEST(UpdateService, ManifestRaceUsesFirstSuccessAndCancelsSlowSources) {
     std::error_code ignored;
     fs::remove_all(root, ignored);
 }
+
+namespace {
+
+std::string manifestWithVersion(const std::string& version) {
+    auto manifest = nlohmann::json::parse(downloadManifest());
+    manifest["version"] = version;
+    manifest["tag"] = "v" + version + "-beta.900";
+    return manifest.dump();
+}
+
+std::string latestTag(UpdateService& service) {
+    const auto status = service.status();
+    if (!status["latest"].is_object()) return {};
+    return status["latest"].value("tag", std::string());
+}
+
+bool checkFinished(UpdateService& service) {
+    const auto phase = service.status().value("phase", std::string());
+    return phase == "available" || phase == "up_to_date" || phase == "error";
+}
+
+const char* kOfficialMirrors =
+    R"json({"official":"https://official.example","mirrors":["https://fast.example"]})json";
+
+}  // namespace
+
+TEST(UpdateService, ThirdPartyManifestIsIgnoredWhileGithubAnswers) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", kOfficialMirrors);
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    std::atomic<bool> officialAsked{false};
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck&) {
+        if (url.rfind("https://official.example", 0) == 0) officialAsked.store(true);
+        if (url.rfind("https://fast.example", 0) == 0) {
+            writeResponse(output, manifestWithVersion("98.0.0")); // forged, and first
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        writeResponse(output, downloadManifest());
+        return true;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return checkFinished(service); }));
+    ASSERT_EQ(latestTag(service), std::string("v99.0.0-beta.900"));
+    ASSERT_FALSE(officialAsked.load()); // GitHub answered within the official mirror's head start
+}
+
+TEST(UpdateService, OfficialMirrorServesManifestAsSoonAsGithubFails) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", kOfficialMirrors);
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck&) {
+        if (url.rfind("https://fast.example", 0) == 0) {
+            writeResponse(output, manifestWithVersion("98.0.0"));
+            return true;
+        }
+        if (url.rfind("https://official.example", 0) == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            writeResponse(output, downloadManifest());
+            return true;
+        }
+        error = "connection refused";
+        return false;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return checkFinished(service); }));
+    ASSERT_TRUE(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(1500));
+    ASSERT_EQ(latestTag(service), std::string("v99.0.0-beta.900"));
+    ASSERT_TRUE(service.status()["source"].get<std::string>().find("official.example") != std::string::npos);
+}
+
+TEST(UpdateService, ThirdPartyManifestIsUsedOnlyWhenTrustedSourcesFail) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", kOfficialMirrors);
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck&) {
+        if (url.rfind("https://fast.example", 0) == 0) {
+            writeResponse(output, manifestWithVersion("98.0.0"));
+            return true;
+        }
+        error = url.rfind("https://official.example", 0) == 0 ? "official down" : "github down";
+        return false;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return checkFinished(service); }, std::chrono::seconds(5)));
+    ASSERT_EQ(latestTag(service), std::string("v98.0.0-beta.900"));
+}
+
+TEST(UpdateService, FailedCheckAlwaysListsGithubAndTheOfficialMirror) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json",
+        R"json({"official":"https://official.example","mirrors":["https://m1.example","https://m2.example","https://m3.example","https://m4.example","https://m5.example","https://m6.example"]})json");
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    auto fetch = [&](const std::string& url, const std::filesystem::path&, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck&) {
+        // Third-party mirrors fail first; GitHub's own error must still show.
+        if (url.rfind("https://github.com", 0) == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            error = "github unreachable";
+        } else {
+            error = "mirror unreachable";
+        }
+        return false;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return checkFinished(service); }, std::chrono::seconds(5)));
+    const auto message = service.status()["error"].get<std::string>();
+    ASSERT_TRUE(message.find("GitHub：github unreachable") != std::string::npos);
+    ASSERT_TRUE(message.find("official.example") != std::string::npos);
+}
+
+TEST(UpdateService, OfficialMirrorDownloadsLastAndInParallelRanges) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", kOfficialMirrors);
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    std::string payload;
+    for (int i = 0; i < 1000; ++i) payload.push_back(static_cast<char>('a' + i % 26));
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int length = 0;
+    ASSERT_EQ(EVP_Digest(payload.data(), payload.size(), digest, &length, EVP_sha256(), nullptr), 1);
+    std::ostringstream hex;
+    for (unsigned int i = 0; i < length; ++i) hex << std::hex << std::setw(2) << std::setfill('0') << unsigned(digest[i]);
+    auto manifest = nlohmann::json::parse(downloadManifest());
+    manifest["assets"][0]["size"] = payload.size();
+    manifest["assets"][0]["sha256"] = hex.str();
+
+    std::mutex mutex;
+    std::vector<std::string> wholeAttempts;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck&) {
+        if (url.find("update-manifest.json") != std::string::npos) {
+            if (url.rfind("https://github.com", 0) != 0) return false;
+            writeResponse(output, manifest.dump());
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        wholeAttempts.push_back(url.substr(0, url.find("/https://")));
+        error = "unreachable";
+        return false;
+    };
+    auto rangeFetch = [&](const std::string& url, const std::filesystem::path& output,
+                          std::uint64_t first, std::uint64_t last, int, std::string& error,
+                          const UpdateService::CancellationCheck&) {
+        if (url.rfind("https://official.example/https://github.com/", 0) != 0) {
+            error = "unexpected range source";
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ranges.emplace_back(first, last);
+        }
+        writeResponse(output, payload.substr(first, last - first + 1));
+        return true;
+    };
+    auto policy = quickDownloadPolicy();
+    policy.segmentThreshold = 1;
+    policy.officialSegments = 8;
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, policy, {}, rangeFetch);
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }));
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }, std::chrono::seconds(5)));
+    const auto status = service.status();
+    ASSERT_TRUE(status["error"].get<std::string>().find("SHA-256") == std::string::npos);
+    std::lock_guard<std::mutex> lock(mutex);
+    // GitHub and the third-party mirror are tried before the official mirror.
+    ASSERT_EQ(wholeAttempts.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(wholeAttempts[0], std::string("https://github.com/DiceZone/Dice-Next/releases/download/v99.0.0-beta.900/test-update.zip"));
+    ASSERT_EQ(wholeAttempts[1], std::string("https://fast.example"));
+    ASSERT_EQ(ranges.size(), static_cast<std::size_t>(8));
+    std::sort(ranges.begin(), ranges.end());
+    std::uint64_t next = 0;
+    for (const auto& [first, last] : ranges) {
+        ASSERT_EQ(first, next);
+        next = last + 1;
+    }
+    ASSERT_EQ(next, static_cast<std::uint64_t>(payload.size()));
+    if (status["phase"].get<std::string>() == "downloaded") {
+        std::ifstream input(fixture.root / "updates" / "downloads" / "test-update.zip", std::ios::binary);
+        const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        ASSERT_EQ(stored, payload);
+    }
+}

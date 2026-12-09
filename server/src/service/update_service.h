@@ -81,6 +81,12 @@ struct DownloadPolicy {
     std::chrono::milliseconds idleTimeout{60000};
     std::chrono::milliseconds attemptTimeout{20 * 60 * 1000};
     std::chrono::milliseconds pollInterval{250};
+    // The official mirror's CDN caps each connection (5 Mbit/s), so packages
+    // from it are fetched as this many byte ranges at once. Keep it small:
+    // more parallel connections per client get the address rate-limited.
+    int officialSegments = 8;
+    std::uint64_t segmentThreshold = 4ULL * 1024ULL * 1024ULL;
+    int segmentAttempts = 3;
 };
 
 class UpdateService {
@@ -93,11 +99,18 @@ public:
         const std::string& url, const std::filesystem::path& output,
         std::uint64_t maxBytes, int timeoutSeconds, std::string& error,
         const CancellationCheck& cancelled)>;
+    // Fetches bytes [first, last] of url into output; must fail rather than
+    // write anything but exactly that slice.
+    using RangeFetchCallback = std::function<bool(
+        const std::string& url, const std::filesystem::path& output,
+        std::uint64_t first, std::uint64_t last, int timeoutSeconds, std::string& error,
+        const CancellationCheck& cancelled)>;
 
     UpdateService(ConfigManager& config, std::function<void()> restart,
                   NotifyCallback notify = {},
                   ContainerEnvironment container = detectContainerEnvironment(),
-                  FetchCallback fetch = {}, DownloadPolicy downloadPolicy = {}, Clock clock = {});
+                  FetchCallback fetch = {}, DownloadPolicy downloadPolicy = {}, Clock clock = {},
+                  RangeFetchCallback rangeFetch = {});
     ~UpdateService();
 
     UpdateService(const UpdateService&) = delete;
@@ -129,6 +142,12 @@ private:
         std::string prefix;
         std::string label;
         long long latencyMs = 0;
+        // Only GitHub, the DiceZone mirror and a mirror the owner typed in are
+        // trusted to say which packages (and SHA-256) to install. Third-party
+        // mirrors serve the manifest only when none of those answers.
+        bool trusted = false;
+        bool official = false;
+        int startDelayMs = 0;
     };
 
     struct ProbeResult {
@@ -167,6 +186,13 @@ private:
     static bool fetchToFile(const std::string& url, const std::filesystem::path& output,
                             std::uint64_t maxBytes, int timeoutSeconds, std::string& error,
                             const CancellationCheck& cancelled = {});
+    static bool fetchRangeToFile(const std::string& url, const std::filesystem::path& output,
+                                 std::uint64_t first, std::uint64_t last, int timeoutSeconds,
+                                 std::string& error, const CancellationCheck& cancelled = {});
+    bool fetchSegmented(const std::string& url, const std::filesystem::path& output,
+                        std::uint64_t size, int timeoutSeconds, std::string& error,
+                        const CancellationCheck& cancelled,
+                        const std::function<void(std::uint64_t)>& progress);
     static bool sha256File(const std::filesystem::path& file, std::string& digest,
                            std::string& error,
                            const CancellationCheck& cancelled = {});
@@ -179,6 +205,7 @@ private:
     FetchCallback fetch_;
     DownloadPolicy downloadPolicy_;
     Clock clock_;
+    RangeFetchCallback rangeFetch_;
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;

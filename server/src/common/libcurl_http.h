@@ -39,6 +39,9 @@ struct Fetch {
     int connectTimeoutSec = 8;
     int timeoutSec = 20;
     std::uint64_t maxBytes = 0;
+    // "first-last" byte range (inclusive). A server that ignores it and answers
+    // 200 with the whole body is reported as an error, never kept as a slice.
+    std::string range;
     bool allowHttp = false;
     bool noProxy = false;
     bool ipv4Only = false;

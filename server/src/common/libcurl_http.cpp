@@ -181,6 +181,7 @@ FetchResult fetch(const Fetch& request) {
     if (request.maxBytes > 0)
         curl_easy_setopt(curl.easy, CURLOPT_MAXFILESIZE_LARGE, state.maxBytes);
     if (headers.list) curl_easy_setopt(curl.easy, CURLOPT_HTTPHEADER, headers.list);
+    if (!request.range.empty()) curl_easy_setopt(curl.easy, CURLOPT_RANGE, request.range.c_str());
     if (!request.cookieFile.empty()) {
         const std::string cookie = pathUtf8(request.cookieFile);
         curl_easy_setopt(curl.easy, CURLOPT_COOKIEFILE, cookie.c_str());
@@ -273,8 +274,12 @@ FetchResult fetch(const Fetch& request) {
         else result.error = curl_easy_strerror(code);
         return result;
     }
-    if (!smtp && (result.http < 200 || result.http >= 300))
+    if (!smtp && (result.http < 200 || result.http >= 300)) {
         result.error = "HTTP " + std::to_string(result.http);
+    } else if (!request.range.empty() && result.http != 206) {
+        result.curlCode = CURLE_RANGE_ERROR;
+        result.error = "server ignored the byte range (HTTP " + std::to_string(result.http) + ")";
+    }
     return result;
 }
 

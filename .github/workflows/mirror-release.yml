@@ -1,0 +1,147 @@
+name: Sync official download mirror
+
+# Copies one published release of Dice-Next or Dice-Next-App to the DiceZone
+# download mirror (Dice-Next-download-mirror service, https://dl.dice.zone),
+# which serves it under the paths a GitHub proxy uses:
+#   /https://github.com/DiceZone/<repo>/releases/download/<tag>/<file>
+# The mirror cannot pull from GitHub itself (large downloads from mainland
+# China stall), so releases are pushed from here through its upload API.
+#
+# Packages go first, then the release's manifests. Only if GitHub marks the
+# release as latest is releases/latest pointed at it; the service refuses
+# that until every package the manifest lists is present and verified.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 仓库
+        type: choice
+        options: [Dice-Next, Dice-Next-App]
+        default: Dice-Next
+      tag:
+        description: Release tag（留空 = GitHub 标记为 latest 的版本）
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      repository:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+    secrets:
+      DL_MIRROR_TOKEN:
+        required: false
+      DL_MIRROR_URL:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: official-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Push ${{ inputs.repository }} ${{ inputs.tag }} to the official mirror
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      REPOSITORY: DiceZone/${{ inputs.repository }}
+      TAG: ${{ inputs.tag }}
+      MIRROR_TOKEN: ${{ secrets.DL_MIRROR_TOKEN }}
+      # Upload endpoint; may differ from the public address if the CDN in
+      # front limits request bodies.
+      MIRROR_URL: ${{ secrets.DL_MIRROR_URL || 'https://dl.dice.zone' }}
+      PUBLIC_URL: https://dl.dice.zone
+    steps:
+      - name: Check upload token
+        id: credentials
+        run: |
+          if [[ -z "$MIRROR_TOKEN" ]]; then
+            echo '::warning::DL_MIRROR_TOKEN 未配置，跳过官方镜像同步。'
+            echo enabled=false >> "$GITHUB_OUTPUT"
+          else
+            echo enabled=true >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download release from GitHub
+        if: steps.credentials.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)
+          tag="${TAG:-$latest}"
+          [[ "$tag" =~ ^v[0-9A-Za-z.()_+-]+$ ]] || { echo "::error::Unexpected tag: $tag"; exit 1; }
+          gh api "repos/$REPOSITORY/releases/tags/$tag" --jq '.draft == false' | grep -qx true
+          dir="$RUNNER_TEMP/release"
+          mkdir -p "$dir"
+          gh release download "$tag" --repo "$REPOSITORY" --dir "$dir"
+          {
+            echo "TAG=$tag"
+            echo "DIR=$dir"
+            if [[ "$tag" == "$latest" ]]; then echo LATEST=true; else echo LATEST=false; fi
+          } >> "$GITHUB_ENV"
+
+      - name: Verify packages against the release manifest
+        if: steps.credentials.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          manifest="$DIR/update-manifest.json"
+          [[ -f "$manifest" ]] || manifest="$DIR/app-release-manifest.json"
+          [[ -f "$manifest" ]] || { echo '::error::Release has no update manifest.'; exit 1; }
+          jq -r '[.. | objects | select(has("name") and has("sha256"))] | unique_by(.name)[] | "\(.sha256)  \(.name)"' \
+            "$manifest" > "$RUNNER_TEMP/expected.sha256"
+          [[ -s "$RUNNER_TEMP/expected.sha256" ]]
+          (cd "$DIR" && sha256sum --check --strict "$RUNNER_TEMP/expected.sha256")
+
+      - name: Upload packages, then manifests, then point latest
+        if: steps.credentials.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          uri() { jq -rn --arg v "$1" '$v | @uri'; }
+          api="$MIRROR_URL/api/releases/$REPOSITORY/$(uri "$TAG")"
+          auth=(-H "Authorization: Bearer $MIRROR_TOKEN")
+          curl -fsS --retry 3 "${auth[@]}" "$api" > "$RUNNER_TEMP/present.json"
+          upload() {
+            local file="$1" name sha
+            name=$(basename "$file")
+            sha=$(sha256sum "$file" | cut -d ' ' -f 1)
+            if jq -e --arg n "$name" --arg s "$sha" 'any(.files[]; .name == $n and .sha256 == $s)' \
+                 "$RUNNER_TEMP/present.json" > /dev/null; then
+              echo "已存在：$name"
+              return
+            fi
+            echo "上传：$name ($(stat -c %s "$file") 字节)"
+            curl -fsS --retry 3 --retry-all-errors --connect-timeout 20 "${auth[@]}" \
+              -H "X-Content-Sha256: $sha" -T "$file" "$api/files/$(uri "$name")" > /dev/null
+          }
+          shopt -s nullglob
+          for file in "$DIR"/*; do [[ "$file" == *.json ]] || upload "$file"; done
+          for file in "$DIR"/*.json; do upload "$file"; done
+          if [[ "$LATEST" == true ]]; then
+            curl -fsS --retry 3 "${auth[@]}" -X POST "$api/latest" | tee "$RUNNER_TEMP/latest.json"
+            echo
+          fi
+          {
+            echo "### 官方镜像已同步 $REPOSITORY $TAG"
+            echo
+            echo "latest：$LATEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the mirror serves this release
+        if: steps.credentials.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          name=$(cd "$DIR" && ls | grep -v '\.json$' | head -n 1)
+          url="$PUBLIC_URL/https://github.com/$REPOSITORY/releases/download/$TAG/$name"
+          size=$(stat -c %s "$DIR/$name")
+          # A ranged read proves the file is complete and the CDN honours Range.
+          got=$(curl -fsS --retry 3 -r "$((size - 16))-$((size - 1))" -o /dev/null -w '%{http_code} %{size_download}' "$url" || true)
+          if [[ "$got" != "206 16" ]]; then
+            echo "::warning::官方镜像暂时读不到 $name（$got），可能是 CDN 尚未生效。"
+          fi
