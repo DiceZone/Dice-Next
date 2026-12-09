@@ -251,17 +251,6 @@ static int linuxMaxCpuMhz() {
     }
     return best;
 }
-static std::string readAdrenoModel() {
-    for (const char* path : {
-        "/sys/class/kgsl/kgsl-3d0/gpu_model",
-        "/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/gpu_model",
-        "/sys/class/misc/kgsl-3d0/device/gpu_model",
-    }) {
-        const std::string model = readSysfsLine(path);
-        if (!model.empty()) return model;
-    }
-    return {};
-}
 // /proc files often report size 0; read(2) until EOF rather than trusting ifstream.
 static std::string readSmallFile(const char* path) {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
@@ -693,10 +682,6 @@ bool candidatesHaveSilicon(const std::vector<std::string>& candidates) {
     }
     return false;
 }
-std::string gpuUpper(std::string_view gpu) { return asciiUpper(trimCopy(gpu)); }
-bool gpuHas(const std::string& gpu, const char* token) {
-    return !gpu.empty() && gpu.find(token) != std::string::npos;
-}
 bool armPartsContain(const std::vector<unsigned>& parts, unsigned part) {
     for (unsigned p : parts) if (p == part) return true;
     return false;
@@ -854,8 +839,7 @@ std::vector<unsigned> armCpuPartsFromCpuinfo(std::istream& in) {
 std::string refineQualcommPlatformName(std::string_view mapped,
                                        const std::vector<std::string>& candidates,
                                        const std::vector<unsigned>& armParts,
-                                       int maxCpuMhz,
-                                       std::string_view gpuModel) {
+                                       int maxCpuMhz) {
     const std::string name(mapped);
     if (name.empty()) return name;
     const bool silicon = candidatesHaveSilicon(candidates);
@@ -865,21 +849,16 @@ std::string refineQualcommPlatformName(std::string_view mapped,
     const bool a76 = armPartsContain(armParts, kCortexA76);
     const bool a73 = armPartsContain(armParts, kCortexA73);
     const bool a710 = armPartsContain(armParts, kCortexA710);
-    const std::string gpu = gpuUpper(gpuModel);
-    const bool adreno642l = gpuHas(gpu, "642L");
-    const bool adreno642 = !adreno642l && gpuHas(gpu, "642");
 
     auto clock865 = [&]() -> std::string {
         if (maxCpuMhz >= 3180) return "Snapdragon 870";
         if (maxCpuMhz >= 3000) return "Snapdragon 865+";
         return "Snapdragon 865";
     };
-    // SM7325 covers the 778G, 778G+ and 782G; the 780G is SM7350. Once the part
-    // number is known the GPU node may not override it: it reads "Adreno642"
-    // on some 778G kernels and is only readable from some app sandboxes.
-    const bool sm7325 = silicon && hasSiliconMappedName(candidates, "Snapdragon 778G");
+    // SM7325 covers the 778G, 778G+ and 782G; the 780G is SM7350 and only an
+    // SM7350 part or the cedros platform names it. The kgsl GPU node is no
+    // evidence: some 778G kernels report "Adreno642" without the L.
     auto clock778 = [&]() -> std::string {
-        if (adreno642 && !sm7325) return "Snapdragon 780G";
         if (maxCpuMhz >= 2650) return "Snapdragon 782G";
         if (maxCpuMhz >= 2480) return "Snapdragon 778G+";
         return "Snapdragon 778G";
@@ -905,6 +884,7 @@ std::string refineQualcommPlatformName(std::string_view mapped,
         || name == "Snapdragon 780G") {
         if (silicon && hasSiliconMappedName(candidates, "Snapdragon 780G")) return "Snapdragon 780G";
         if (silicon && hasSiliconMappedName(candidates, "Snapdragon 778G+")) return "Snapdragon 778G+";
+        if (name == "Snapdragon 780G") return name;
         return clock778();
     }
     if (name == "Snapdragon 8 Gen 1" || name == "Snapdragon 8+ Gen 1") {
@@ -1183,7 +1163,7 @@ SysInfo gather(const std::filesystem::path& dataPath) {
             if (!mhz.empty()) s.cpuMhz = static_cast<int>(atof(mhz.c_str()));
         }
         s.cpuModel = detail::refineQualcommPlatformName(
-            detail::pickCpuModel(cpuHints), cpuHints, armParts, s.cpuMhz, readAdrenoModel());
+            detail::pickCpuModel(cpuHints), cpuHints, armParts, s.cpuMhz);
     }
     s.cpuPhysical = linuxPhysicalCores();
     if (s.cpuPhysical <= 0) s.cpuPhysical = linuxOnlineCpuCount();

@@ -66,13 +66,12 @@ std::string prettyCpuModel(std::string_view raw);
 std::string pickCpuModel(const std::vector<std::string>& candidates);
 /// Unique ARM `CPU part` values from `/proc/cpuinfo` (hex, e.g. 0xd41).
 std::vector<unsigned> armCpuPartsFromCpuinfo(std::istream& in);
-/// Disambiguate a family default using CPU parts, max clock (MHz) and optional
-/// Adreno name. Clock still applies when the silicon id is shared (865/870).
+/// Disambiguate a family default using CPU parts and max clock (MHz).
+/// Clock still applies when the silicon id is shared (865/870).
 std::string refineQualcommPlatformName(std::string_view mapped,
                                        const std::vector<std::string>& candidates,
                                        const std::vector<unsigned>& armParts,
-                                       int maxCpuMhz = 0,
-                                       std::string_view gpuModel = {});
+                                       int maxCpuMhz = 0);
 /// Qualcomm socinfo numeric id (`/sys/devices/soc0/soc_id`) → SM/SDM key, or null.
 const char* qualcommSocIdKey(int id);
 

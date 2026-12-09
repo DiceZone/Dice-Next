@@ -206,19 +206,31 @@ TEST(SystemInfo, AndroidSocIdsMapToMarketingCpuNamesAndSkipPhoneCodes) {
               std::string("Snapdragon 888"));
     ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2700),
               std::string("Snapdragon 782G"));
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2400, "Adreno642"),
-              std::string("Snapdragon 780G"));
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2400, "Adreno 642L"),
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(lahainaOnly), lahainaOnly, arm778, 2400),
               std::string("Snapdragon 778G"));
     const std::vector<std::string> sm7325{"Qualcomm Technologies, Inc. Lahaina", "qcom,lahaina", "lahaina", "SM7325"};
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2400, "Adreno642v2"),
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2400),
               std::string("Snapdragon 778G"));
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2500, "Adreno642v2"),
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2500),
               std::string("Snapdragon 778G+"));
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2700, "Adreno642v2"),
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7325), sm7325, arm778, 2700),
               std::string("Snapdragon 782G"));
+    // No part number: a 778G-family codename or marketing name stays 778G-family.
+    for (const std::vector<std::string>& hints : {
+             std::vector<std::string>{"Qualcomm Technologies, Inc YUPIK", "qcom,lahaina", "lahaina"},
+             std::vector<std::string>{"kodiak"},
+             std::vector<std::string>{"Snapdragon 778G"},
+         }) {
+        ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(hints), hints, arm778, 2400),
+                  std::string("Snapdragon 778G"));
+        ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(hints), hints, arm778, 2500),
+                  std::string("Snapdragon 778G+"));
+    }
     const std::vector<std::string> sm7350{"lahaina", "SM7350"};
-    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7350), sm7350, arm778, 2400, "Adreno642v1"),
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(sm7350), sm7350, arm778, 2400),
+              std::string("Snapdragon 780G"));
+    const std::vector<std::string> cedros{"cedros"};
+    ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(cedros), cedros, arm778, 2400),
               std::string("Snapdragon 780G"));
     const std::vector<std::string> real888{"lahaina", "SM8350"};
     ASSERT_EQ(refineQualcommPlatformName(pickCpuModel(real888), real888, arm778),
