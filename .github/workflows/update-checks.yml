@@ -237,7 +237,7 @@ jobs:
           archives=(release/*.tar.gz)
           [ "${#archives[@]}" -eq 1 ]
           tar -xzf "${archives[0]}" -C "$fixture"
-          package="$fixture/DiceNext-beta"
+          package="$fixture/DiceNext"
           LD_LIBRARY_PATH="$package/lib" "$package/dice-next-server" --update-probe
           "$package/dice-next" --update-probe
       - name: Save validation packages (not a Release)

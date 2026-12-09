@@ -94,7 +94,7 @@ $name = "DiceNext-$stem-windows-$Architecture-$ts"
 $out   = [Environment]::GetEnvironmentVariable('DICENEXT_RELEASE_ROOT')
 if ([string]::IsNullOrWhiteSpace($out)) { $out = Join-Path $root 'release' }
 $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("dicenext-package-" + [guid]::NewGuid().ToString('N'))
-$stage = Join-Path $stageRoot 'DiceNext-beta'  # 内层文件夹固定，避免解压出无数版本文件夹
+$stage = Join-Path $stageRoot 'DiceNext'  # 内层文件夹固定，避免解压出无数版本文件夹
 New-Item -ItemType Directory -Force -Path $out   | Out-Null
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
@@ -240,7 +240,7 @@ QQ 官方机器人 2.0：
   - 同一套数据（同一安装目录）只能运行一个进程，重复启动会自动退出，避免数据冲突。
   - 仅支持 64 位 Windows 10/11。dice-next.exe 是启动器：处理待应用的升级/还原，拉起 app\dice-next-core.exe 后就退出，常驻的只有 core 一个进程。所有依赖与运行库都在 app\ 内，通常无需额外安装。
   - 托管面板可设置系统环境变量 DICENEXT_UPDATE_RESTART=NO：管理器在应用在线升级后只退出，不会自行重启 core，避免与面板的进程守护逻辑冲突。
-  - 当前处于公测阶段。建议优先通过 GitHub Issues 反馈问题，也欢迎加入 QQ 群 933145116 交流。
+  - 建议优先通过 GitHub Issues 反馈问题，也欢迎加入 QQ 群 933145116 交流。
 
 —— DiceZone / Shia
 "@
