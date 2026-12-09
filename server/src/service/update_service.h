@@ -169,6 +169,8 @@ private:
     void doDownload();
     void doInstall();
     void processInstallResult();
+    // Deletes packages, backups and leftovers in updates/ that no update needs.
+    void cleanupUpdateFiles();
     bool reconcilePendingLocked(const Settings& current, std::string& error, bool arm = false);
     std::int64_t now() const;
     void emitNotification(const std::string& event, const std::string& message) const;

@@ -1634,3 +1634,89 @@ TEST(UpdateService, OfficialMirrorDownloadsLastAndInParallelRanges) {
         ASSERT_EQ(stored, payload);
     }
 }
+
+namespace {
+
+void ageBy(const std::filesystem::path& path, std::chrono::hours age) {
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age);
+}
+
+}  // namespace
+
+TEST(UpdateService, StartupKeepsOnlyTheLatestPackageBackupAndFailedStage) {
+    DownloadFixture fixture;
+    const auto updates = fixture.root / "updates";
+    writeResponse(updates / "downloads" / "DiceNext-2.9.0-windows-amd64.zip", "old");
+    writeResponse(updates / "downloads" / "DiceNext-3.0.0-windows-amd64.zip", "older");
+    writeResponse(updates / "downloads" / "DiceNext-3.0.1-windows-amd64.zip", "newest");
+    writeResponse(updates / "downloads" / "DiceNext-3.0.1-windows-amd64.zip.part-1-2", "x");
+    ageBy(updates / "downloads" / "DiceNext-2.9.0-windows-amd64.zip", std::chrono::hours(48));
+    ageBy(updates / "downloads" / "DiceNext-3.0.0-windows-amd64.zip", std::chrono::hours(24));
+    writeResponse(updates / "rollbacks" / "20261101-000000" / "app" / "dice-next-core.exe", "v1");
+    writeResponse(updates / "rollbacks" / "20261201-000000" / "app" / "dice-next-core.exe", "v2");
+    ageBy(updates / "rollbacks" / "20261101-000000", std::chrono::hours(24 * 30));
+    writeResponse(updates / "failed-1" / "update.json", "{}");
+    writeResponse(updates / "failed-2" / "update.json", "{}");
+    ageBy(updates / "failed-1", std::chrono::hours(24));
+    for (const char* leftover : {"tmp", "extract-1", "pending-new-1", "pending-old-1"})
+        writeResponse(updates / leftover / "file", "x");
+    writeResponse(updates / "pending" / "update.json", "{}");
+    writeResponse(updates / "manager.lock", "");
+
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<bool>("update/auto_check", false);
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{});
+    ASSERT_TRUE(waitUntil([&] { return !std::filesystem::exists(updates / "downloads" / "DiceNext-2.9.0-windows-amd64.zip"); }));
+    ASSERT_TRUE(waitUntil([&] { return !std::filesystem::exists(updates / "pending-old-1"); }));
+
+    EXPECT_FALSE(std::filesystem::exists(updates / "downloads" / "DiceNext-3.0.0-windows-amd64.zip"));
+    EXPECT_FALSE(std::filesystem::exists(updates / "downloads" / "DiceNext-3.0.1-windows-amd64.zip.part-1-2"));
+    EXPECT_TRUE(std::filesystem::exists(updates / "downloads" / "DiceNext-3.0.1-windows-amd64.zip"));
+    EXPECT_FALSE(std::filesystem::exists(updates / "rollbacks" / "20261101-000000"));
+    EXPECT_TRUE(std::filesystem::exists(updates / "rollbacks" / "20261201-000000" / "app" / "dice-next-core.exe"));
+    EXPECT_FALSE(std::filesystem::exists(updates / "failed-1"));
+    EXPECT_TRUE(std::filesystem::exists(updates / "failed-2"));
+    for (const char* leftover : {"tmp", "extract-1", "pending-new-1", "pending-old-1"})
+        EXPECT_FALSE(std::filesystem::exists(updates / leftover));
+    EXPECT_TRUE(std::filesystem::exists(updates / "pending" / "update.json"));
+    EXPECT_TRUE(std::filesystem::exists(updates / "manager.lock"));
+}
+
+TEST(UpdateService, InterruptedTransactionKeepsEveryBackup) {
+    DownloadFixture fixture;
+    const auto updates = fixture.root / "updates";
+    writeResponse(updates / "rollbacks" / "a" / "lib" / "x", "1");
+    writeResponse(updates / "rollbacks" / "b" / "lib" / "x", "2");
+    ageBy(updates / "rollbacks" / "a", std::chrono::hours(24));
+    writeResponse(updates / "transaction.json", "{}");
+    writeResponse(updates / "tmp" / "file", "x");
+
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<bool>("update/auto_check", false);
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{});
+    ASSERT_TRUE(waitUntil([&] { return !std::filesystem::exists(updates / "tmp"); }));
+    EXPECT_TRUE(std::filesystem::exists(updates / "rollbacks" / "a" / "lib" / "x"));
+    EXPECT_TRUE(std::filesystem::exists(updates / "rollbacks" / "b" / "lib" / "x"));
+}
+
+TEST(UpdateService, VerifiedDownloadReplacesPackagesOfEarlierReleases) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "updates" / "downloads" / "DiceNext-3.0.1-windows-amd64.zip", "previous");
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "direct");
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck&) {
+        writeResponse(output, url.find("update-manifest.json") != std::string::npos ? downloadManifest() : "abc");
+        return true;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }));
+    // Still present: one package is always kept until a newer one is verified.
+    ASSERT_TRUE(std::filesystem::exists(fixture.root / "updates" / "downloads" / "DiceNext-3.0.1-windows-amd64.zip"));
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }));
+    EXPECT_TRUE(std::filesystem::is_regular_file(fixture.root / "updates" / "downloads" / "test-update.zip"));
+    EXPECT_FALSE(std::filesystem::exists(fixture.root / "updates" / "downloads" / "DiceNext-3.0.1-windows-amd64.zip"));
+}

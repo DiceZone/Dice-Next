@@ -250,6 +250,59 @@ MirrorList loadMirrorList() {
     return list;
 }
 
+// Files and directories the updater leaves in updates/ and never needs again.
+// Packages are named after the version and build time, so a cached package
+// only ever serves the release it was downloaded for.
+bool isUpdaterScratch(const std::string& name) {
+    return name.find(".part-") != std::string::npos ||
+        name.find(".old-") != std::string::npos ||
+        name.find(".tmp-") != std::string::npos;
+}
+
+std::uint64_t pathBytes(const fs::path& path) {
+    std::error_code ec;
+    if (fs::is_regular_file(fs::symlink_status(path, ec))) {
+        const auto size = fs::file_size(path, ec);
+        return ec ? 0 : size;
+    }
+    std::uint64_t total = 0;
+    for (fs::recursive_directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryError;
+        if (it->is_regular_file(entryError)) {
+            const auto size = it->file_size(entryError);
+            if (!entryError) total += size;
+        }
+    }
+    return total;
+}
+
+// Removes [path] and adds what it held to [freed]; reports whether it is gone.
+bool removeUpdatePath(const fs::path& path, std::uint64_t& freed) {
+    const auto bytes = pathBytes(path);
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec || fs::exists(fs::symlink_status(path, ec))) return false;
+    freed += bytes;
+    return true;
+}
+
+// Keeps the [keep] most recently written of [entries] and removes the rest.
+void keepNewest(std::vector<fs::path> entries, std::size_t keep, std::uint64_t& freed,
+                std::size_t& removed) {
+    std::vector<std::pair<fs::file_time_type, fs::path>> dated;
+    for (auto& path : entries) {
+        std::error_code ec;
+        const auto time = fs::last_write_time(path, ec);
+        dated.emplace_back(ec ? fs::file_time_type::min() : time, std::move(path));
+    }
+    std::sort(dated.begin(), dated.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+    for (std::size_t i = keep; i < dated.size(); ++i) {
+        if (removeUpdatePath(dated[i].second, freed)) ++removed;
+    }
+}
+
 }  // namespace
 
 bool parseReleaseManifest(const std::string& text, ReleaseManifest& manifest, std::string& error,
@@ -1248,7 +1301,65 @@ void UpdateService::tick() {
     }
 }
 
+void UpdateService::cleanupUpdateFiles() {
+    const fs::path updates("updates");
+    std::error_code ec;
+    if (!fs::is_directory(updates, ec)) return;
+    std::uint64_t freed = 0;
+    std::size_t removed = 0;
+    std::vector<fs::path> failed;
+    for (const auto& entry : fs::directory_iterator(updates, ec)) {
+        const std::string name = entry.path().filename().string();
+        // Leftovers of a preparation or check that was interrupted; nothing
+        // runs before this, so none of them belongs to a live operation.
+        if (name == "tmp" || name.rfind("extract-", 0) == 0 ||
+            name.rfind("pending-new-", 0) == 0 || name.rfind("pending-old-", 0) == 0 ||
+            name == "last-result.tmp") {
+            if (removeUpdatePath(entry.path(), freed)) ++removed;
+        } else if (name.rfind("failed-", 0) == 0) {
+            failed.push_back(entry.path());
+        }
+    }
+    // A failed package is kept for inspection; only the latest one matters.
+    keepNewest(std::move(failed), 1, freed, removed);
+
+    // Each installation moves the whole previous program here. Keep the latest
+    // for manual recovery; while an interrupted transaction is on record the
+    // launcher still needs its backup, so leave them all.
+    const fs::path rollbacks = updates / "rollbacks";
+    if (fs::is_directory(rollbacks, ec) && !fs::exists(updates / "transaction.json", ec)) {
+        std::vector<fs::path> entries;
+        for (const auto& entry : fs::directory_iterator(rollbacks, ec)) entries.push_back(entry.path());
+        keepNewest(std::move(entries), 1, freed, removed);
+    }
+
+    // Keep the newest package: it may be staged, scheduled or waiting for a
+    // manual installation. Older ones belong to releases already passed.
+    const fs::path downloads = updates / "downloads";
+    if (fs::is_directory(downloads, ec)) {
+        std::vector<fs::path> archives;
+        for (const auto& entry : fs::directory_iterator(downloads, ec)) {
+            if (isUpdaterScratch(entry.path().filename().string())) {
+                if (removeUpdatePath(entry.path(), freed)) ++removed;
+            } else {
+                archives.push_back(entry.path());
+            }
+        }
+        keepNewest(std::move(archives), 1, freed, removed);
+    }
+
+    if (removed > 0) {
+        DICE_LOG_INFO("已清理 updates 中 {} 项旧的更新文件，释放 {:.1f} MB。",
+            removed, static_cast<double>(freed) / (1024.0 * 1024.0));
+    }
+}
+
 void UpdateService::workerLoop() {
+    try {
+        cleanupUpdateFiles();
+    } catch (const std::exception& ex) {
+        DICE_LOG_WARN("清理旧的更新文件失败：{}", ex.what());
+    }
     while (true) {
         Job next = Job::none;
         bool force = false;
@@ -2079,6 +2190,16 @@ bool UpdateService::downloadAsset(const ReleaseManifest& manifest, const Release
                 return false;
             }
             fs::remove(oldArchive, ec);
+            // A newer package supersedes every one cached before it.
+            try {
+                std::uint64_t freed = 0;
+                for (const auto& entry : fs::directory_iterator(downloads, ec)) {
+                    if (entry.path() != archive && !isUpdaterScratch(entry.path().filename().string()))
+                        removeUpdatePath(entry.path(), freed);
+                }
+            } catch (const std::exception& ex) {
+                DICE_LOG_WARN("清理旧的更新包失败：{}", ex.what());
+            }
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
