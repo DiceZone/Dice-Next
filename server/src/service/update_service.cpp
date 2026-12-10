@@ -566,11 +566,18 @@ bool prepareApkUpdateStage(const fs::path& archive, const ReleaseManifest& manif
         return false;
     }
 
+    const std::uint64_t apkSize = [&] {
+        std::error_code sizeEc;
+        const auto sz = fs::file_size(archive, sizeEc);
+        return sizeEc ? std::uint64_t(0) : static_cast<std::uint64_t>(sz);
+    }();
     nlohmann::json metadata{
         {"schema", 1},
         {"tag", manifest.tag},
         {"version", manifest.version},
         {"build", manifest.build},
+        {"asset_name", fileName},
+        {"asset_size", apkSize},
         {"release_notes", releaseNotesPreview(manifest.releaseNotes)},
         {"staged_at", epochSeconds()},
         {"install_plan_enabled", false},
@@ -852,13 +859,65 @@ UpdateService::Settings UpdateService::settings() const {
 
 std::int64_t UpdateService::now() const { return clock_ ? clock_() : epochSeconds(); }
 
-bool UpdateService::reconcilePendingLocked(const Settings& current, std::string& error, bool arm) {
-    const fs::path stage = fs::path("updates") / "pending";
+void UpdateService::clearPendingStateLocked() {
     scheduledInstallAt_ = 0;
     pendingTag_.clear();
+    pendingVersion_.clear();
+    pendingBuild_ = -1;
+    pendingAssetName_.clear();
+    pendingAssetSize_ = 0;
+    pendingValid_ = false;
+}
+
+bool UpdateService::removePendingFilesLocked(std::string& error) {
+    const fs::path stage = fs::path("updates") / "pending";
+    std::uint64_t freed = 0;
+    std::error_code ec;
+    if (fs::exists(fs::symlink_status(stage, ec))) {
+        if (!removeUpdatePath(stage, freed)) {
+            error = "cannot remove staged update directory";
+            return false;
+        }
+    }
+    if (!pendingAssetName_.empty() && safeFilename(pendingAssetName_)) {
+        const fs::path cached = fs::path("updates") / "downloads" / pendingAssetName_;
+        if (fs::is_regular_file(cached, ec)) {
+            removeUpdatePath(cached, freed);
+        }
+    }
+    if (freed > 0) {
+        DICE_LOG_INFO("已清理待安装更新包，释放 {:.1f} MB。",
+            static_cast<double>(freed) / (1024.0 * 1024.0));
+    }
+    return true;
+}
+
+bool UpdateService::reconcilePendingLocked(const Settings& current, std::string& error, bool arm) {
+    const fs::path stage = fs::path("updates") / "pending";
+    clearPendingStateLocked();
     if (!fs::is_directory(stage)) return true;
-    if (!pendingUpdateHeld(stage)) {
-        if (!arm || current.action != "install" || !current.scheduledInstall || !scheduledInstallSupported()) return true;
+
+    const fs::path metaPath = stage / "update.json";
+    std::error_code ec;
+    if (!fs::is_regular_file(metaPath, ec) && !pendingUpdateHeld(stage)) {
+        // Clean up empty staging directory or stray APK left without metadata.
+        bool empty = true;
+        for (const auto& entry : fs::directory_iterator(stage, ec)) {
+            (void)entry;
+            empty = false;
+            break;
+        }
+        if (empty) {
+            std::string ignored;
+            removePendingFilesLocked(ignored);
+            return true;
+        }
+        if (!arm || current.action != "install" || !current.scheduledInstall || !scheduledInstallSupported()) {
+            return true;
+        }
+    }
+    if (!pendingUpdateHeld(stage) && arm && current.action == "install" &&
+        current.scheduledInstall && scheduledInstallSupported()) {
         // Explicitly enabling scheduling also holds a package staged by an older core.
         std::ofstream hold(stage / kUpdateHoldFile, std::ios::binary | std::ios::trunc);
         hold << "Scheduled installation requires core authorization.\n";
@@ -867,15 +926,58 @@ bool UpdateService::reconcilePendingLocked(const Settings& current, std::string&
     }
     try {
         std::string readError;
-        auto metadata = Json::parse(readFileLimited(stage / "update.json", 64 * 1024, readError));
+        auto metadata = Json::parse(readFileLimited(metaPath, 64 * 1024, readError));
         pendingTag_ = metadata.at("tag").get<std::string>();
-        if (compareRelease(versionString(), buildNumber(), metadata.at("version").get<std::string>(),
-                           metadata.at("build").get<int>()) >= 0) {
-            // A rolled-back/stale package must not restart the current build forever.
-            std::error_code ec;
-            fs::remove(stage / kUpdateInstallOnRestartFile, ec);
-            if (ec) { error = "cannot revoke stale installation permission: " + ec.message(); return false; }
-            phase_ = "staged";
+        pendingVersion_ = metadata.at("version").get<std::string>();
+        pendingBuild_ = metadata.at("build").get<int>();
+        pendingAssetName_ = metadata.value("asset_name", std::string());
+        pendingAssetSize_ = metadata.value("asset_size", std::uint64_t(0));
+        if (pendingAssetName_.empty()) {
+            for (const auto& entry : fs::directory_iterator(stage, ec)) {
+                if (ec) break;
+                if (entry.is_regular_file(ec) && looksLikeAndroidApk(entry.path())) {
+                    pendingAssetName_ = entry.path().filename().string();
+                    const auto sz = entry.file_size(ec);
+                    if (!ec && pendingAssetSize_ == 0) pendingAssetSize_ = sz;
+                    break;
+                }
+            }
+        }
+        if (pendingAssetName_.empty()) {
+            const fs::path downloads = fs::path("updates") / "downloads";
+            if (fs::is_directory(downloads, ec)) {
+                for (const auto& entry : fs::directory_iterator(downloads, ec)) {
+                    if (ec) break;
+                    if (!entry.is_regular_file(ec)) continue;
+                    const std::string name = entry.path().filename().string();
+                    if (!isUpdaterScratch(name) &&
+                        !pendingTag_.empty() &&
+                        name.find(pendingTag_) != std::string::npos) {
+                        pendingAssetName_ = name;
+                        const auto sz = entry.file_size(ec);
+                        if (!ec && pendingAssetSize_ == 0) pendingAssetSize_ = sz;
+                        break;
+                    }
+                }
+            }
+        }
+        if (pendingAssetSize_ == 0) {
+            pendingAssetSize_ = pathBytes(stage);
+        }
+
+        if (compareRelease(versionString(), buildNumber(), pendingVersion_, pendingBuild_) >= 0) {
+            // The staged package is already installed or older than the running build:
+            // automatically clean it up so it does not linger or offer re-installation.
+            std::string ignored;
+            removePendingFilesLocked(ignored);
+            clearPendingStateLocked();
+            if (phase_ == "staged" || phase_ == "scheduled") {
+                phase_ = updateAvailable_ ? "available" : (hasLatest_ ? "up_to_date" : "idle");
+            }
+            return true;
+        }
+        pendingValid_ = true;
+        if (!pendingUpdateHeld(stage)) {
             return true;
         }
         const int timezone = utils::effectiveTimezoneOffsetMinutes();
@@ -891,7 +993,6 @@ bool UpdateService::reconcilePendingLocked(const Settings& current, std::string&
 #endif
         const fs::path restartPermission = stage / kUpdateInstallOnRestartFile;
         if (!autoArmed) {
-            std::error_code ec;
             fs::remove(restartPermission, ec);
             if (ec) { error = "cannot revoke automatic installation on restart: " + ec.message(); return false; }
         }
@@ -908,7 +1009,7 @@ bool UpdateService::reconcilePendingLocked(const Settings& current, std::string&
             metadata["install_at"] = due;
             metadata["install_time"] = current.installTime;
             metadata["install_timezone"] = timezone;
-            if (!writePendingMetadata(stage / "update.json", metadata, error)) return false;
+            if (!writePendingMetadata(metaPath, metadata, error)) return false;
         }
         if (autoArmed && !fs::is_regular_file(restartPermission)) {
             std::ofstream permission(restartPermission, std::ios::binary | std::ios::trunc);
@@ -992,6 +1093,14 @@ UpdateService::Json UpdateService::status() const {
         }
     }
 
+    const bool pendingExists = pendingValid_ && fs::is_directory(fs::path("updates") / "pending");
+    const bool pendingMatchesLatest = pendingExists && (
+        !hasLatest_ ||
+        pendingTag_ == latest_.tag ||
+        (pendingBuild_ >= 0 && !pendingVersion_.empty() &&
+         compareRelease(pendingVersion_, pendingBuild_, latest_.version, latest_.build) >= 0)
+    );
+
     return Json{
         {"current", Json{
             {"version", versionString()},
@@ -1014,7 +1123,10 @@ UpdateService::Json UpdateService::status() const {
         {"installSupported", installSupported()},
         {"scheduledInstallSupported", scheduledInstallSupported()},
         {"scheduledInstallAt", scheduledInstallAt_},
-        {"pendingTag", pendingTag_},
+        {"pendingTag", pendingExists ? pendingTag_ : ""},
+        {"pendingAssetName", pendingExists ? pendingAssetName_ : ""},
+        {"pendingAssetSize", pendingExists ? pendingAssetSize_ : std::uint64_t(0)},
+        {"pendingMatchesLatest", pendingMatchesLatest},
         {"timezoneMinutes", utils::effectiveTimezoneOffsetMinutes()},
         {"selfUpdateBlockedReason", container_.detected ? "container" : ""},
         {"runtime", Json{
@@ -1022,7 +1134,7 @@ UpdateService::Json UpdateService::status() const {
             {"containerType", container_.type},
             {"containerDetection", container_.evidence}
         }},
-        {"pending", fs::is_directory(fs::path("updates") / "pending")},
+        {"pending", pendingExists},
         {"settings", Json{
             {"autoCheck", current.autoCheck},
             {"intervalHours", current.intervalHours},
@@ -1160,10 +1272,16 @@ bool UpdateService::updateSettings(const Json& values, std::string& error) {
         }
         const bool arm = next.scheduledInstall != previous.scheduledInstall ||
             next.installTime != previous.installTime || next.action != previous.action;
-        if (!isBusyLocked() && !reconcilePendingLocked(next, error, arm)) {
-            phase_ = "error";
-            error_ = error;
-            return false;
+        if (!isBusyLocked()) {
+            std::string pendingError;
+            if (!reconcilePendingLocked(next, pendingError, arm)) {
+                phase_ = "error";
+                error_ = pendingError;
+                if (arm && next.action == "install") {
+                    error = pendingError;
+                    return false;
+                }
+            }
         }
         return true;
     } catch (const std::exception& ex) {
@@ -1239,12 +1357,41 @@ bool UpdateService::requestInstall(std::string& error) {
         error = "automatic installation requires the Dice!Next package manager (dice-next.exe or start.sh)";
         return false;
     }
-    if (!fs::is_directory(fs::path("updates") / "pending")) {
+    if (!pendingValid_ || !fs::is_directory(fs::path("updates") / "pending")) {
         error = "no staged update is ready";
+        return false;
+    }
+    if (pendingBuild_ >= 0 && !pendingVersion_.empty() &&
+        compareRelease(versionString(), buildNumber(), pendingVersion_, pendingBuild_) >= 0) {
+        std::string ignored;
+        removePendingFilesLocked(ignored);
+        clearPendingStateLocked();
+        error = "staged update is already installed or outdated";
+        return false;
+    }
+    if (hasLatest_ && updateAvailable_ &&
+        pendingTag_ != latest_.tag &&
+        (pendingBuild_ < 0 || pendingVersion_.empty() ||
+         compareRelease(pendingVersion_, pendingBuild_, latest_.version, latest_.build) < 0)) {
+        error = "staged update (" + pendingTag_ + ") is older than the latest release (" +
+            latest_.tag + "); please download the latest package first";
         return false;
     }
     if (!queueJobLocked(Job::install, "installing", error)) return false;
     scheduledInstallJob_ = false;
+    return true;
+}
+
+bool UpdateService::clearPending(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (isBusyLocked()) {
+        error = "cannot delete staged update while an update operation is running";
+        return false;
+    }
+    if (!removePendingFilesLocked(error)) return false;
+    clearPendingStateLocked();
+    error_.clear();
+    phase_ = updateAvailable_ ? "available" : (hasLatest_ ? "up_to_date" : "idle");
     return true;
 }
 
@@ -1915,12 +2062,24 @@ void UpdateService::doCheck(bool force) {
         sourceCacheUntil_ = epochSeconds() + kMirrorCacheSeconds;
         checkedAt_ = epochSeconds();
         error_.clear();
-        phase_ = scheduledInstallAt_ > 0 ? "scheduled" : available ? "available" : "up_to_date";
+        const Settings activeSettings = settings();
+        std::string ignoredPendingErr;
+        reconcilePendingLocked(activeSettings, ignoredPendingErr);
+        const bool pendingMatches = pendingValid_ && (
+            pendingTag_ == latest_.tag ||
+            (pendingBuild_ >= 0 && !pendingVersion_.empty() &&
+             compareRelease(pendingVersion_, pendingBuild_, latest_.version, latest_.build) >= 0)
+        );
+        if (!pendingMatches) {
+            scheduledInstallAt_ = 0;
+        }
+        phase_ = pendingMatches
+            ? (scheduledInstallAt_ > 0 ? "scheduled" : "staged")
+            : (available ? "available" : "up_to_date");
         DICE_LOG_DEBUG("通过 {} 完成版本检查：最新版本 {}，当前版本 {}。",
             activeSource_, latest_.tag, releaseTag());
 
-        const Settings activeSettings = settings();
-        if (available && latest_.tag != pendingTag_ && activeSettings.action != "notify" && downloadSupported()) {
+        if (available && !pendingMatches && activeSettings.action != "notify" && downloadSupported()) {
             downloadedBytes_ = 0;
             totalBytes_ = 0;
             automaticDownload_ = true;
@@ -2357,11 +2516,15 @@ bool UpdateService::prepareStage(const fs::path& archive,
     }
 #endif
     {
+        std::error_code sizeEc;
+        const auto archiveSize = fs::file_size(archive, sizeEc);
         nlohmann::json metadata{
             {"schema", 1},
             {"tag", manifest.tag},
             {"version", manifest.version},
             {"build", manifest.build},
+            {"asset_name", archive.filename().string()},
+            {"asset_size", sizeEc ? std::uint64_t(0) : static_cast<std::uint64_t>(archiveSize)},
             {"release_notes", releaseNotesPreview(manifest.releaseNotes)},
             {"staged_at", epochSeconds()},
             {"install_plan_enabled", false},

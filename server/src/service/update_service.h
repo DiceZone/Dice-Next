@@ -121,6 +121,7 @@ public:
     bool requestCheck(bool force, std::string& error);
     bool requestDownload(std::string& error);
     bool requestInstall(std::string& error);
+    bool clearPending(std::string& error);
     bool requestManualRestart(std::string& error);
     bool requestCancelDownload(std::string& error);
     void tick();
@@ -172,6 +173,8 @@ private:
     // Deletes packages, backups and leftovers in updates/ that no update needs.
     void cleanupUpdateFiles();
     bool reconcilePendingLocked(const Settings& current, std::string& error, bool arm = false);
+    void clearPendingStateLocked();
+    bool removePendingFilesLocked(std::string& error);
     std::int64_t now() const;
     void emitNotification(const std::string& event, const std::string& message) const;
 
@@ -231,6 +234,11 @@ private:
     bool scheduledInstallJob_ = false;
     std::int64_t scheduledInstallAt_ = 0;
     std::string pendingTag_;
+    std::string pendingVersion_;
+    int pendingBuild_ = -1;
+    std::string pendingAssetName_;
+    std::uint64_t pendingAssetSize_ = 0;
+    bool pendingValid_ = false;
     ReleaseManifest latest_;
     std::vector<Source> sourceOrder_;
     std::int64_t sourceCacheUntil_ = 0;

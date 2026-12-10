@@ -1720,3 +1720,129 @@ TEST(UpdateService, VerifiedDownloadReplacesPackagesOfEarlierReleases) {
     EXPECT_TRUE(std::filesystem::is_regular_file(fixture.root / "updates" / "downloads" / "test-update.zip"));
     EXPECT_FALSE(std::filesystem::exists(fixture.root / "updates" / "downloads" / "DiceNext-3.0.1-windows-amd64.zip"));
 }
+
+TEST(UpdateService, StaleAlreadyInstalledPackageIsCleanedAutomatically) {
+    ScheduledUpdateFixture fixture;
+    const auto pending = fixture.root / "updates" / "pending";
+    const auto cached = fixture.root / "updates" / "downloads" / "DiceNext-installed.zip";
+    writeResponse(cached, "already-installed-archive");
+    writeResponse(pending / "update.json", nlohmann::json{
+        {"tag", dice::releaseTag()},
+        {"version", dice::versionString()},
+        {"build", dice::buildNumber()},
+        {"asset_name", "DiceNext-installed.zip"},
+        {"asset_size", 25},
+        {"install_plan_enabled", false}
+    }.dump());
+
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<bool>("update/auto_check", false);
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{});
+
+    const auto status = service.status();
+    EXPECT_FALSE(status["pending"].get<bool>());
+    EXPECT_EQ(status["pendingTag"].get<std::string>(), "");
+    EXPECT_EQ(status["pendingAssetName"].get<std::string>(), "");
+    EXPECT_FALSE(std::filesystem::exists(pending));
+    EXPECT_FALSE(std::filesystem::exists(cached));
+
+    std::string error;
+    EXPECT_FALSE(service.requestInstall(error));
+}
+
+TEST(UpdateService, OutdatedStagedPackageCannotBeInstalledWhenNewerReleaseExists) {
+    ScheduledUpdateFixture fixture;
+    const auto pending = fixture.root / "updates" / "pending";
+    writeResponse(pending / "update.json", nlohmann::json{
+        {"tag", "v99.0.0-beta.900"},
+        {"version", "99.0.0"},
+        {"build", 900},
+        {"asset_name", "DiceNext-v99.0.0-beta.900-linux-amd64.tar.gz"},
+        {"asset_size", 123456},
+        {"install_plan_enabled", true}
+    }.dump());
+
+    const std::string newerManifest = nlohmann::json{
+        {"schema", 1},
+        {"repository", "DiceZone/Dice-Next"},
+        {"tag", "v99.0.0-beta.950"},
+        {"version", "99.0.0"},
+        {"build", 950},
+        {"prerelease", true},
+        {"published_at", "2026-04-02T00:00:00Z"},
+        {"release_url", "https://example.invalid/release/950"},
+        {"assets", nlohmann::json::array({{
+            {"os", currentOs()},
+            {"arch", currentArch()},
+            {"name", "DiceNext-v99.0.0-beta.950.zip"},
+            {"size", 3},
+            {"sha256", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+            {"url", "https://github.com/DiceZone/Dice-Next/releases/download/v99.0.0-beta.950/test-update.zip"}
+        }})}
+    }.dump();
+
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck&) {
+        if (url.find("update-manifest.json") != std::string::npos) {
+            writeResponse(output, newerManifest);
+            return true;
+        }
+        return false;
+    };
+
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<bool>("update/auto_check", false);
+    config.set<std::string>("update/auto_action", "notify");
+    config.set<std::string>("update/source", "direct");
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["checkedAt"].get<std::int64_t>() > 0; }));
+
+    const auto status = service.status();
+    EXPECT_TRUE(status["pending"].get<bool>());
+    EXPECT_EQ(status["pendingTag"].get<std::string>(), "v99.0.0-beta.900");
+    EXPECT_EQ(status["pendingAssetName"].get<std::string>(), "DiceNext-v99.0.0-beta.900-linux-amd64.tar.gz");
+    EXPECT_EQ(status["pendingAssetSize"].get<std::uint64_t>(), 123456u);
+    EXPECT_FALSE(status["pendingMatchesLatest"].get<bool>());
+    EXPECT_EQ(status["phase"].get<std::string>(), "available");
+    EXPECT_EQ(status["scheduledInstallAt"].get<std::int64_t>(), 0);
+    EXPECT_FALSE(service.requestInstall(error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(UpdateService, ClearPendingDeletesStagedFilesAndResetsStatus) {
+    ScheduledUpdateFixture fixture;
+    const auto pending = fixture.root / "updates" / "pending";
+    const auto cached = fixture.root / "updates" / "downloads" / "DiceNext-v99.0.0-beta.900.zip";
+    writeResponse(cached, "cached-package-bytes");
+    writeResponse(pending / "update.json", nlohmann::json{
+        {"tag", "v99.0.0-beta.900"},
+        {"version", "99.0.0"},
+        {"build", 900},
+        {"asset_name", "DiceNext-v99.0.0-beta.900.zip"},
+        {"asset_size", 20},
+        {"install_plan_enabled", false}
+    }.dump());
+
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<bool>("update/auto_check", false);
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{});
+
+    ASSERT_TRUE(service.status()["pending"].get<bool>());
+    ASSERT_EQ(service.status()["pendingAssetName"].get<std::string>(), "DiceNext-v99.0.0-beta.900.zip");
+
+    std::string error;
+    ASSERT_TRUE(service.clearPending(error));
+    EXPECT_FALSE(std::filesystem::exists(pending));
+    EXPECT_FALSE(std::filesystem::exists(cached));
+
+    const auto after = service.status();
+    EXPECT_FALSE(after["pending"].get<bool>());
+    EXPECT_EQ(after["pendingTag"].get<std::string>(), "");
+    EXPECT_EQ(after["pendingAssetName"].get<std::string>(), "");
+    EXPECT_EQ(after["pendingAssetSize"].get<std::uint64_t>(), 0u);
+    EXPECT_FALSE(after["pendingMatchesLatest"].get<bool>());
+    EXPECT_EQ(after["phase"].get<std::string>(), "idle");
+}

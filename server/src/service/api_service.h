@@ -619,6 +619,15 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         }
         jsonReply(ok(updateService.status()), std::move(cb));
     }, {drogon::Post});
+
+    app.registerHandler("/api/system/update/pending", [&updateService](Req, CB&& cb) {
+        std::string error;
+        if (!updateService.clearPending(error)) {
+            jsonReply(fail(error), std::move(cb));
+            return;
+        }
+        jsonReply(ok(updateService.status()), std::move(cb));
+    }, {drogon::Delete});
     // ── JS 插件管理 ────────────────────────────────────────────
     // Management for plugins/js/*.js: list / upload / toggle / delete / reload.
     static auto pluginsJson = [](JsPluginManager& jm) {
