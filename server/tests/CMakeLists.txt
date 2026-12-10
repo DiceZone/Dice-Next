@@ -64,6 +64,7 @@ set(TEST_SOURCES
     test_expression_fallback.cpp
     test_roll_command_parser.cpp
     test_update_service.cpp
+    test_libcurl_http.cpp
     test_posix_update.cpp
     test_check_roll_override.cpp
     test_markdown.cpp

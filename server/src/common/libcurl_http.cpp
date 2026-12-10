@@ -1,8 +1,11 @@
 #include "libcurl_http.h"
 
+#include "logger.h"
+
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -110,6 +113,13 @@ int onProgress(void* client, curl_off_t, curl_off_t now, curl_off_t, curl_off_t)
     return 0;
 }
 
+// Scheme and host only: request URLs may carry tokens in the path or query.
+std::string urlHost(const std::string& url) {
+    const auto scheme = url.find("://");
+    const auto start = scheme == std::string::npos ? 0 : scheme + 3;
+    return url.substr(0, url.find_first_of("/?#", start));
+}
+
 bool isSmtp(const std::string& url) {
     return url.rfind("smtp://", 0) == 0 || url.rfind("smtps://", 0) == 0;
 }
@@ -190,10 +200,19 @@ FetchResult fetch(const Fetch& request) {
     if (request.noProxy) curl_easy_setopt(curl.easy, CURLOPT_NOPROXY, "*");
     if (request.ipv4Only) curl_easy_setopt(curl.easy, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     if (request.minTls12) curl_easy_setopt(curl.easy, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-    if (const char* ca = std::getenv("CURL_CA_BUNDLE"); ca && *ca)
-        curl_easy_setopt(curl.easy, CURLOPT_CAINFO, ca);
-    else if (const char* ssl = std::getenv("SSL_CERT_FILE"); ssl && *ssl)
-        curl_easy_setopt(curl.easy, CURLOPT_CAINFO, ssl);
+    // A CA file named in the environment replaces the default store (the
+    // system store on Windows). Remember it so a stale or unrelated file can
+    // be bypassed below instead of breaking every HTTPS request.
+    std::string environmentCa;
+    for (const char* name : {"CURL_CA_BUNDLE", "SSL_CERT_FILE"}) {
+        if (const char* value = std::getenv(name); value && *value) {
+            environmentCa = std::string(name) + "=" + value;
+            curl_easy_setopt(curl.easy, CURLOPT_CAINFO, value);
+            break;
+        }
+    }
+    char errorDetail[CURL_ERROR_SIZE] = {};
+    curl_easy_setopt(curl.easy, CURLOPT_ERRORBUFFER, errorDetail);
 
     std::unique_ptr<Mime> mime;
     if (!request.form.empty()) {
@@ -259,7 +278,21 @@ FetchResult fetch(const Fetch& request) {
         }
     }
 
-    const CURLcode code = curl_easy_perform(curl.easy);
+    CURLcode code = curl_easy_perform(curl.easy);
+    if (!environmentCa.empty() &&
+        (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE)) {
+        // Verification fails before any request data is exchanged, so the
+        // same transfer can simply be repeated against the default store.
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) {
+            DICE_LOG_WARN("环境变量 {} 指定的证书文件无法验证 {}（{}），已改用系统默认证书重试；"
+                "该变量若非有意设置，请删除。", environmentCa, urlHost(request.url),
+                errorDetail[0] ? errorDetail : curl_easy_strerror(code));
+        }
+        errorDetail[0] = '\0';
+        curl_easy_setopt(curl.easy, CURLOPT_CAINFO, nullptr);
+        code = curl_easy_perform(curl.easy);
+    }
     outFile.reset();
     inFile.reset();
     result.curlCode = static_cast<int>(code);
@@ -271,7 +304,12 @@ FetchResult fetch(const Fetch& request) {
     if (code != CURLE_OK) {
         if (result.cancelled) result.error = "已取消";
         else if (state.tooLarge || sink.tooLarge) result.error = "下载超过大小限制";
-        else result.error = curl_easy_strerror(code);
+        else {
+            result.error = curl_easy_strerror(code);
+            // The fixed text alone cannot tell an untrusted issuer from a name
+            // mismatch or an unreachable host; libcurl's detail can.
+            if (errorDetail[0]) result.error += std::string("（") + errorDetail + "）";
+        }
         return result;
     }
     if (!smtp && (result.http < 200 || result.http >= 300)) {
