@@ -169,6 +169,24 @@ static void stop_core(pid_t core) {
     waitpid(core, NULL, 0);
 }
 
+static void write_core_pid(pid_t core) {
+    char path[PATH_MAX];
+    join(path, g_state, ".core.pid");
+    FILE *file = fopen(path, "w");
+    if (!file) return;
+    fprintf(file, "%ld\n", (long)core);
+    fclose(file);
+}
+
+static void clear_core_pid_if_matching(pid_t core) {
+    char path[PATH_MAX], text[64];
+    join(path, g_state, ".core.pid");
+    if (!read_trimmed(path, text, sizeof text)) return;
+    char expected[64];
+    snprintf(expected, sizeof expected, "%ld", (long)core);
+    if (strcmp(text, expected) == 0) unlink(path);
+}
+
 // Runs in a grandchild of the launcher (reparented to launchd, so it never
 // lingers as a zombie of the client).  Holds `ready` open until the core exits.
 static void watch(pid_t app, const char *server, int ready) {
@@ -189,6 +207,7 @@ static void watch(pid_t app, const char *server, int ready) {
     char *argv[] = {(char *)server, NULL};
     pid_t core;
     if (posix_spawn(&core, server, &actions, &attributes, argv, environ) != 0) _exit(1);
+    write_core_pid(core);
 
     int queue = kqueue();
     struct kevent events[2];
@@ -196,6 +215,7 @@ static void watch(pid_t app, const char *server, int ready) {
     EV_SET(&events[1], core, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
     if (queue < 0 || kevent(queue, events, 2, NULL, 0, NULL) < 0 || kill(app, 0) != 0) {
         stop_core(core);
+        clear_core_pid_if_matching(core);
         _exit(0);
     }
     for (;;) {
@@ -204,9 +224,11 @@ static void watch(pid_t app, const char *server, int ready) {
         if (count < 0 && errno == EINTR) continue;
         if (count == 1 && (pid_t)event.ident == core) {
             waitpid(core, NULL, 0);
+            clear_core_pid_if_matching(core);
             _exit(0);
         }
         stop_core(core);
+        clear_core_pid_if_matching(core);
         _exit(0);
     }
     (void)ready;
@@ -274,6 +296,8 @@ int main(int argc, char *argv[]) {
         if (panel_url(url, sizeof url)) {
             close(ready[0]);
             setenv("DICENEXT_BUNDLED_CORE_URL", url, 1);
+            setenv("DICENEXT_BUNDLED_CORE_STATE_DIR", g_state, 1);
+            setenv("DICENEXT_BUNDLED_CORE_BIN", server, 1);
             argv[0] = client;
             execv(client, argv);
             alert_and_exit("无法启动 Dice!Next 客户端。");

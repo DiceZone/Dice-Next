@@ -25,18 +25,30 @@ fi
 printf '%s\n' "$$" > "$lock/pid"
 
 core_pid=''
+stop_pid() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((attempt=0; attempt<50; attempt++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
 cleanup() {
-  if [[ -n "$core_pid" ]]; then
-    kill -TERM "$core_pid" 2>/dev/null || true
-    for ((attempt=0; attempt<50; attempt++)); do
-      kill -0 "$core_pid" 2>/dev/null || break
-      sleep 0.1
-    done
-    kill -KILL "$core_pid" 2>/dev/null || true
-    wait "$core_pid" 2>/dev/null || true
+  local active_pid=''
+  if [[ -f "$state/.core.pid" ]]; then
+    active_pid=$(cat "$state/.core.pid" 2>/dev/null || true)
   fi
-  rm -f -- "$lock/pid"
-  rmdir -- "$lock"
+  if [[ -n "$active_pid" && "$active_pid" != "$core_pid" ]]; then
+    stop_pid "$active_pid"
+  fi
+  if [[ -n "$core_pid" ]]; then
+    stop_pid "$core_pid"
+  fi
+  rm -f -- "$state/.core.pid" "$lock/pid"
+  rmdir -- "$lock" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -57,7 +69,7 @@ if [[ $(cat "$state/.bundle-version" 2>/dev/null || true) != "$version" || ! -f 
   printf '%s\n' "$version" > "$state/.bundle-version"
 fi
 
-rm -f -- "$state/.panel-url"
+rm -f -- "$state/.panel-url" "$state/.core.pid"
 (
   cd -- "$state"
   export DICENEXT_APP_MANAGED=1
@@ -65,13 +77,18 @@ rm -f -- "$state/.panel-url"
   exec "$core/dice-next-server"
 ) &
 core_pid=$!
+printf '%s\n' "$core_pid" > "$state/.core.pid"
 
 for ((attempt=0; attempt<200; attempt++)); do
   kill -0 "$core_pid" 2>/dev/null || break
   if [[ -s "$state/.panel-url" ]]; then
     url=$(cat "$state/.panel-url")
     if [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]+/$ ]]; then
-      DICENEXT_BUNDLED_CORE_URL="$url" "$client" "$@"
+      DICENEXT_BUNDLED_CORE_URL="$url" \
+        DICENEXT_BUNDLED_CORE_STATE_DIR="$state" \
+        DICENEXT_BUNDLED_CORE_BIN="$core/dice-next-server" \
+        DICENEXT_BUNDLED_CORE_LIB="$core/lib" \
+        "$client" "$@"
       exit
     fi
   fi
