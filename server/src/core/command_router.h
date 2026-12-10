@@ -10437,14 +10437,14 @@ private:
                 // 对齐海豹：自定义日志站时提示用户注意（并非官方站点）。
                 if (!official) out += "\n" + i18n_.tr(loc, "log.unofficial_site");
                 a->sendGroupMessage(groupId, out);
-                if (sendFile) {
-                    // Pass the raw content (sent as base64://) so a remote OneBot
-                    // needn't read our local path; keep the on-disk copy as fallback.
-                    a->uploadGroupFile(groupId, fileName, fileBody, path);
-                }
             } else {
                 a->sendGroupMessage(groupId, i18n_.tr(loc, "log.upload_failed", {{"error", res}}));
             }
+            // The transcript is rendered locally, so the group still gets the
+            // file when the log site cannot be reached. Pass the raw content
+            // (sent as base64://) so a remote OneBot needn't read our local
+            // path; keep the on-disk copy as fallback.
+            if (sendFile && !fileBody.empty()) a->uploadGroupFile(groupId, fileName, fileBody, path);
         };
         if (!liveLink.empty()) {
             if (auto adapter = adapters_.getAdapter(adapterId)) {
