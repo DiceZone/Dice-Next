@@ -106,25 +106,48 @@ jobs:
           uri() { jq -rn --arg v "$1" '$v | @uri'; }
           api="$MIRROR_URL/api/releases/$REPOSITORY/$(uri "$TAG")"
           auth=(-H "Authorization: Bearer $MIRROR_TOKEN")
-          curl -fsS --retry 3 "${auth[@]}" "$api" > "$RUNNER_TEMP/present.json"
+          # EdgeOne sometimes drops the response (HTTP/2 INTERNAL_ERROR, 550/554,
+          # 408) after the mirror already stored the file, and curl does not
+          # retry those. Use HTTP/1.1, and after a failure ask the mirror whether
+          # the file arrived before sending it again; uploads are idempotent.
+          list() {
+            curl -fsS --http1.1 --retry 5 --retry-all-errors --connect-timeout 20 "${auth[@]}" \
+              "$api" > "$RUNNER_TEMP/present.json"
+          }
+          present() {
+            jq -e --arg n "$1" --arg s "$2" 'any(.files[]; .name == $n and .sha256 == $s)' \
+              "$RUNNER_TEMP/present.json" > /dev/null
+          }
+          list
           upload() {
-            local file="$1" name sha
+            local file="$1" name sha attempt
             name=$(basename "$file")
             sha=$(sha256sum "$file" | cut -d ' ' -f 1)
-            if jq -e --arg n "$name" --arg s "$sha" 'any(.files[]; .name == $n and .sha256 == $s)' \
-                 "$RUNNER_TEMP/present.json" > /dev/null; then
+            if present "$name" "$sha"; then
               echo "已存在：$name"
               return
             fi
-            echo "上传：$name ($(stat -c %s "$file") 字节)"
-            curl -fsS --retry 3 --retry-all-errors --connect-timeout 20 "${auth[@]}" \
-              -H "X-Content-Sha256: $sha" -T "$file" "$api/files/$(uri "$name")" > /dev/null
+            for attempt in 1 2 3 4 5; do
+              echo "上传：$name ($(stat -c %s "$file") 字节，第 $attempt 次)"
+              if curl -fsS --http1.1 --connect-timeout 20 --max-time 1200 "${auth[@]}" \
+                   -H "X-Content-Sha256: $sha" -T "$file" "$api/files/$(uri "$name")" > /dev/null; then
+                return
+              fi
+              sleep $((attempt * 10))
+              if list && present "$name" "$sha"; then
+                echo "镜像已收到：$name"
+                return
+              fi
+            done
+            echo "::error::$name 上传 5 次仍未成功。"
+            return 1
           }
           shopt -s nullglob
           for file in "$DIR"/*; do [[ "$file" == *.json ]] || upload "$file"; done
           for file in "$DIR"/*.json; do upload "$file"; done
           if [[ "$LATEST" == true ]]; then
-            curl -fsS --retry 3 "${auth[@]}" -X POST "$api/latest" | tee "$RUNNER_TEMP/latest.json"
+            curl -fsS --http1.1 --retry 5 --retry-all-errors --connect-timeout 20 "${auth[@]}" \
+              -X POST "$api/latest" | tee "$RUNNER_TEMP/latest.json"
             echo
           fi
           {
