@@ -18,6 +18,7 @@ set(TEST_SOURCES
     test_app_host_win.cpp
     test_tray_settings.cpp
     test_webui_legacy.cpp
+    test_external_webui_access.cpp
     test_cooldown_manager.cpp
     test_counter_store.cpp
     test_log_usage.cpp

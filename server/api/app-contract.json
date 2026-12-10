@@ -3,7 +3,7 @@
   "schema": 1,
   "models": {
     "SystemStatus": {"fields": {"status": "string", "version": "string", "prerelease": "bool", "buildNumber": "string", "buildTime": "string", "api_level": "int", "min_client_api_level": "int", "uptime": "int"}},
-    "ServerConfig": {"fields": {"host": "string", "port": "int", "restart_required": "bool"}},
+    "ServerConfig": {"fields": {"host": "string", "port": "int", "allow_external": "bool", "loopback_only": "bool", "has_password": "bool", "restart_required": "bool"}},
     "LogMode": {"fields": {"level": "string", "raw": "bool"}},
     "NetworkInfo": {"sources": ["server/src/service/network_info_service.cpp"], "fields": {"lan": "NetworkScope", "wan": "NetworkScope", "refreshing": "bool"}},
     "NetworkScope": {"fields": {"status": "string", "addresses": "list<string>"}},
@@ -154,6 +154,7 @@
     {"path": "/api/system/cloudban/sync", "methods": ["POST"]},
     {"path": "/api/system/events", "methods": ["GET", "PUT"]},
     {"path": "/api/system/expression-engine", "methods": ["GET"]},
+    {"path": "/api/system/external-webui", "methods": ["PUT"], "response": "ServerConfig"},
     {"path": "/api/system/forward-long", "methods": ["GET"]},
     {"path": "/api/system/friend-clean", "methods": ["GET"]},
     {"path": "/api/system/global", "methods": ["GET"]},

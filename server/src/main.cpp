@@ -21,6 +21,7 @@
 #include "service/mcp_service.h"
 #include "service/http_auth_path.h"
 #include "service/web_auth.h"          // WebUI 登录鉴权
+#include "service/external_webui_access.h" // 外部 WebUI 访问控制开关
 #include "service/webui_legacy.h"
 #include "service/sso_routes.h"        // WebUI 第三方登录（OpenID Connect）
 #include "service/chat_image.h"        // 模拟聊天图片本地化
@@ -122,9 +123,7 @@ bool isDiceFlatsManagedMode() {
 }
 
 bool isLoopbackPeer(const drogon::HttpRequestPtr& req) {
-    const std::string ip = req->peerAddr().toIp();
-    return ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1" ||
-           ip.rfind("::ffff:127.", 0) == 0;
+    return dice::webui::isLoopbackIp(req->peerAddr().toIp());
 }
 
 /// Embedded WebView on the phone talks to loopback. Skip panel password there;
@@ -3697,15 +3696,60 @@ static int realMain(int argc, char* argv[]) {
     // 公寓托管实例自动启用第三方登录的后台任务。声明在 configMgr 之后：退出时先于它停止并结束。
     dice::sso::BackgroundTask managedSsoSetup;
 
-    // ── WebUI 登录鉴权 ───────────────────────────────────
+    // ── WebUI 登录鉴权与外部访问开关 ─────────────────────
     auto& webAuth = dice::WebAuth::instance();
     webAuth.configure(configMgr.get<std::string>("webui/password", ""),
         std::filesystem::path(configPath) / "webui_sessions.json",
         configMgr.get<std::string>("server/api_key", ""));
+#ifdef __ANDROID__
+    constexpr bool kDefaultLocalSetupOnly = true;
+#else
+    constexpr bool kDefaultLocalSetupOnly = false;
+#endif
+    dice::webui::ExternalPanelAccess::instance().configure(
+        configMgr.get<bool>("webui/allow_external", true),
+        configMgr.get<bool>("webui/local_setup_only", kDefaultLocalSetupOnly));
     const std::string sessionCookieName = webAuth.sessionCookieName();
     // H2: X-API-Key 凭据（服务间/脚本调用）。仅配置了 key 时生效。
     const std::string apiKey = configMgr.get<std::string>("server/api_key", "");
     const bool diceFlatsManaged = isDiceFlatsManagedMode();
+
+    // 外部 WebUI 访问控制：先于静态文件与动态路由生效，关闭时拒绝非回环面板网页与管理 API，
+    // 但放行机器人协议（QQ 官方 Webhook、MCP）和公开媒体资源链接。
+    app.registerPreRoutingAdvice(
+        [](const drogon::HttpRequestPtr& req,
+           drogon::AdviceCallback&& stop, drogon::AdviceChainCallback&& next) {
+            const std::string path = dice::authRoutePath(req->path());
+            auto& access = dice::webui::ExternalPanelAccess::instance();
+            const auto decision = dice::webui::evaluateExternalAccess({
+                access.allowExternal(),
+                access.localSetupOnly(),
+                dice::WebAuth::instance().hasPassword(),
+                isLoopbackPeer(req),
+                path,
+            });
+            if (decision == dice::webui::ExternalDecision::Allow) {
+                next();
+                return;
+            }
+            auto resp = drogon::HttpResponse::newHttpResponse();
+            resp->setStatusCode(drogon::k403Forbidden);
+            resp->addHeader("Cache-Control", "no-store");
+            if (path.rfind("/api/", 0) == 0) {
+                resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
+                if (decision == dice::webui::ExternalDecision::DenySetupLocalOnly) {
+                    resp->setBody("{\"code\":403,\"message\":\"setup_local_only\",\"need_setup\":true}");
+                } else {
+                    resp->setBody("{\"code\":403,\"message\":\"external_webui_disabled\"}");
+                }
+            } else {
+                resp->setContentTypeString("text/html; charset=utf-8");
+                resp->setBody(decision == dice::webui::ExternalDecision::DenySetupLocalOnly
+                    ? dice::webui::setupLocalOnlyHtmlPage()
+                    : dice::webui::disabledHtmlPage());
+            }
+            stop(resp);
+        });
 
     // 前置拦截：设了口令时，/api/* 需有效会话 Cookie（放行登录/状态查询与静态文件）。
     app.registerPreHandlingAdvice(
@@ -3806,9 +3850,14 @@ static int realMain(int argc, char* argv[]) {
                 auto& auth = dice::WebAuth::instance();
                 const bool passwordless = localAppSession(req);
                 const bool hasPassword = auth.hasPassword();
+                const auto& extAccess = dice::webui::ExternalPanelAccess::instance();
+                const bool externalSetupBlocked =
+                    !isLoopbackPeer(req) && extAccess.localSetupOnly() && !hasPassword;
                 const bool required = !passwordless && hasPassword;
-                const bool needSetup = !passwordless && !hasPassword && allowFirstPasswordSetup(req);
-                const bool setupOnDevice = !passwordless && !hasPassword && !allowFirstPasswordSetup(req);
+                const bool needSetup = !passwordless && !hasPassword &&
+                    allowFirstPasswordSetup(req) && !externalSetupBlocked;
+                const bool setupOnDevice = !passwordless && !hasPassword &&
+                    (!allowFirstPasswordSetup(req) || externalSetupBlocked);
                 std::string token;
                 bool usedLegacyCookie = false;
                 bool authed = passwordless || (required && findValidWebSession(
@@ -3821,6 +3870,9 @@ static int realMain(int argc, char* argv[]) {
                     {"data", {{"required", required}, {"authed", authed},
                               {"need_setup", needSetup},
                               {"setup_on_device", setupOnDevice},
+                              {"has_password", hasPassword},
+                              {"allow_external", extAccess.allowExternal()},
+                              {"external_setup_blocked", externalSetupBlocked},
                               {"passwordless", passwordless},
                               {"role", authed ? dice::sso::roleName(role) : "none"},
                               {"identity", authed && !identity.empty()
@@ -3938,7 +3990,9 @@ static int realMain(int argc, char* argv[]) {
             [jResp, &configMgr, sessionCookieName](const drogon::HttpRequestPtr& req,
                     std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
                 try {
-                    if (!allowFirstPasswordSetup(req)) {
+                    if (!allowFirstPasswordSetup(req) ||
+                        (dice::webui::ExternalPanelAccess::instance().localSetupOnly() &&
+                         !isLoopbackPeer(req))) {
                         cb(jResp({{"code", 403}, {"message", "请先在手机本机的 Dice!Next 中设置管理密码"}}, drogon::k403Forbidden));
                         return;
                     }
@@ -3997,27 +4051,87 @@ static int realMain(int argc, char* argv[]) {
                               {"data", {{"enabled", dice::WebAuth::instance().hasPassword()}}}}));
                 } catch (const std::exception& e) { cb(jResp({{"code", 1}, {"message", e.what()}})); }
             }, {drogon::Get, drogon::Put});
-        // 运行 IP/端口：读取/保存。⚠️ HTTP 监听在启动时绑定，改了**需重启**才生效（drogon
-        // 无法运行时换监听）；故返回 restart_required=true。可配合 /api/system/restart 自动重启。
+        // 运行 IP/端口与外部 WebUI 访问开关：
+        // - host/port 改动需重启生效（restart_required=true）
+        // - allow_external 改动立即生效（关闭时即刻拒绝外部访问并断开已有外部实时连接），并持久化到配置
         app.registerHandler("/api/system/server-config",
             [jResp, &configMgr](const drogon::HttpRequestPtr& req,
                     std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
                 try {
-                    bool changed = false;
+                    bool listenChanged = false;
+                    bool configChanged = false;
                     if (req->method() == drogon::Put) {
                         auto j = nlohmann::json::parse(req->getBody());
-                        if (j.contains("host") && j["host"].is_string())
-                            { configMgr.set<std::string>("server/host", j["host"].get<std::string>()); changed = true; }
+                        if (j.contains("host") && j["host"].is_string()) {
+                            const std::string nextHost = j["host"].get<std::string>();
+                            if (nextHost != configMgr.get<std::string>("server/host", "0.0.0.0")) {
+                                configMgr.set<std::string>("server/host", nextHost);
+                                listenChanged = true;
+                                configChanged = true;
+                            }
+                        }
                         if (j.contains("port") && j["port"].is_number()) {
                             int p = j["port"].get<int>();
-                            if (p >= 1 && p <= 65535) { configMgr.set<int>("server/port", p); changed = true; }
+                            if (p >= 1 && p <= 65535 && p != configMgr.get<int>("server/port", 18088)) {
+                                configMgr.set<int>("server/port", p);
+                                listenChanged = true;
+                                configChanged = true;
+                            }
                         }
-                        if (changed) configMgr.save();
+                        std::optional<bool> nextAllowExternal;
+                        if (j.contains("allow_external") && j["allow_external"].is_boolean()) {
+                            nextAllowExternal = j["allow_external"].get<bool>();
+                            configMgr.set<bool>("webui/allow_external", *nextAllowExternal);
+                            configChanged = true;
+                        }
+                        if (configChanged) {
+                            if (!configMgr.save()) {
+                                cb(jResp({{"code", 1}, {"message", "无法保存配置，请检查 config 目录写入权限"}}, drogon::k500InternalServerError));
+                                return;
+                            }
+                            if (nextAllowExternal.has_value()) {
+                                dice::webui::ExternalPanelAccess::instance().setAllowExternal(*nextAllowExternal);
+                            }
+                        }
                     }
+                    const std::string currentHost = configMgr.get<std::string>("server/host", "0.0.0.0");
+                    const bool allowExternal = dice::webui::ExternalPanelAccess::instance().allowExternal();
                     cb(jResp({{"code", 0}, {"message", "ok"}, {"data", {
-                        {"host", configMgr.get<std::string>("server/host", "0.0.0.0")},
+                        {"host", currentHost},
                         {"port", configMgr.get<int>("server/port", 18088)},
-                        {"restart_required", changed}}}}));
+                        {"allow_external", allowExternal},
+                        {"loopback_only", dice::webui::isLoopbackHost(currentHost)},
+                        {"has_password", dice::WebAuth::instance().hasPassword()},
+                        {"restart_required", listenChanged}}}}));
+                } catch (const std::exception& e) { cb(jResp({{"code", 1}, {"message", e.what()}})); }
+            }, {drogon::Get, drogon::Put});
+        // 专用「允许外部 WebUI」开关接口（与 /api/system/server-config 共享同一持久化键与即时生效机制）。
+        app.registerHandler("/api/system/external-webui",
+            [jResp, &configMgr](const drogon::HttpRequestPtr& req,
+                    std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+                try {
+                    if (req->method() == drogon::Put) {
+                        auto j = nlohmann::json::parse(req->getBody());
+                        if (!j.contains("allow_external") || !j["allow_external"].is_boolean()) {
+                            cb(jResp({{"code", 400}, {"message", "缺少布尔字段 allow_external"}}, drogon::k400BadRequest));
+                            return;
+                        }
+                        const bool allow = j["allow_external"].get<bool>();
+                        configMgr.set<bool>("webui/allow_external", allow);
+                        if (!configMgr.save()) {
+                            cb(jResp({{"code", 1}, {"message", "无法保存配置，请检查 config 目录写入权限"}}, drogon::k500InternalServerError));
+                            return;
+                        }
+                        dice::webui::ExternalPanelAccess::instance().setAllowExternal(allow);
+                    }
+                    const std::string currentHost = configMgr.get<std::string>("server/host", "0.0.0.0");
+                    cb(jResp({{"code", 0}, {"message", "ok"}, {"data", {
+                        {"allow_external", dice::webui::ExternalPanelAccess::instance().allowExternal()},
+                        {"loopback_only", dice::webui::isLoopbackHost(currentHost)},
+                        {"host", currentHost},
+                        {"port", configMgr.get<int>("server/port", 18088)},
+                        {"has_password", dice::WebAuth::instance().hasPassword()},
+                        {"restart_required", false}}}}));
                 } catch (const std::exception& e) { cb(jResp({{"code", 1}, {"message", e.what()}})); }
             }, {drogon::Get, drogon::Put});
     }
