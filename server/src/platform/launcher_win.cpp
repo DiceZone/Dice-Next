@@ -2,6 +2,7 @@
 // Win32 libraries, so it can prepare PATH before dice-next-core.exe loads DLLs.
 #include <windows.h>
 #include <shellapi.h>
+#include "app_host_win.h"
 #include "startup_guard.h"
 #include "../common/update_schedule.h"
 
@@ -292,8 +293,12 @@ bool launchCore(const fs::path& root, const std::vector<std::wstring>& args) {
     mutableCommand.push_back(L'\0');
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(core.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE, 0, nullptr,
-                        root.c_str(), &startup, &process)) {
+    const bool appManaged = dice::app_host::managed();
+    const BOOL inheritHandles = dice::app_host::launchCoreInheritHandles(appManaged) ? TRUE : FALSE;
+    const DWORD creationFlags =
+        static_cast<DWORD>(dice::app_host::launchCoreCreationFlags(appManaged));
+    if (!CreateProcessW(core.c_str(), mutableCommand.data(), nullptr, nullptr, inheritHandles,
+                        creationFlags, nullptr, root.c_str(), &startup, &process)) {
         std::wcerr << L"Dice!Next could not start core (Win32 error " << GetLastError() << L").\n";
         return false;
     }
@@ -341,6 +346,7 @@ int runLauncher(const fs::path& root, const std::vector<std::wstring>& args, DWO
 } // namespace
 
 int wmain() {
+    dice::app_host::detachManagedConsole();
     int argc = 0;
     LPWSTR* rawArgs = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!rawArgs) return 1;

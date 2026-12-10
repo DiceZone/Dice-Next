@@ -15,6 +15,7 @@ set(TEST_SOURCES
     test_brotli_security.cpp
     test_script_execution_windows_macros.cpp
     test_startup_guard.cpp
+    test_app_host_win.cpp
     test_tray_settings.cpp
     test_webui_legacy.cpp
     test_cooldown_manager.cpp

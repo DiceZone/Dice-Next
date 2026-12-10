@@ -255,10 +255,13 @@ inline void relaunchSelf() {
         const std::wstring workingDir = target.parent_path().wstring();
         STARTUPINFOW si{}; si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        // A fresh console, matching what the old `start ""` produced: this
-        // process still owns the current one and is about to close it.
+        // Under the desktop App (DICENEXT_APP_STOP_EVENT set), relaunch silently
+        // with CREATE_NO_WINDOW so updating or restarting the core never pops up
+        // a stray console window. Standalone launches still get a fresh console.
+        const DWORD creationFlags =
+            static_cast<DWORD>(dice::app_host::relaunchCreationFlags(dice::app_host::managed()));
         if (CreateProcessW(target.c_str(), buf.data(), nullptr, nullptr, FALSE,
-                           CREATE_NEW_CONSOLE, nullptr,
+                           creationFlags, nullptr,
                            workingDir.empty() ? nullptr : workingDir.c_str(), &si, &pi)) {
             CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
         }
@@ -275,15 +278,21 @@ inline void relaunchSelf() {
 /// Set console to UTF-8 mode (cross-platform)
 void setupConsole() {
 #if defined(_WIN32) || defined(_WIN64)
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCP(CP_UTF8);
-    // Enable ANSI escape sequences on Windows 10+
-    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (hOut != INVALID_HANDLE_VALUE) {
-        DWORD mode = 0;
-        if (GetConsoleMode(hOut, &mode)) {
-            mode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-            SetConsoleMode(hOut, mode);
+    if (dice::app_host::managed()) {
+        // Detach any console accidentally inherited from an older core/launcher
+        // that used CREATE_NEW_CONSOLE during an update.
+        dice::app_host::detachManagedConsole();
+    } else {
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleCP(CP_UTF8);
+        // Enable ANSI escape sequences on Windows 10+
+        HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hOut != INVALID_HANDLE_VALUE) {
+            DWORD mode = 0;
+            if (GetConsoleMode(hOut, &mode)) {
+                mode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+                SetConsoleMode(hOut, mode);
+            }
         }
     }
 #endif
