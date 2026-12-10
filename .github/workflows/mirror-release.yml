@@ -127,19 +127,19 @@ jobs:
               echo "已存在：$name"
               return
             fi
-            for attempt in 1 2 3 4 5; do
+            for attempt in $(seq 1 10); do
               echo "上传：$name ($(stat -c %s "$file") 字节，第 $attempt 次)"
               if curl -fsS --http1.1 --connect-timeout 20 --max-time 1200 "${auth[@]}" \
                    -H "X-Content-Sha256: $sha" -T "$file" "$api/files/$(uri "$name")" > /dev/null; then
                 return
               fi
-              sleep $((attempt * 10))
+              sleep $(( attempt < 3 ? attempt * 10 : 30 ))
               if list && present "$name" "$sha"; then
                 echo "镜像已收到：$name"
                 return
               fi
             done
-            echo "::error::$name 上传 5 次仍未成功。"
+            echo "::error::$name 上传 10 次仍未成功。"
             return 1
           }
           shopt -s nullglob
