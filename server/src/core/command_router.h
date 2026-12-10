@@ -241,6 +241,23 @@ public:
     inline static thread_local std::string s_replyCat;
     const std::string& lastReplyCategory() const { return s_replyCat; }
     bool lastReplyWasRoll() const { return s_replyCat == "roll"; }
+    // 本条指令的结构化结果，形状与海豹 commandInfo 相同（cmd/rule/pcName/items）。
+    // 随骰娘回复写进跑团日志；染色器的回声工坊导出据此生成 <dice>/<hitpoint> 动画行。
+    // 暗骰不记：群里那条回执若带着点数，结果就从日志里漏出去了。
+    inline static thread_local nlohmann::json s_cmdInfo;
+    /// 取走本条指令的 commandInfo（没有则为 null）。须紧跟 handleMessage 调用，
+    /// 之后插件钩子再执行指令会覆盖它。
+    nlohmann::json takeCommandInfo() { nlohmann::json j = std::move(s_cmdInfo); s_cmdInfo = nullptr; return j; }
+    /// 往本条的 commandInfo 追加一项；cmd 不同（或还没有）就换成新的一份。
+    void addCommandInfoItem(const std::string& cmd, const std::string& rule, const std::string& pcName,
+                            nlohmann::json item, nlohmann::json extra = nlohmann::json::object()) {
+        if (!s_cmdInfo.is_object() || s_cmdInfo.value("cmd", std::string()) != cmd) {
+            s_cmdInfo = nlohmann::json{{"cmd", cmd}, {"pcName", pcName}, {"items", nlohmann::json::array()}};
+            if (!rule.empty()) s_cmdInfo["rule"] = rule;
+            for (auto& [k, v] : extra.items()) s_cmdInfo[k] = v;
+        }
+        s_cmdInfo["items"].push_back(std::move(item));
+    }
     inline static thread_local int shortcutDepth_ = 0;
     inline static thread_local int shortcutPersona_ = 0;
     inline static thread_local std::optional<int> shortcutNextPersona_;
@@ -318,6 +335,7 @@ public:
         quoteOverride_.clear();   // reset per-message reply-quote override (#10)
         forwardNodes_.clear();    // reset per-message 合并转发节点 (#6)
         s_replyCat.clear();       // 每条消息重置回复类别
+        s_cmdInfo = nullptr;      // 每条消息重置指令结构化结果
         officialCard_.reset();
         snAcknowledgment_ = false;
         const auto preservedPersona = shortcutNextPersona_; shortcutNextPersona_.reset();
@@ -1152,8 +1170,24 @@ private:
         const bool compact = j < cmd.size() &&
             !std::isspace(static_cast<unsigned char>(cmd[j]));
         std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact);
-        if (hidden) { sendPrivate(msg, out); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
+        if (hidden) { s_cmdInfo = nullptr; sendPrivate(msg, out); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
         return out;
+    }
+
+    /// .r 的 commandInfo 项（海豹 cmd=roll：expr/reason/result）。result 是整数就存数字，
+    /// 否则（命运骰、骰池等）原样存文本。
+    void noteRollInfo(const Message& msg, const std::string& expr, const std::string& reason,
+                      const std::string& resultText) {
+        nlohmann::json item{{"expr", expr}};
+        if (!reason.empty()) item["reason"] = reason;
+        const std::string r = trim(resultText);
+        const size_t digits = !r.empty() && r[0] == '-' ? 1 : 0;
+        if (r.size() > digits && r.size() < 10
+            && r.find_first_not_of("0123456789", digits) == std::string::npos)
+            item["result"] = parseIntOr(r, 0);
+        else
+            item["result"] = r;
+        addCommandInfoItem("roll", "", displayNameRaw(msg), std::move(item));
     }
 
     std::string handleRoll(Locale loc, const Message& msg, const std::string& restRaw,
@@ -1242,6 +1276,7 @@ private:
                 int face = parseIntOr(le.substr(1), 0);
                 if (face > 0) if (auto rv = rouletteDraw(msg, face)) {
                     recordDiceSamples(msg, face, {*rv});
+                    noteRollInfo(msg, "1D" + std::to_string(face), reason, std::to_string(*rv));
                     std::string res = "1D" + std::to_string(face) + "=" + std::to_string(*rv);
                     return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason",
                         {{"nick", nick}, {"reason", reason}, {"res", res}});
@@ -1260,6 +1295,7 @@ private:
                 : i18n_.tr(loc, result.errorKey);
             if (!result.individualResults.empty())
                 recordSimpleDiceResult(msg, expr, result.individualResults);
+            noteRollInfo(msg, expr, reason, shortRollDetail(result));
             return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason",
                 {{"nick", nick}, {"reason", reason}, {"res", shortForm ? shortRollDetail(result) : result.detail}});
         }
@@ -1277,6 +1313,7 @@ private:
                 : i18n_.tr(loc, result.errorKey);
             if (!result.individualResults.empty())
                 recordSimpleDiceResult(msg, expr, result.individualResults);
+            noteRollInfo(msg, expr, reason, shortRollDetail(result));
             if (i > 0) res << ", \n";
             res << (shortForm ? shortRollDetail(result) : result.detail);
         }
@@ -1294,6 +1331,19 @@ private:
     /// the original RD::RollSuccessLevel. Rule is set per-group/user via .setcoc.
     static SuccessLevel rollSuccessLevel(int res, int rate, int rule = 0) {
         return check_rules::coc(res, rate, rule);
+    }
+
+    /// 海豹 commandInfo 的成功等级编码：-2 大失败 / -1 失败 / 1 成功 / 2 困难 / 3 极难 / 4 大成功。
+    static int sealRank(SuccessLevel lv) {
+        switch (lv) {
+            case SuccessLevel::kCritical: return 4;
+            case SuccessLevel::kExtreme:  return 3;
+            case SuccessLevel::kHard:     return 2;
+            case SuccessLevel::kRegular:  return 1;
+            case SuccessLevel::kFailure:  return -1;
+            case SuccessLevel::kFumble:   return -2;
+        }
+        return -1;
     }
 
     const char* levelKey(SuccessLevel lv) const {
@@ -1772,11 +1822,17 @@ private:
             if (!std::isalpha(static_cast<unsigned char>(nx))) { hidden = true; ++j; }
         }
         // In DND mode, .rc is a d20 ability/skill check (.ra stays COC d100).
-        if (c1 == 'c' && dndModeOn(msg)) return handleDndCheck(loc, msg, trim(cmd.substr(j)));
+        if (c1 == 'c' && dndModeOn(msg)) {
+            auto out = handleDndCheck(loc, msg, trim(cmd.substr(j)));
+            if (hidden) s_cmdInfo = nullptr;
+            return out;
+        }
         // 黏着形（".rapass23"，b/p 与 ra/rc 之间无空格）→ b/p 可吃后随 ASCII 字母技能，
         // 即 ".rapass23" 按「最长指令优先」= .rap ass 23；空格形 ".ra pass 23" 仍检定 pass。
         bool glued = j < cmd.size() && cmd[j] != ' ';
-        return handleCheck(loc, msg, trim(cmd.substr(j)), hidden, glued);
+        auto out = handleCheck(loc, msg, trim(cmd.substr(j)), hidden, glued);
+        if (hidden) s_cmdInfo = nullptr;
+        return out;
     }
 
     // Both ordinary checks and temporary +/- adjustments must resolve the same
@@ -1950,6 +2006,12 @@ private:
         if (recordStats) {
             recordRollStat(msg, attr, lv);   // accumulate per-skill for .hiy 统计
             recordDiceSamples(msg, 100, {rollValue});
+            // 海豹 cmd=ra 项。version=101 让染色器按「检定值,出目」输出，而不是旧版的
+            // 「属性值,检定值」；rank 用海豹的 -2..4 编码。
+            addCommandInfoItem("ra", "coc7", displayNameRaw(msg),
+                {{"expr1", "D100"}, {"expr2", attr}, {"outcome", rollValue}, {"attrVal", rate},
+                 {"checkVal", rate}, {"rank", sealRank(lv)}, {"version", 101}},
+                {{"cocRule", getCocRule(msg)}});
         }
         const std::string nick = displayName(msg);
         const auto grade = replyGrade(lv);
@@ -3657,6 +3719,8 @@ private:
         int total = rolled + mod;
         std::string modStr = (mod >= 0 ? "+" : "") + std::to_string(mod);
         std::string label = remainder.empty() ? first : remainder;
+        addCommandInfoItem("rc", "dnd5e", displayNameRaw(msg),
+            {{"expr", "D20" + modStr}, {"reason", first}, {"result", total}});
         return i18n_.tr(loc, "dnd.rc.result",
             {{"nick", displayName(msg)}, {"attr", label}, {"roll", rollStr},
              {"mod", modStr}, {"total", std::to_string(total)}, {"command", trim(msg.content)}});
@@ -4140,6 +4204,7 @@ private:
         std::map<std::string, std::string> formulaBefore;
         std::map<std::string, int> changes;
         std::map<std::string, std::string> formulaChanges;   // 公式属性（伤害加值）：存原文
+        nlohmann::json hpInfoItems = nlohmann::json::array();   // 海豹 cmd=st 项：仅生命值增减
         std::map<std::string, std::string> strChanges;       // 关联/表达式属性：存原文
 
         // DND 钱币按最小单位（cp）统一结算，写回时按 pp/gp/ep/sp/cp
@@ -4333,12 +4398,17 @@ private:
                     if (nv < 0) nv = 0;
                     cards_.setAttr(user, group, HP_CANON, nv);
                     changes[key] = nv;
+                    hpInfoItems.push_back({{"attr", "hp"}, {"isInc", false}, {"modExpr", valTok},
+                        {"type", "mod"}, {"valOld", curHp}, {"valNew", nv}});
                 } else {                                         // 设值/治疗：夹 [0, 上限]
                     int nv = modifier ? curHp + value : value;
                     if (nv < 0) nv = 0;
                     if (hpmaxOpt && nv > *hpmaxOpt) nv = *hpmaxOpt;
                     cards_.setAttr(user, group, HP_CANON, nv);
                     changes[key] = nv;
+                    if (modifier)
+                        hpInfoItems.push_back({{"attr", "hp"}, {"isInc", value >= 0}, {"modExpr", valTok},
+                            {"type", "mod"}, {"valOld", curHp}, {"valNew", nv}});
                 }
                 continue;
             }
@@ -4472,6 +4542,8 @@ private:
             }
         }
         edited.insert(edited.end(), std::make_move_iterator(derived.begin()), std::make_move_iterator(derived.end()));
+        for (auto& item : hpInfoItems)
+            addCommandInfoItem("st", dndModeOn(msg) ? "dnd5e" : "coc7", displayNameRaw(msg), std::move(item));
         const std::string fdetail = renderSheet(loc, std::move(edited), card_sheet::Mode::kDelta);
         std::string reply = i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", fdetail}});
         const auto baseReceipt = reply;
@@ -4704,6 +4776,11 @@ private:
         const auto notice = coc7InsanityNotice(loc, msg, finalSan, loss, fromCard, day);
         if (fromCard && (loss != 0 || fromPow) && !coc7SaveDay(msg, *before, day, finalSan))
             return coc7SanityText(loc, "conflict");
+
+        addCommandInfoItem("sc", "coc7", displayNameRaw(msg),
+            {{"outcome", res}, {"exprs", nlohmann::json::array({"D100", sucExpr, failExpr})},
+             {"rank", sealRank(lv)}, {"sanOld", san}, {"sanNew", finalSan}},
+            {{"cocRule", getCocRule(msg)}});
 
         const char* gradeKey =
             (lv == SuccessLevel::kFumble) ? "dice.level.fumble" :
@@ -11511,9 +11588,10 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
         row.images = urls.dump();
     }
 
-    void recordMessage(const Message& msg, const std::string& reply) {
+    void recordMessage(const Message& msg, const std::string& reply,
+                       const nlohmann::json& commandInfo = nullptr) {
         recordIncoming(msg);
-        if (!reply.empty()) recordBotReply(msg, reply);
+        if (!reply.empty()) recordBotReply(msg, reply, commandInfo);
     }
 
     /// 入站消息落游戏日志。与骰娘回复拆开——回复可能经 AI 后台线程润色/翻译
@@ -11562,7 +11640,9 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
     }
 
     /// 骰娘回复落游戏日志（最终发送文本，含润色/翻译后的版本）。
-    void recordBotReply(const Message& msg, const std::string& reply) {
+    /// @p commandInfo 是这条回复对应指令的结构化结果（takeCommandInfo），没有就传 null。
+    void recordBotReply(const Message& msg, const std::string& reply,
+                        const nlohmann::json& commandInfo = nullptr) {
         if (isIdentityEmailCommand(msg) || isLiveLogLinkCommand(msg)) return;
         if (reply.empty() || !isLogRecording(msg)) return;
         int logId = activeLogId(msg);
@@ -11574,6 +11654,7 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
             m.logId = logId; m.sender = i18n_.tr(localeForGroup(msg), "log.bot_name");
             m.userId = msg.selfId.empty() ? std::string("0") : msg.selfId;
             m.content = reply; m.createdAt = nowIso();
+            if (commandInfo.is_object()) m.commandInfo = commandInfo.dump();
             // 骰娘回复也可能带图（[img,file=..]/自定义回复的图码），一并提取，
             // 供导出 HTML 内嵌 / 日志站替换稳定链接。本地资产引用无需下载。
             std::string rimgs = extractImageRefs(reply);

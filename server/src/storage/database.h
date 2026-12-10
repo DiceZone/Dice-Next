@@ -175,6 +175,7 @@ struct GameLogMessageRow {
     std::string content;
     std::string createdAt;   // ISO 8601
     std::string images;      // JSON 数组，本条消息的图片引用（URL 或本地落地文件名）
+    std::string commandInfo; // 骰娘回复对应指令的结构化结果（海豹 commandInfo 同形 JSON），无则为空
 };
 
 /// persisted group-chat message (chat.db). Mirrors the simulated-chat
@@ -809,7 +810,8 @@ private:
             orm::make_column("user_id", &GameLogMessageRow::userId),
             orm::make_column("content", &GameLogMessageRow::content),
             orm::make_column("created_at", &GameLogMessageRow::createdAt),
-            orm::make_column("images", &GameLogMessageRow::images)
+            orm::make_column("images", &GameLogMessageRow::images),
+            orm::make_column("command_info", &GameLogMessageRow::commandInfo, orm::default_value(""))
         )
     ));
 

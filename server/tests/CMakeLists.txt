@@ -80,6 +80,7 @@ set(TEST_SOURCES
     test_nickname_command.cpp
     test_log_bot_off.cpp
     test_log_nickname.cpp
+    test_log_command_info.cpp
     test_reply_manager.cpp
     test_legacy_clock_command.cpp
     test_legacy_command_arguments.cpp

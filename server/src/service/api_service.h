@@ -5154,10 +5154,10 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 const std::string content = "〔场景：" + sceneName + "〕\n" + line.msg.content;
                 const std::string uid = line.msg.userId.empty() ? std::string("0") : line.msg.userId;
                 text += "〔场景：" + sceneName + "〕\n" + line.msg.sender + "(" + uid + ") " + logsvc::slashTime(line.msg.createdAt) + "\n" + line.msg.content + "\n\n";
-                items.push_back(J{{"id", ++index}, {"nickname", line.msg.sender}, {"IMUserId", "QQ:" + uid}, {"time", toEpoch(line.msg.createdAt)}, {"message", content}, {"isDice", !selfId.empty() && uid == selfId}, {"commandId", 0}, {"commandInfo", nullptr}, {"rawMsgId", ""}, {"uniformId", "QQ:" + uid}, {"channel", ""}});
+                items.push_back(J{{"id", ++index}, {"nickname", line.msg.sender}, {"IMUserId", "QQ:" + uid}, {"time", toEpoch(line.msg.createdAt)}, {"message", content}, {"isDice", !selfId.empty() && uid == selfId}, {"commandId", 0}, {"commandInfo", logsvc::parseCommandInfo(line.msg.commandInfo)}, {"rawMsgId", ""}, {"uniformId", "QQ:" + uid}, {"channel", ""}});
                 parquetw::LogRow row; row.id = static_cast<uint64_t>(index); row.nickname = line.msg.sender; row.imUserId = "QQ:" + uid;
                 row.time = static_cast<int64_t>(toEpoch(line.msg.createdAt)); row.message = content; row.isDice = !selfId.empty() && uid == selfId;
-                row.commandId = 0; row.commandInfo = ""; row.uniformId = "QQ:" + uid; parquetRows.push_back(std::move(row));
+                row.commandId = 0; row.commandInfo = line.msg.commandInfo; row.uniformId = "QQ:" + uid; parquetRows.push_back(std::move(row));
             }
             const std::string name = gameName.empty() ? ("跨团日志 " + code) : ("跨团日志：" + gameName);
             const std::string groupId = "cross-" + code;

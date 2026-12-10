@@ -90,7 +90,8 @@ WHEN EXISTS(SELECT 1 FROM live_sessions WHERE log_id=NEW.log_id AND state='live'
  INSERT INTO live_outbox SELECT log_id,seq,json_object('seq',seq,'op','add','item',
  json_object('rawMsgId',msg_prefix||NEW.id,'message',NEW.content,'nickname',NEW.sender,
  'IMUserId',(CASE WHEN platform IN ('onebot_v11','milky','openopq','qq_official') THEN 'QQ' ELSE platform END)||':'||NEW.user_id,'time',coalesce(unixepoch(NEW.created_at),0),
- 'isDice',json(CASE WHEN bot<>'' AND bot=NEW.user_id THEN 'true' ELSE 'false' END)))
+ 'isDice',json(CASE WHEN bot<>'' AND bot=NEW.user_id THEN 'true' ELSE 'false' END),
+ 'commandInfo',CASE WHEN json_valid(NEW.command_info) THEN json(NEW.command_info) END))
  FROM live_sessions WHERE log_id=NEW.log_id;
 END;
 CREATE TRIGGER IF NOT EXISTS live_message_edit AFTER UPDATE OF content ON game_log_messages
@@ -126,6 +127,14 @@ void prepareSchema(Connection& db) {
                 "DROP TRIGGER IF EXISTS live_message_add; DROP TRIGGER IF EXISTS live_message_edit;"
                 "DROP TRIGGER IF EXISTS live_message_delete;");
     }
+    bool carriesCommandInfo;
+    {
+        // 旧版触发器不带 commandInfo；CREATE TRIGGER IF NOT EXISTS 不会替换它，须先删掉。
+        Statement trigger(db, "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='live_message_add' "
+                              "AND sql LIKE '%commandInfo%'");
+        carriesCommandInfo = trigger.step();
+    }
+    if (!carriesCommandInfo) db.exec("DROP TRIGGER IF EXISTS live_message_add;");
     db.exec(triggers);
     db.exec("COMMIT");
 }

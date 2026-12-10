@@ -184,6 +184,15 @@ inline std::string makeUniformId(const std::string& groupId) {
     return groupId + ":" + std::to_string((long long)std::time(nullptr));
 }
 
+/// 存储里的 commandInfo 文本 → JSON；空串或坏数据都当作没有（null），与海豹一致。
+inline json parseCommandInfo(const std::string& text) {
+    if (text.empty()) return nullptr;
+    try {
+        auto j = json::parse(text);
+        return j.is_object() ? j : json(nullptr);
+    } catch (...) { return nullptr; }
+}
+
 /// 把日志渲染成 SealDice 标准 items 数组（海豹染色器/日志站可解析）。
 /// 与 sealdice-core model/log.go 的 LogOneItem json tag 逐字段对齐。
 /// @p selfId 骰娘账号，用于标注 isDice（骰娘消息染色）。
@@ -212,7 +221,7 @@ inline json renderSealItems(Database& db, int logId, ConfigManager* cfg, const s
                 {"message", content},
                 {"isDice", !selfId.empty() && uid == selfId},
                 {"commandId", 0},
-                {"commandInfo", nullptr},
+                {"commandInfo", parseCommandInfo(m.commandInfo)},
                 {"rawMsgId", ""},
                 {"uniformId", "QQ:" + uid},
                 {"channel", ""},
@@ -314,7 +323,8 @@ inline std::vector<parquetw::LogRow> renderLogRows(Database& db, int logId, Conf
             r.message = content;
             r.isDice = (!selfId.empty() && uid == selfId);
             r.commandId = 0;
-            r.commandInfo = "";
+            // 海豹 V105 的 commandInfo 列就是 JSON 文本，空串表示没有。
+            r.commandInfo = m.commandInfo;
             r.uniformId = "QQ:" + uid;
             rows.push_back(std::move(r));
         }

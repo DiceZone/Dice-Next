@@ -1782,9 +1782,13 @@ static int realMain(int argc, char* argv[]) {
         if (forcePlainText) preferredReplyFormat = dice::ContentFormat::kPlainText;
         dice::I18n::beginOutboundCapture(preferredReplyFormat, replyStyle);
         std::string reply;
+        nlohmann::json commandInfo;   // 掷骰类指令的结构化结果，随骰娘回复写进跑团日志
         {
             dice::ProcessingScope builtinScope(dice::ProcessingSource{"内置指令", msg.content.substr(0, msg.content.find_first_of(" \t")), "", ""});
             reply = cmdRouter.handleMessage(msg);
+            // 紧跟 handleMessage 取走：后面的插件钩子也可能执行指令，会覆盖它。
+            commandInfo = cmdRouter.takeCommandInfo();
+            if (reply.empty()) commandInfo = nullptr;
         }
         auto replySources = cmdRouter.lastProcessingSources();
         bool processingPartial = cmdRouter.lastProcessingPartial() || receivedHook.failed || receivedHook.pending;
@@ -1874,7 +1878,7 @@ static int realMain(int argc, char* argv[]) {
         // AI 网关是同步 curl（最长 30s），此前润色/翻译/对话都直接跑在适配器消息线程
         // 上，一次超时全部指令失效 30 秒。需要 AI 后处理的回复把这一整段投给
         // aiwork::Worker 后台执行；不需要 AI 时原地执行，行为与旧版完全一致。
-        auto finishReply = [&adapterMgr, &cmdRouter, &configMgr, &db, &jsMod, officialCard, snAcknowledgment,
+        auto finishReply = [&adapterMgr, &cmdRouter, &configMgr, &db, &jsMod, officialCard, snAcknowledgment, commandInfo,
                             forcePlainText, preferredReplyFormat, replyStyle, replySources, processingPartial,
                             processingTrigger = dice::activeProcessingContext.trigger](
             const dice::Message& msg, std::string reply, std::string broadcast,
@@ -1944,7 +1948,8 @@ static int realMain(int argc, char* argv[]) {
             }
             // .log 游戏日志：记录骰娘回复正文（入站已在消息线程记过）。官方 QQ 的 .sn
             // 状态行只是名片的替代展示，每条回复都会重复一遍，写进跑团日志会让记录一片混乱。
-            if (!reply.empty()) cmdRouter.recordBotReply(msg, reply);
+            // commandInfo 属于触发这次处理的指令；AI 对话等整群回复不带。
+            if (!reply.empty()) cmdRouter.recordBotReply(msg, reply, wholeRoom ? nlohmann::json() : commandInfo);
             // 模拟聊天窗 + chat.db 持久化（骰娘侧）。私聊使用稳定的
             // private:<用户号> 作用域，避免不同私聊混在旧的空 groupId 中。
             if ((msg.type == dice::MessageType::kGroup && !msg.targetId.empty())
@@ -4392,11 +4397,13 @@ static int realMain(int argc, char* argv[]) {
                         && dice::CommandRouter::isAtSelf(msg) && !cmdRouter.isGroupLocked(msg);
                     bool replyOff = msg.type == dice::MessageType::kGroup && !msg.targetId.empty()
                                     && cmdRouter.isReplyDisabledFor(msg.platform, msg.targetId, msg.adapterId);
+                    nlohmann::json testCommandInfo;
                     {
                         // 抛异常时也要结束捕获：线程局部状态会残留到这个 HTTP 线程的下一个请求。
                         struct CaptureEnd { bool open = true; ~CaptureEnd() { if (open) dice::I18n::endOutboundCapture(); } } capture;
                         dice::I18n::beginOutboundCapture(preferredReplyFormat, replyStyle);
                         reply = cmdRouter.handleMessage(msg, forced);
+                        testCommandInfo = reply.empty() ? nlohmann::json() : cmdRouter.takeCommandInfo();
                         capture.open = false;
                         replyFormat = dice::I18n::endOutboundCapture();
                     }
@@ -4495,7 +4502,7 @@ static int realMain(int argc, char* argv[]) {
                         if (!tgt.empty() && dice::aitrans::covers(configMgr, aiCat))
                             reply = dice::aitrans::translate(configMgr, tgt, reply, replyFormat);
                     }
-                    cmdRouter.recordMessage(msg, reply);
+                    cmdRouter.recordMessage(msg, reply, testCommandInfo);
                     // 测试台沿用统计行为，但绝不能伪造真实的群聊使用资格。
                     cmdRouter.recordPlayerActivity(msg, didCommand, false);
                 }

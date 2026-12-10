@@ -439,7 +439,9 @@ bool Database::open(const std::string& path) {
                     orm::make_column("user_id", &GameLogMessageRow::userId),
                     orm::make_column("content", &GameLogMessageRow::content),
                     orm::make_column("created_at", &GameLogMessageRow::createdAt),
-                    orm::make_column("images", &GameLogMessageRow::images)
+                    orm::make_column("images", &GameLogMessageRow::images),
+                    // 必须带缺省值：NOT NULL 又无缺省的新列会让 sync_schema 删表重建，日志全丢。
+                    orm::make_column("command_info", &GameLogMessageRow::commandInfo, orm::default_value(""))
                 )
             )
         );
