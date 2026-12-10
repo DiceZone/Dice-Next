@@ -119,12 +119,62 @@ jobs:
               "$RUNNER_TEMP/present.json" > /dev/null
           }
           list
+          # Large files go up in 8 MiB pieces: EdgeOne cuts long uploads to the
+          # origin, and a cut then costs one piece instead of the whole file.
+          # The mirror answers every piece with how much it holds ("received"),
+          # so after any failure the next try resumes exactly there.
+          chunk=$((8 * 1024 * 1024))
+          upload_pieces() {
+            local file="$1" name="$2" sha="$3" size offset=0 end code received failures=0
+            size=$(stat -c %s "$file")
+            echo "分块上传：$name ($size 字节)"
+            while :; do
+              end=$(( offset + chunk < size ? offset + chunk - 1 : size - 1 ))
+              dd if="$file" of="$RUNNER_TEMP/piece" bs=1M iflag=skip_bytes,count_bytes \
+                skip="$offset" count=$((end - offset + 1)) status=none
+              : > "$RUNNER_TEMP/piece.json"
+              code=$(curl -sS --http1.1 --connect-timeout 20 --max-time 300 "${auth[@]}" \
+                -H "X-Content-Sha256: $sha" -H "Content-Range: bytes $offset-$end/$size" \
+                -T "$RUNNER_TEMP/piece" -o "$RUNNER_TEMP/piece.json" -w '%{http_code}' \
+                "$api/files/$(uri "$name")") || code=000
+              received=$(jq -r '.received // empty' "$RUNNER_TEMP/piece.json" 2>/dev/null || true)
+              case "$code" in
+                200|201) return ;;
+                202|409)
+                  if [[ "$received" =~ ^[0-9]+$ ]]; then
+                    [[ "$code" == 409 ]] && echo "  镜像已有 $received 字节，从那里继续"
+                    offset=$received
+                    continue
+                  fi
+                  if [[ "$code" == 409 ]]; then
+                    echo "::error::$name：$(cat "$RUNNER_TEMP/piece.json")"
+                    return 1
+                  fi ;;
+                400)
+                  if grep -q 'SHA-256 mismatch' "$RUNNER_TEMP/piece.json"; then
+                    echo "::error::$name 校验不符：$(cat "$RUNNER_TEMP/piece.json")"
+                    return 1
+                  fi ;;
+              esac
+              failures=$((failures + 1))
+              echo "  第 $offset 字节起的分块失败（HTTP $code，累计 $failures 次）"
+              if (( failures >= 20 )); then
+                echo "::error::$name 分块上传失败 20 次，放弃。"
+                return 1
+              fi
+              sleep $(( failures < 3 ? failures * 5 : 15 ))
+            done
+          }
           upload() {
             local file="$1" name sha attempt
             name=$(basename "$file")
             sha=$(sha256sum "$file" | cut -d ' ' -f 1)
             if present "$name" "$sha"; then
               echo "已存在：$name"
+              return
+            fi
+            if (( $(stat -c %s "$file") > chunk )); then
+              upload_pieces "$file" "$name" "$sha"
               return
             fi
             for attempt in $(seq 1 10); do
