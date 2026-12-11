@@ -13,6 +13,7 @@
 #include "ai_gateway.h"
 #include "heart_debounce.h"
 #include "heart_settings.h"
+#include "update_service.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -452,6 +453,17 @@ private:
         return {};
     }
 
+    // 设备信息：系统、CPU 架构与是否在容器内运行。取值与更新程序选安装包相同
+    // （openopq 下载的 target 也是这套命名）；进程生命周期内不变，只探测一次。
+    static void addDevice(json& body) {
+        static const json device = [] {
+            return json{{"os", dice::update::currentOs()},
+                        {"arch", dice::update::currentArch()},
+                        {"container", dice::update::detectContainerEnvironment().detected}};
+        }();
+        for (const auto& [key, value] : device.items()) body[key] = value;
+    }
+
     std::pair<int, std::string> doReport(
         const Target& target,
         const std::string& status,
@@ -491,6 +503,7 @@ private:
             {"command_count", commandCountProvider_ ? commandCountProvider_() : 0},
             {"public_show", publicShow()},
         };
+        addDevice(body);
         {
             std::lock_guard<std::mutex> lock(mu_);
             auto& state = states_[adapterId];
@@ -548,6 +561,7 @@ private:
                 {"dice_type", "dicenext"}, {"dice_version", versionString() + "(" + bn + ")"},
                 {"plugin_version", versionString()}, {"frame", adapter->version()},
             };
+            addDevice(registration);
             int registerStatus = 0;
             const std::string registerResponse = dice::ai::httpPostJson(
                 std::string(kOfficialHeartUrl) + "/api/unverified/register", "",
@@ -579,6 +593,7 @@ private:
             {"plugin_version", versionString()}, {"frame", adapter->version()},
             {"command_count", commandCountProvider_ ? commandCountProvider_() : 0},
         };
+        addDevice(body);
         int httpStatus = 0;
         const std::string response = dice::ai::httpPostJson(
             std::string(kOfficialHeartUrl) + "/api/unverified/heart", "",
