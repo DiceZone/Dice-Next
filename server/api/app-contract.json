@@ -187,6 +187,7 @@
     {"path": "/api/system/restart", "methods": ["POST"]},
     {"path": "/api/system/roll-reason", "methods": ["GET"]},
     {"path": "/api/system/server-config", "methods": ["GET", "PUT"], "response": "ServerConfig"},
+    {"path": "/api/system/sn-auto", "methods": ["GET", "PUT"]},
     {"path": "/api/system/status", "methods": ["GET"], "response": "SystemStatus"},
     {"path": "/api/system/sysinfo", "methods": ["GET"]},
     {"path": "/api/system/timezone", "methods": ["GET"]},

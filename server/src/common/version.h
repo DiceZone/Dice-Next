@@ -23,7 +23,7 @@ std::string buildTime();
 /// Level of the HTTP API that clients such as Dice!Next App rely on. Raise it
 /// when the API gains something a client needs, or changes so that a client
 /// built for an earlier level misbehaves.
-inline constexpr int kApiLevel = 1;
+inline constexpr int kApiLevel = 2;
 
 /// Oldest client API level this core still serves correctly. Raise it to the
 /// new kApiLevel when a change breaks clients built for earlier levels; they
