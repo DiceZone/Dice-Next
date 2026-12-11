@@ -1412,15 +1412,19 @@ TEST(LegacyCommands, SnRendersThePlayersSelectedAttributesOnBothPlatforms) {
     }
 }
 
+namespace {
+class SnCardAdapter final : public BindingAdapter {
+public:
+    std::string card;
+    int updates = 0;
+    std::string platform() const override { return "onebot_v11"; }
+    void setGroupCard(const std::string&, const std::string&, const std::string& value) override { card = value; ++updates; }
+};
+}
+
 TEST(LegacyCommands, SnDoesNotAppendAnEchoedOneBotCardToItself) {
-    class CardAdapter final : public BindingAdapter {
-    public:
-        std::string card;
-        std::string platform() const override { return "onebot_v11"; }
-        void setGroupCard(const std::string&, const std::string&, const std::string& value) override { card = value; }
-    };
     LegacyFixture f;
-    auto adapter = std::make_shared<CardAdapter>();
+    auto adapter = std::make_shared<SnCardAdapter>();
     f.adapters.registerAdapter(adapter);
     f.msg.extra["card"] = "笑嘻嘻";
     f.cards.setAttr(f.msg.senderId, f.msg.targetId, "san", 99);
@@ -1434,6 +1438,153 @@ TEST(LegacyCommands, SnDoesNotAppendAnEchoedOneBotCardToItself) {
     f.msg.extra["card"] = "新名";
     f.run(".sn");
     ASSERT_TRUE(adapter->card.find("新名 hp9") == 0);
+}
+
+TEST(LegacyCommands, SnAutoIncludesStoredDndSkills) {
+    LegacyFixture f;
+    auto adapter = std::make_shared<SnCardAdapter>();
+    f.adapters.registerAdapter(adapter);
+    ASSERT_EQ(f.run(".setdnd on"), "setdnd.on");
+    f.run(".pc new 游侠");
+    f.run(".st 运动3 察觉0");
+    ASSERT_FALSE(f.cards.getAttr(f.msg.senderId, f.msg.targetId, "运动").has_value());
+
+    f.run(".sn 运动 察觉 隐匿");
+    f.run(".sn auto");
+    ASSERT_EQ(adapter->card, "游侠 运动3 察觉0");
+    f.msg.extra["card"] = adapter->card;
+    f.run(".st 运动+2");
+    ASSERT_EQ(adapter->card, "游侠 运动5 察觉0");
+
+    f.msg.extra["card"] = adapter->card;
+    f.run(".sn {nick} 运动{运动}");
+    ASSERT_EQ(adapter->card, "玩家 运动5");
+    f.msg.extra["card"] = adapter->card;
+    f.run(".st 运动+1");
+    ASSERT_EQ(adapter->card, "玩家 运动6");
+
+    f.msg.platform = "qq_official";
+    f.msg.extra.erase("card");
+    f.run(".setdnd on");
+    f.run(".sn 运动 察觉");
+    ASSERT_EQ(f.router.officialSnBanner(f.msg), "游侠 运动6 察觉0");
+    ASSERT_EQ(adapter->card, "玩家 运动6");
+}
+
+TEST(LegacyCommands, SnAutoDefaultIsLivePersistentAndRespectsPersonalChoices) {
+    LegacyFixture f;
+    auto adapter = std::make_shared<SnCardAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.cfg.set<bool>("dice/auto_card", false);
+    f.run(".st hp10/20");
+    ASSERT_EQ(adapter->updates, 0);
+    f.cfg.set<bool>("dice/sn_auto", true);
+    ASSERT_TRUE(f.cfg.save());
+    ASSERT_TRUE(f.cfg.load());
+    f.run(".st hp+1");
+    ASSERT_EQ(adapter->card, "玩家 hp11/20");
+    f.run(".sn auto off");
+    const int stopped = adapter->updates;
+    f.run(".st hp+1");
+    ASSERT_EQ(adapter->updates, stopped);
+    f.cfg.set<bool>("dice/sn_auto", false);
+    f.cfg.set<bool>("dice/sn_auto", true);
+    f.run(".st hp+1");
+    ASSERT_EQ(adapter->updates, stopped);
+
+    f.run(".sn auto on");
+    f.cfg.set<bool>("dice/sn_auto", false);
+    f.run(".st hp+1");
+    ASSERT_EQ(adapter->card, "玩家 hp14/20");
+    f.run(".sn off");
+    f.cfg.set<bool>("dice/sn_auto", true);
+    const int cleared = adapter->updates;
+    f.run(".st hp+1");
+    ASSERT_EQ(adapter->updates, cleared);
+    ASSERT_TRUE(adapter->card.empty());
+}
+
+TEST(LegacyCommands, SnAutoDefaultPreservesLegacyOptOutAndGroupIsolation) {
+    LegacyFixture f;
+    auto adapter = std::make_shared<SnCardAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.cfg.set<bool>("dice/auto_card", false);
+    f.cfg.set<bool>("dice/sn_auto", true);
+    UserSettingRow old;
+    old.userId = f.msg.senderId; old.groupId = f.msg.targetId; old.key = "snAuto"; old.value = "";
+    f.db.getStorage()->insert(old);
+    f.run(".st hp10");
+    ASSERT_EQ(adapter->updates, 0);
+    f.msg.targetId = "other-group";
+    f.run(".st hp9");
+    ASSERT_EQ(adapter->updates, 1);
+    f.msg.targetId = "2000";
+    f.msg.senderId = "other-player";
+    f.run(".st hp8");
+    ASSERT_EQ(adapter->updates, 2);
+    f.msg.type = MessageType::kPrivate;
+    f.run(".st hp7");
+    ASSERT_EQ(adapter->updates, 2);
+}
+
+TEST(LegacyCommands, SnAutoDefaultSkipsMissingAttributesAndUsesSelectedContent) {
+    LegacyFixture f;
+    auto adapter = std::make_shared<SnCardAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.cfg.set<bool>("dice/auto_card", false);
+    f.cfg.set<bool>("dice/sn_auto", true);
+    f.run(".pc new 调查员");
+    f.run(".st 力量50");
+    ASSERT_EQ(adapter->updates, 0);
+    f.run(".setsn mp");
+    f.run(".st mp0");
+    ASSERT_EQ(adapter->card, "调查员 mp0/0");
+    f.run(".sn dex");
+    const int missing = adapter->updates;
+    f.run(".st mp1");
+    ASSERT_EQ(adapter->updates, missing);
+    f.run(".st dex60");
+    ASSERT_EQ(adapter->card, "调查员 dex60");
+    f.run(".sn {nick} MP{mp}");
+    f.run(".st mp+1");
+    ASSERT_EQ(adapter->card, "玩家 MP2");
+    f.run(".sn {nick} 缺失{unknown}");
+    const int missingTemplate = adapter->updates;
+    f.run(".st mp+1");
+    ASSERT_EQ(adapter->updates, missingTemplate);
+    f.cfg.set<bool>("dice/sn_auto", false);
+    f.run(".sn mp");
+    const int defaultOff = adapter->updates;
+    f.run(".st mp+1");
+    ASSERT_EQ(adapter->updates, defaultOff);
+}
+
+TEST(LegacyCommands, OfficialSnAutoDefaultUsesBannerWithoutChangingRealCards) {
+    LegacyFixture f;
+    auto adapter = std::make_shared<SnCardAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.msg.platform = "qq_official";
+    f.cfg.set<bool>("dice/auto_card", false);
+    f.cfg.set<bool>("dice/sn_auto", true);
+    f.run(".st 力量50");
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
+    f.run(".st san0");
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).find("san0") != std::string::npos);
+    ASSERT_EQ(adapter->updates, 0);
+    f.cfg.set<bool>("dice/sn_auto", false);
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
+    f.cfg.set<bool>("dice/sn_auto", true);
+    f.cfg.set<std::string>("dice/qq_sn_banner", "off");
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
+    f.cfg.set<std::string>("dice/qq_sn_banner", "plain");
+    f.run(".sn auto off");
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
+    f.run(".sn");
+    ASSERT_FALSE(f.router.officialSnBanner(f.msg).empty());
+    f.run(".sn off");
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
+    f.msg.type = MessageType::kPrivate;
+    ASSERT_TRUE(f.router.officialSnBanner(f.msg).empty());
 }
 
 TEST(LegacyCommands, OfficialSnRespectsScopedSettingsAndRetainsPlayerOptIn) {

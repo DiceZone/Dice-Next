@@ -301,7 +301,8 @@ public:
     std::string officialSnBanner(const Message& msg) {
         if (msg.platform != "qq_official" || msg.type == MessageType::kChannel) return {};
         if (officialSnBannerStyle(msg) == "off") return {};
-        if (getUserSetting(msg, "snPinned") != "1" && !snAutoOn(msg) && getUserSetting(msg, "snTemplate").empty())
+        if (getUserSetting(msg, "snPinned") != "1" && getUserSetting(msg, "snTemplate").empty()
+            && (!snAutoOn(msg) || !hasCurrentSnAttribute(msg)))
             return {};
         return compactSnCard(renderCurrentSn(msg));
     }
@@ -10148,13 +10149,23 @@ private:
         }
     }
 
+    std::optional<int> snAttrValue(const Message& msg, const std::string& attr) const {
+        const auto canonical = CharacterCardStore::canonical(attr);
+        // .st saves DND skill modifiers separately from ability scores and HP.
+        if (dndModeOn(msg) && !isDndCardSpecialInput(attr)) {
+            if (auto value = dndSkillValue(msg, attr)) return value;
+        } else if (auto value = cards_.getAttr(msg.senderId, cardScope(msg), attr)) {
+            return value;
+        }
+        return evalStrAttr(msg, canonical);
+    }
+
     /// Render the group card from an attribute-token list:
     ///   "<nick> hp10/10 san60/94 dex70"  (cur/max for hp/san/mp, plain otherwise)
     std::string renderSnAttrs(const Message& msg, const std::vector<std::string>& toks) {
         std::string out = displayNameRaw(snNameContext(msg));   // 设群名片：用原始名，不加 <>
         for (const auto& tok : toks) {
-            auto v = cards_.getAttr(msg.senderId, cardScope(msg), tok);
-            if (!v) v = evalStrAttr(msg, CharacterCardStore::canonical(tok));  // 关联属性求值
+            auto v = snAttrValue(msg, tok);
             if (!v) continue;                          // skip attributes the card lacks
             out += " " + tok + std::to_string(*v);
             if (auto mx = attrMax(CharacterCardStore::canonical(tok), msg)) out += "/" + std::to_string(*mx);
@@ -10171,7 +10182,7 @@ private:
                 if (e == std::string::npos) { out += tmpl[i++]; continue; }
                 std::string t = tmpl.substr(i + 1, e - i - 1);
                 if (t == "nick") out += resolveNickDisplay(snNameContext(msg));   // 名片模板：群名片/QQ昵称
-                else { auto v = cards_.getAttr(msg.senderId, cardScope(msg), t); out += v ? std::to_string(*v) : "0"; }
+                else out += std::to_string(snAttrValue(msg, t).value_or(0));
                 i = e + 1;
             } else out += tmpl[i++];
         }
@@ -10208,9 +10219,28 @@ private:
         const auto personal = getUserSetting(msg, "snPersonalAttrs");
         return renderSnAttrs(msg, personal.empty() ? snAttrs(msg) : snTokens(personal));
     }
+    // Automatic updates must not replace a group card with just a name or
+    // fabricated zeroes when none of the selected attributes have been entered.
+    bool hasCurrentSnAttribute(const Message& msg) const {
+        const auto tmpl = getUserSetting(msg, "snTemplate");
+        if (!tmpl.empty()) {
+            for (size_t i = 0; (i = tmpl.find('{', i)) != std::string::npos;) {
+                const auto end = tmpl.find('}', i + 1);
+                if (end == std::string::npos) break;
+                const auto attr = tmpl.substr(i + 1, end - i - 1);
+                if (attr != "nick" && snAttrValue(msg, attr).has_value()) return true;
+                i = end + 1;
+            }
+            return false;
+        }
+        const auto personal = getUserSetting(msg, "snPersonalAttrs");
+        for (const auto& attr : personal.empty() ? snAttrs(msg) : snTokens(personal))
+            if (snAttrValue(msg, attr).has_value()) return true;
+        return false;
+    }
     // 把当前名片静默应用到群（不返回提示）。官方 QQ 没有这个接口。
     void applySnCard(const Message& msg) {
-        if (msg.platform == "qq_official") return;
+        if (msg.platform == "qq_official" || !hasCurrentSnAttribute(msg)) return;
         sendSnCard(msg, renderCurrentSn(msg));
     }
     void rememberOfficialSn(const Message& msg) {
@@ -10244,8 +10274,22 @@ private:
         }
         return collapsed;
     }
-    bool snAutoOn(const Message& msg) const { return getUserSetting(msg, "snAuto") == "1"; }
-    // .st 改卡后调用：若本群开了 .sn auto，则实时刷新群名片。
+    bool snAutoOn(const Message& msg) const {
+        auto* storage = db_.getStorage();
+        if (!storage) return false;
+        try {
+            namespace orm = sqlite_orm;
+            const auto rows = storage->get_all<UserSettingRow>(orm::where(
+                orm::c(&UserSettingRow::userId) == msg.senderId
+                and orm::c(&UserSettingRow::groupId) == cardScope(msg)
+                and orm::c(&UserSettingRow::key) == std::string("snAuto")));
+            // Old versions persisted an empty value for explicit opt-out.
+            // Only an absent row inherits the global default.
+            if (!rows.empty()) return rows.front().value == "1";
+        } catch (...) { return false; }
+        return msg.type == MessageType::kGroup && cfg_.get<bool>("dice/sn_auto", false);
+    }
+    // .st 改卡后调用：个人选择优先，否则继承后台默认值。
     void maybeAutoSn(const Message& msg) {
         if (msg.type == MessageType::kPrivate || msg.targetId.empty()) return;
         if (snAutoOn(msg)) applySnCard(msg);
@@ -10258,7 +10302,7 @@ private:
         if (la == "off" || la == "clr") {
             setUserSetting(msg, "snTemplate", "");
             setUserSetting(msg, "snPersonalAttrs", "");
-            setUserSetting(msg, "snAuto", "");   // 关名片也关自动同步
+            setUserSetting(msg, "snAuto", "0");   // 明确关闭，不继承后台默认值
             setUserSetting(msg, "snPinned", "");
             if (msg.platform != "qq_official")
                 if (auto ad = adapters_.getAdapter(msg.adapterId)) ad->setGroupCard(msg.targetId, msg.senderId, "");
@@ -10269,7 +10313,7 @@ private:
         if (toLower(trim(w0)) == "auto") {
             std::string onoff = toLower(trim(w1));
             if (onoff == "off" || onoff == "clr") {
-                setUserSetting(msg, "snAuto", "");
+                setUserSetting(msg, "snAuto", "0");
                 return i18n_.tr(loc, "sn.auto_off");
             }
             setUserSetting(msg, "snAuto", "1");

@@ -1472,6 +1472,27 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Put});
 
+    // 默认自动同步玩家群名片；个人 .sn auto on/off 优先，保存后立即生效。
+    app.registerHandler("/api/system/sn-auto", [&cfg](Req req, CB&& cb) {
+        try {
+            if (req->method() == drogon::Put) {
+                const auto j = J::parse(req->body());
+                if (!j.is_object() || !j.contains("enabled") || !j["enabled"].is_boolean()) {
+                    jsonReply(fail("enabled must be a boolean"), std::move(cb));
+                    return;
+                }
+                const bool previous = cfg.get<bool>("dice/sn_auto", false);
+                cfg.set<bool>("dice/sn_auto", j["enabled"].get<bool>());
+                if (!cfg.save()) {
+                    cfg.set<bool>("dice/sn_auto", previous);
+                    jsonReply(fail("Failed to save settings"), std::move(cb));
+                    return;
+                }
+            }
+            jsonReply(ok(J{{"enabled", cfg.get<bool>("dice/sn_auto", false)}}), std::move(cb));
+        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
+    }, {drogon::Get, drogon::Put});
+
     // 禁用掷骰理由：.r 只显示结果，理由一律不显示（dice.roll_reason_disabled，默认 false）。
     app.registerHandler("/api/system/roll-reason", [&cfg](Req req, CB&& cb) {
         try {
