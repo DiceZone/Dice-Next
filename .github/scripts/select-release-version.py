@@ -6,6 +6,9 @@ import sys
 
 
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+)|-(beta|pre)\((\d+)\))?")
+EXPLICIT_VERSION = re.compile(
+    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\((?P<build>[1-9][0-9]{0,4})\))?"
+)
 LEGACY = (3, 0, 0)
 
 
@@ -17,21 +20,29 @@ def resolve(tags, channel, run, explicit=""):
     if current == LEGACY and not legacy and channel != "stable":
         raise ValueError("Publish the first stable release, v3.0.1, before starting the new beta/pre channels.")
 
+    stable_build = 0
     if legacy:
         version = current
     elif explicit:
-        numeric = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", explicit)
+        numeric = EXPLICIT_VERSION.fullmatch(explicit)
         if not numeric:
-            raise ValueError("An explicit version must be X.Y.Z (optionally prefixed with v).")
-        version = tuple(map(int, numeric.groups()))
+            raise ValueError("Expected X.Y.Z or stable X.Y.Z(build), optionally prefixed with v.")
+        version = tuple(map(int, numeric.groups()[:3]))
         if version <= current:
             raise ValueError("The explicit version must be greater than the latest published version.")
+        if numeric["build"]:
+            # Old bundled Apps only compare builds. Use the same real build in
+            # every binary and the manifest, while keeping the stable tag plain.
+            stable_build = int(numeric["build"])
+            # The build is also a 16-bit component of Windows VERSIONINFO.
+            if channel != "stable" or stable_build > 65535:
+                raise ValueError("An explicit build requires a stable release and a value from 1 to 65535.")
     else:
         major, minor, patch = current
         version = (major, minor + 1, 1) if patch >= 9 else (major, minor, patch + 1)
 
     number = ".".join(map(str, version))
-    build = legacy_build + 1 if legacy else (0 if channel == "stable" else run)
+    build = legacy_build + 1 if legacy else (stable_build if channel == "stable" else run)
     if channel != "stable" and build < 1:
         raise ValueError("A prerelease needs a positive build number.")
     if legacy:

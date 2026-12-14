@@ -9,7 +9,7 @@ on:
         options: [stable, beta, pre]
         default: beta
       version:
-        description: 手动指定 X.Y.Z（留空则自动递增，升主版本时填写）
+        description: 手动指定 X.Y.Z（留空自动递增，正式版可填 X.Y.Z(构建号)）
         type: string
         required: false
       app_tag:
