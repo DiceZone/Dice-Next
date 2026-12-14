@@ -52,6 +52,7 @@ struct SysInfo {
     int      memLoadPct  = 0;
     int      memSpeedMhz = 0;             // module speed (WMI; 0 = unknown)
     uint64_t procMemMB   = 0;             // legacy: footprint on macOS, RSS elsewhere
+    std::optional<double> procVirtualMB;  // snapshot only, includes reserved address space
     MemoryUsage memory;
     HostMetrics host;
     // Zero or one filesystem: the volume containing the selected data path.

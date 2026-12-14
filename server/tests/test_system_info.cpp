@@ -354,19 +354,21 @@ TEST(SystemInfoHistory, LinuxCountersKeepUnitsAndSkipLoopback) {
 TEST(SystemInfoHistory, ProcMemoryDistinguishesMissingCountersAndUnusedSwap) {
     std::istringstream host("MemTotal: 8192 kB\nMemAvailable: 3072 kB\nHugePages_Total: 0\n"
                             "SwapTotal: 4096 kB\nSwapFree: 2560 kB\n");
-    std::istringstream process("Name:\tdice-next\nVmRSS:\t2304 kB\nVmSwap: 0 kB\n");
+    std::istringstream process("Name:\tdice-next\nVmSize:\t16896 kB\nVmRSS:\t2304 kB\nVmSwap: 0 kB\n");
     dice::sysinfo::SysInfo s;
     dice::sysinfo::detail::readLinuxMemory(host, process, s);
     ASSERT_EQ(s.memUsedMB, uint64_t(5));
     ASSERT_EQ(s.memory.swapUsedMB.value_or(-1), 1.5);
     ASSERT_EQ(s.memory.rssMB.value_or(-1), 2.25);
+    ASSERT_EQ(s.procVirtualMB.value_or(-1), 16.5);
     ASSERT_EQ(s.memory.swapMB.value_or(-1), 0.0);
     std::istringstream invalid("SwapTotal: 512 kB\nSwapFree: 1024 kB\n");
-    std::istringstream denied("VmRSS: -1 kB\nVmSwap: unavailable\n");
+    std::istringstream denied("VmSize: -1 kB\nVmRSS: -1 kB\nVmSwap: unavailable\n");
     dice::sysinfo::SysInfo missing;
     dice::sysinfo::detail::readLinuxMemory(invalid, denied, missing);
     ASSERT_FALSE(missing.memory.swapUsedMB.has_value());
     ASSERT_FALSE(missing.memory.rssMB.has_value());
+    ASSERT_FALSE(missing.procVirtualMB.has_value());
     ASSERT_FALSE(missing.memory.swapMB.has_value());
 }
 

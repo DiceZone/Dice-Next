@@ -428,6 +428,7 @@ static void macProcessMemory(dice::sysinfo::SysInfo& s) {
                   reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return;
     s.procMemMB = info.phys_footprint / (1024ull * 1024ull);
     s.memory.rssMB = info.resident_size / kMiB;
+    s.procVirtualMB = info.virtual_size / kMiB;
     s.memory.compressedMB = info.compressed / kMiB;
 }
 #endif
@@ -471,7 +472,8 @@ void detail::readLinuxMemory(std::istream& meminfo, std::istream& status, SysInf
         if (auto rss = field(line, "VmRSS:")) {
             info.memory.rssMB = *rss / 1024.0;
             info.procMemMB = *rss / 1024;
-        } else if (auto swap = field(line, "VmSwap:")) info.memory.swapMB = *swap / 1024.0;
+        } else if (auto size = field(line, "VmSize:")) info.procVirtualMB = *size / 1024.0;
+        else if (auto swap = field(line, "VmSwap:")) info.memory.swapMB = *swap / 1024.0;
     }
 }
 
@@ -1126,6 +1128,9 @@ SysInfo gather(const std::filesystem::path& dataPath) {
         uint64_t availMB = ms.ullAvailPhys / (1024ull * 1024ull);
         s.memUsedMB = (s.memTotalMB > availMB) ? (s.memTotalMB - availMB) : 0;
         s.memLoadPct = static_cast<int>(ms.dwMemoryLoad);
+        // The virtual counters describe the calling process's user address space.
+        if (ms.ullTotalVirtual && ms.ullTotalVirtual >= ms.ullAvailVirtual)
+            s.procVirtualMB = (ms.ullTotalVirtual - ms.ullAvailVirtual) / kMiB;
     }
     FILETIME idle0, kern0, user0, idle1, kern1, user1;
     if (GetSystemTimes(&idle0, &kern0, &user0)) {
@@ -1235,13 +1240,16 @@ SysInfo gather(const std::filesystem::path& dataPath) {
     s.cpuLoadPct = linuxCpuLoad();
     std::ifstream meminfo("/proc/meminfo"), status("/proc/self/status");
     detail::readLinuxMemory(meminfo, status, s);
-    if (!s.memory.rssMB) {
+    if (!s.memory.rssMB || !s.procVirtualMB) {
         std::ifstream f("/proc/self/statm");
         uint64_t sz = 0, rss = 0;
         const auto pageBytes = sysconf(_SC_PAGESIZE);
         if (pageBytes > 0 && (f >> sz >> rss)) {
-            s.memory.rssMB = rss * (pageBytes / kMiB);
-            s.procMemMB = static_cast<uint64_t>(*s.memory.rssMB);
+            if (!s.procVirtualMB) s.procVirtualMB = sz * (pageBytes / kMiB);
+            if (!s.memory.rssMB) {
+                s.memory.rssMB = rss * (pageBytes / kMiB);
+                s.procMemMB = static_cast<uint64_t>(*s.memory.rssMB);
+            }
         }
     }
 

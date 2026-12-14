@@ -518,6 +518,7 @@ static J sysInfoJson(const std::string& databasePath) {
         {"cpu_mhz", si.cpuMhz}, {"cpu_load", si.cpuLoadPct},
         {"mem_total_mb", si.memTotalMB}, {"mem_used_mb", si.memUsedMB}, {"mem_load", si.memLoadPct},
         {"mem_speed_mhz", si.memSpeedMhz}, {"proc_mem_mb", si.procMemMB},
+        {"proc_virtual_mb", si.procVirtualMB ? J(*si.procVirtualMB) : J(nullptr)},
         {"disks", disks},
     };
     snapshot.update(sysinfo::resourceJson(si.memory, si.host));
