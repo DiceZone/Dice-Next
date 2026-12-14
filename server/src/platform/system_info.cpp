@@ -10,6 +10,9 @@
 #include <mutex>
 #include <cctype>
 #include <cstdlib>
+#include <charconv>
+
+static constexpr double kMiB = 1024.0 * 1024.0;
 
 // ─────────────────────────── Windows ───────────────────────────
 #if defined(_WIN32)
@@ -24,6 +27,14 @@
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "advapi32.lib")
+
+struct PageFilePages { uint64_t used = 0, total = 0; };
+static BOOL CALLBACK countPageFile(LPVOID context, PENUM_PAGE_FILE_INFORMATION file, LPCWSTR) {
+    auto& pages = *static_cast<PageFilePages*>(context);
+    pages.used += file->TotalInUse;
+    pages.total += file->TotalSize;
+    return TRUE;
+}
 
 static uint64_t ftToU64(const FILETIME& ft) {
     return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
@@ -410,17 +421,59 @@ static double macCpuLoad() {
     return total ? 100.0 * static_cast<double>(busy) / static_cast<double>(total) : -1.0;
 }
 
-static uint64_t macProcessMemoryMB() {
+static void macProcessMemory(dice::sysinfo::SysInfo& s) {
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO,
-                  reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return 0;
-    return info.phys_footprint / (1024ull * 1024ull);
+                  reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return;
+    s.procMemMB = info.phys_footprint / (1024ull * 1024ull);
+    s.memory.rssMB = info.resident_size / kMiB;
+    s.memory.compressedMB = info.compressed / kMiB;
 }
 #endif
 #endif  // platform helpers
 
 namespace dice::sysinfo {
+
+void detail::readLinuxMemory(std::istream& meminfo, std::istream& status, SysInfo& info) {
+    // Parse by line: some /proc entries have no unit, and status also has
+    // non-numeric fields. A missing/denied counter must not look like zero.
+    auto field = [](std::string_view line, std::string_view key) -> std::optional<uint64_t> {
+        if (!line.starts_with(key)) return {};
+        line.remove_prefix(key.size());
+        const auto start = line.find_first_not_of(" \t");
+        if (start == line.npos) return {};
+        uint64_t value;
+        auto [end, error] = std::from_chars(line.data() + start, line.data() + line.size(), value);
+        if (error != std::errc{}) return {};
+        auto rest = line.substr(static_cast<size_t>(end - line.data()));
+        const auto unit = rest.find_first_not_of(" \t");
+        if (unit == rest.npos || rest.substr(unit) != "kB") return {};
+        return value;
+    };
+    std::optional<uint64_t> total, available, swapTotal, swapFree;
+    std::string line;
+    while (std::getline(meminfo, line)) {
+        if (line.starts_with("MemTotal:")) total = field(line, "MemTotal:");
+        else if (line.starts_with("MemAvailable:")) available = field(line, "MemAvailable:");
+        else if (line.starts_with("SwapTotal:")) swapTotal = field(line, "SwapTotal:");
+        else if (line.starts_with("SwapFree:")) swapFree = field(line, "SwapFree:");
+    }
+    if (total && *total && available && *available <= *total) {
+        info.memTotalMB = *total / 1024;
+        info.memUsedMB = (*total - *available) / 1024;
+        info.memLoadPct = static_cast<int>(100.0 * (*total - *available) / *total);
+    }
+    if (swapTotal) info.memory.swapTotalMB = *swapTotal / 1024.0;
+    if (swapTotal && swapFree && *swapFree <= *swapTotal)
+        info.memory.swapUsedMB = (*swapTotal - *swapFree) / 1024.0;
+    while (std::getline(status, line)) {
+        if (auto rss = field(line, "VmRSS:")) {
+            info.memory.rssMB = *rss / 1024.0;
+            info.procMemMB = *rss / 1024;
+        } else if (auto swap = field(line, "VmSwap:")) info.memory.swapMB = *swap / 1024.0;
+    }
+}
 
 namespace detail {
 namespace {
@@ -1021,6 +1074,8 @@ std::optional<DiskInfo> diskForPath(const std::filesystem::path& dataPath) {
     // Used space excludes filesystem-reserved free blocks. 'available' is the
     // writable space for the caller, not a measure of bytes already in use.
     const auto used = space.capacity > space.free ? space.capacity - space.free : 0;
+    disk.totalBytes = space.capacity;
+    disk.usedBytes = used;
     constexpr uint64_t gb = 1024ull * 1024ull * 1024ull;
     disk.totalGB = space.capacity / gb;
     disk.usedGB = used / gb;
@@ -1084,8 +1139,18 @@ SysInfo gather(const std::filesystem::path& dataPath) {
         }
     }
     PROCESS_MEMORY_COUNTERS pmc; pmc.cb = sizeof(pmc);
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
         s.procMemMB = pmc.WorkingSetSize / (1024ull * 1024ull);
+        s.memory.rssMB = pmc.WorkingSetSize / kMiB;
+    }
+    // PagefileUsage on PROCESS_MEMORY_COUNTERS is commit charge, not swap.
+    PageFilePages pages;
+    if (EnumPageFilesW(countPageFile, &pages)) {
+        SYSTEM_INFO sys{};
+        GetSystemInfo(&sys);
+        s.memory.swapTotalMB = pages.total * (sys.dwPageSize / kMiB);
+        s.memory.swapUsedMB = pages.used * (sys.dwPageSize / kMiB);
+    }
 
 
 #elif defined(__linux__)
@@ -1168,15 +1233,17 @@ SysInfo gather(const std::filesystem::path& dataPath) {
     s.cpuPhysical = linuxPhysicalCores();
     if (s.cpuPhysical <= 0) s.cpuPhysical = linuxOnlineCpuCount();
     s.cpuLoadPct = linuxCpuLoad();
-    { std::ifstream f("/proc/meminfo"); std::string k, unit; long v = 0, total = 0, avail = 0;
-      while (f >> k >> v >> unit) { if (k == "MemTotal:") total = v; else if (k == "MemAvailable:") avail = v; }
-      s.memTotalMB = total / 1024;
-      long used = total > avail ? total - avail : 0;
-      s.memUsedMB = used / 1024;
-      if (total > 0) s.memLoadPct = static_cast<int>(100.0 * used / total);
+    std::ifstream meminfo("/proc/meminfo"), status("/proc/self/status");
+    detail::readLinuxMemory(meminfo, status, s);
+    if (!s.memory.rssMB) {
+        std::ifstream f("/proc/self/statm");
+        uint64_t sz = 0, rss = 0;
+        const auto pageBytes = sysconf(_SC_PAGESIZE);
+        if (pageBytes > 0 && (f >> sz >> rss)) {
+            s.memory.rssMB = rss * (pageBytes / kMiB);
+            s.procMemMB = static_cast<uint64_t>(*s.memory.rssMB);
+        }
     }
-    { std::ifstream f("/proc/self/statm"); long sz = 0, rss = 0; if (f >> sz >> rss) {
-        long pageKB = sysconf(_SC_PAGESIZE) / 1024; s.procMemMB = (rss * pageKB) / 1024; } }
 
 #else   // generic POSIX (macOS / BSD)
     struct utsname un; if (uname(&un) == 0) s.os = un.sysname;
@@ -1189,13 +1256,13 @@ SysInfo gather(const std::filesystem::path& dataPath) {
     s.cpuPhysical = static_cast<int>(macSysctlU64("hw.physicalcpu"));
     const uint64_t logical = macSysctlU64("hw.logicalcpu");
     if (logical > 0) s.cpuCores = static_cast<int>(logical);
-    s.memTotalMB = macSysctlU64("hw.memsize") / (1024ull * 1024ull);
     vm_statistics64_data_t vm{};
     mach_msg_type_number_t vmCount = HOST_VM_INFO64_COUNT;
+    vm_size_t pageSize = 0;
     if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
-                          reinterpret_cast<host_info64_t>(&vm), &vmCount) == KERN_SUCCESS) {
-        vm_size_t pageSize = 0;
-        host_page_size(mach_host_self(), &pageSize);
+                          reinterpret_cast<host_info64_t>(&vm), &vmCount) == KERN_SUCCESS &&
+        host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS && pageSize > 0) {
+        s.memTotalMB = macSysctlU64("hw.memsize") / (1024ull * 1024ull);
         const uint64_t availablePages = static_cast<uint64_t>(vm.free_count)
                                       + static_cast<uint64_t>(vm.inactive_count)
                                       + static_cast<uint64_t>(vm.speculative_count);
@@ -1204,7 +1271,13 @@ SysInfo gather(const std::filesystem::path& dataPath) {
         if (s.memTotalMB > 0) s.memLoadPct = static_cast<int>(100ull * s.memUsedMB / s.memTotalMB);
     }
     s.cpuLoadPct = macCpuLoad();
-    s.procMemMB = macProcessMemoryMB();
+    macProcessMemory(s);
+    struct xsw_usage swap{};
+    size_t swapSize = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &swapSize, nullptr, 0) == 0 && swapSize == sizeof(swap)) {
+        s.memory.swapTotalMB = swap.xsu_total / kMiB;
+        s.memory.swapUsedMB = swap.xsu_used / kMiB;
+    }
 #else
     s.osId = "linux";
 #endif

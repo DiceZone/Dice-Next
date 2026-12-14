@@ -220,6 +220,7 @@ set(SOURCES
     src/message/cq_code.cpp
     src/message/message_formatter.cpp
     src/platform/system_info.cpp
+    src/platform/host_metrics.cpp
     src/i18n/i18n.cpp
     src/i18n/locale_resolver.cpp
 )
@@ -370,6 +371,10 @@ target_include_directories(${DICENEXT_CORE_TARGET} PRIVATE ${LUA_INCLUDE_DIR})
 
 # ─── Platform-specific settings ──────────────────────────────
 
+if(APPLE)
+    target_link_libraries(${DICENEXT_CORE_TARGET} PRIVATE "-framework IOKit" "-framework CoreFoundation")
+endif()
+
 if(WIN32)
     # The package manager intentionally has no third-party DLL dependency. It
     # starts dice-next-core.exe with the package-local lib/ directory on PATH.
@@ -394,6 +399,7 @@ if(WIN32)
         ws2_32
         crypt32
         iphlpapi
+        pdh
     )
     # Application icon resource. Edition selects the logo: stable | dev.
     # Override with: cmake -DDICE_EDITION=dev ...  (default stable)

@@ -40,7 +40,7 @@
 #include "../core/help_catalog.h"
 #include "../core/identity/identity_binding.h"
 #include "../platform/system_info.h"
-#include "sysinfo_history.h"
+#include "sysinfo_json.h"
 #include "statistics_range.h"
 #include "dashboard_log_stream.h"
 #include "../i18n/i18n.h"
@@ -512,7 +512,7 @@ static J sysInfoJson(const std::string& databasePath) {
             {"total_gb", d.totalGB}, {"used_gb", d.usedGB}, {"load", d.loadPct},
         });
     }
-    return J{
+    J snapshot{
         {"os", si.os}, {"os_id", si.osId},
         {"cpu_model", si.cpuModel}, {"cpu_cores", si.cpuCores}, {"cpu_physical", si.cpuPhysical},
         {"cpu_mhz", si.cpuMhz}, {"cpu_load", si.cpuLoadPct},
@@ -520,6 +520,8 @@ static J sysInfoJson(const std::string& databasePath) {
         {"mem_speed_mhz", si.memSpeedMhz}, {"proc_mem_mb", si.procMemMB},
         {"disks", disks},
     };
+    snapshot.update(sysinfo::resourceJson(si.memory, si.host));
+    return snapshot;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2774,13 +2776,10 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         J out = sysInfoJson(db.path());
         int64_t since = 0;
         try { const auto raw = req->getParameter("since"); if (!raw.empty()) since = std::stoll(raw); } catch (...) {}
-        J samples = J::array();
-        for (const auto& sample : dice::sysinfo::HistorySampler::instance().since(since))
-            samples.push_back(J::array({sample.t, sample.cpu, sample.mem}));
-        out["history"] = J{{"interval", dice::sysinfo::HistorySampler::kIntervalSeconds},
-                           {"window", dice::sysinfo::HistorySampler::kIntervalSeconds
-                                      * static_cast<int>(dice::sysinfo::HistorySampler::kCapacity)},
-                           {"samples", std::move(samples)}};   // [unix 秒, CPU%, 内存%]
+        const bool performance = req->getParameter("performance") == "1";
+        int64_t first = 0;
+        auto samples = sysinfo::HistorySampler::instance().since(since, performance ? &first : nullptr);
+        out["history"] = sysinfo::historyJson(samples, first, performance);
         jsonReply(ok(out), std::move(cb));
     }, {drogon::Get});
 

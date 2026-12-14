@@ -2,6 +2,9 @@
   "$comment": "Endpoints and response fields the Dice!Next App relies on. Checked by .github/scripts/test_app_contract.py here and by the App's contract test; the App generates its wire models from this file. Every response field may be absent.",
   "schema": 1,
   "models": {
+    "PerformanceSnapshot": {"sources": ["server/src/service/api_service.h", "server/src/service/sysinfo_json.h"], "fields": {"os": "string", "os_id": "string", "cpu_load": "double", "mem_total_mb": "double", "mem_used_mb": "double", "proc_mem_mb": "double", "swap_total_mb": "double", "swap_used_mb": "double", "proc_rss_mb": "double", "proc_swap_mb": "double", "proc_compressed_mb": "double", "disk_total_mb": "double", "disk_used_mb": "double", "disk_read_bps": "double", "disk_write_bps": "double", "net_rx_bps": "double", "net_tx_bps": "double", "load_1": "double", "load_5": "double", "load_15": "double", "history": "PerformanceHistory"}},
+    "PerformanceHistory": {"sources": ["server/src/service/sysinfo_json.h"], "fields": {"first_ts": "int", "resources": "list<PerformancePoint>"}},
+    "PerformancePoint": {"sources": ["server/src/service/sysinfo_json.h"], "fields": {"t": "int", "cpu_load": "double", "mem_used_mb": "double", "swap_used_mb": "double", "proc_rss_mb": "double", "proc_swap_mb": "double", "proc_compressed_mb": "double", "disk_total_mb": "double", "disk_used_mb": "double", "disk_read_bps": "double", "disk_write_bps": "double", "net_rx_bps": "double", "net_tx_bps": "double", "load_1": "double", "load_5": "double", "load_15": "double"}},
     "SystemStatus": {"fields": {"status": "string", "version": "string", "prerelease": "bool", "buildNumber": "string", "buildTime": "string", "api_level": "int", "min_client_api_level": "int", "uptime": "int"}},
     "ServerConfig": {"fields": {"host": "string", "port": "int", "allow_external": "bool", "loopback_only": "bool", "has_password": "bool", "restart_required": "bool"}},
     "LogMode": {"fields": {"level": "string", "raw": "bool"}},
@@ -189,7 +192,7 @@
     {"path": "/api/system/server-config", "methods": ["GET", "PUT"], "response": "ServerConfig"},
     {"path": "/api/system/sn-auto", "methods": ["GET", "PUT"]},
     {"path": "/api/system/status", "methods": ["GET"], "response": "SystemStatus"},
-    {"path": "/api/system/sysinfo", "methods": ["GET"]},
+    {"path": "/api/system/sysinfo", "methods": ["GET"], "response": "PerformanceSnapshot"},
     {"path": "/api/system/timezone", "methods": ["GET"]},
     {"path": "/api/system/tray", "methods": ["GET"]},
     {"path": "/api/system/update", "methods": ["GET", "PUT"], "response": "UpdateStatus"},

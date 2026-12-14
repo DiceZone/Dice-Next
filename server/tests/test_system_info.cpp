@@ -302,18 +302,112 @@ TEST(SystemInfo, ProcStatAndUptimeSamplesYieldBusyPercent) {
     ASSERT_EQ(cpuLoadFromLoadavg(denied, 8), -1.0);
 }
 
-#include "service/sysinfo_history.h"
+#include "service/sysinfo_json.h"
+
+TEST(SystemInfoHistory, IoRatesUseActualTimeAndRecoverFromGapsAndDeviceChanges) {
+    using namespace dice::sysinfo::detail;
+    using namespace std::chrono_literals;
+    RateSampler sampler;
+    const RateSampler::Clock::time_point t{};
+    ASSERT_FALSE(sampler.update({{"a", {100, 50}}}, t).input.has_value());
+    auto rate = sampler.update({{"a", {155, 50}}}, t + 5500ms);
+    ASSERT_EQ(rate.input.value_or(-1), 10.0);
+    ASSERT_EQ(rate.output.value_or(-1), 0.0);
+    ASSERT_FALSE(sampler.update({{"a", {2, 0}}}, t + 10s).input.has_value());
+    ASSERT_FALSE(sampler.update({{"b", {500, 1000}}}, t + 15s).input.has_value());
+    ASSERT_FALSE(sampler.update({{"b", {520, 1050}}}, t + 60s).output.has_value());
+    ASSERT_EQ(sampler.update({{"b", {520, 1250}}}, t + 65s).output.value_or(-1), 40.0);
+    ASSERT_FALSE(sampler.update({}, t + 70s).input.has_value());
+    ASSERT_FALSE(sampler.update({{"b", {520, 1450}}}, t + 75s).output.has_value());
+}
+
+TEST(SystemInfoHistory, LinuxCountersKeepUnitsAndSkipLoopback) {
+    using namespace dice::sysinfo;
+    std::istringstream disk("1 2 3 4 5 6 7 8 9 10 11");
+    const auto stats = detail::readBlockStats(disk);
+    ASSERT_TRUE(stats.has_value());
+    ASSERT_EQ(stats->input, uint64_t(1536));
+    ASSERT_EQ(stats->output, uint64_t(3584));
+    std::istringstream bad("1 2 3");
+    ASSERT_FALSE(detail::readBlockStats(bad).has_value());
+    std::istringstream network("Inter-| Receive | Transmit\n lo: 1 2 3 4 5 6 7 8 9\n"
+        " eth0: 4294967297 0 0 0 0 0 0 0 12 0 0\n  veth3: 1 2 3 4 5 6 7 8 9\n failed: 1\n");
+    detail::Counters counters;
+    detail::readNetworkDevices(network, counters);
+    ASSERT_EQ(counters.size(), size_t(1));
+    ASSERT_EQ(counters.at("eth0").input, uint64_t(4294967297ULL));
+    ASSERT_EQ(counters.at("eth0").output, uint64_t(12));
+    HostMetrics metrics;
+    std::istringstream unavailable("1.0");
+    detail::readLoadAverages(unavailable, metrics);
+    ASSERT_FALSE(metrics.load1.has_value());
+    std::istringstream load("0.12 2.75 1.50 3/125 215\n");
+    detail::readLoadAverages(load, metrics);
+    ASSERT_EQ(metrics.load5.value_or(-1), 2.75);
+    metrics.netTxBps = 0;
+    const auto row = resourceJson({}, metrics);
+    ASSERT_EQ(row.at("net_tx_bps").get<double>(), 0.0);
+    ASSERT_TRUE(row.at("disk_read_bps").is_null());
+    ASSERT_EQ(row.at("load_15").get<double>(), 1.5);
+}
+
+TEST(SystemInfoHistory, ProcMemoryDistinguishesMissingCountersAndUnusedSwap) {
+    std::istringstream host("MemTotal: 8192 kB\nMemAvailable: 3072 kB\nHugePages_Total: 0\n"
+                            "SwapTotal: 4096 kB\nSwapFree: 2560 kB\n");
+    std::istringstream process("Name:\tdice-next\nVmRSS:\t2304 kB\nVmSwap: 0 kB\n");
+    dice::sysinfo::SysInfo s;
+    dice::sysinfo::detail::readLinuxMemory(host, process, s);
+    ASSERT_EQ(s.memUsedMB, uint64_t(5));
+    ASSERT_EQ(s.memory.swapUsedMB.value_or(-1), 1.5);
+    ASSERT_EQ(s.memory.rssMB.value_or(-1), 2.25);
+    ASSERT_EQ(s.memory.swapMB.value_or(-1), 0.0);
+    std::istringstream invalid("SwapTotal: 512 kB\nSwapFree: 1024 kB\n");
+    std::istringstream denied("VmRSS: -1 kB\nVmSwap: unavailable\n");
+    dice::sysinfo::SysInfo missing;
+    dice::sysinfo::detail::readLinuxMemory(invalid, denied, missing);
+    ASSERT_FALSE(missing.memory.swapUsedMB.has_value());
+    ASSERT_FALSE(missing.memory.rssMB.has_value());
+    ASSERT_FALSE(missing.memory.swapMB.has_value());
+}
+
+TEST(SystemInfoHistory, DetailedReadsPreserveLegacySamplesAndRecoverAfterClockReset) {
+    using namespace dice::sysinfo;
+    SampleRing ring(3);
+    ring.push({10, 20, 30, 512, {4096, 0, 12.25, std::nullopt, 2.5}});
+    ring.push({15, -1, 31, 530, {4096, 10, 13, 0, std::nullopt}});
+    int64_t first = 0;
+    auto rows = ring.since(10, &first);
+    const auto compact = historyJson(rows, first, false);
+    ASSERT_FALSE(compact.contains("resources"));
+    ASSERT_EQ(compact.at("samples").at(0).size(), size_t(3));
+    const auto detail = historyJson(rows, first, true);
+    ASSERT_EQ(detail.at("first_ts").get<int>(), 10);
+    const auto& last = detail.at("resources").at(0);
+    ASSERT_TRUE(last.at("cpu_load").is_null());
+    ASSERT_TRUE(last.at("proc_compressed_mb").is_null());
+    ASSERT_EQ(last.at("proc_swap_mb").get<int>(), 0);
+    const auto previous = historyJson(ring.since(0), first, true).at("resources").at(0);
+    ASSERT_EQ(previous.at("proc_rss_mb").get<double>(), 12.25);
+    ASSERT_TRUE(previous.at("proc_swap_mb").is_null());
+    ASSERT_EQ(previous.at("proc_compressed_mb").get<double>(), 2.5);
+    ring.push({5, 50, 30, {}, {}});
+    ASSERT_EQ(ring.since(15, &first).size(), size_t(1));
+    ASSERT_EQ(first, int64_t(5));
+    ring.push({3605, 20, 30, {}, {}}); // Same server after one hour asleep.
+    ASSERT_EQ(ring.since(5, &first).size(), size_t(1));
+    ASSERT_EQ(first, int64_t(3605));
+}
 
 TEST(SystemInfoHistory, RingKeepsTheNewestSamplesAndAnswersIncrementalReads) {
     dice::sysinfo::SampleRing ring(3);
-    for (int64_t t = 1; t <= 5; ++t) ring.push({t, double(t * 10), int(t)});
+    for (int64_t t = 1; t <= 5; ++t) ring.push({t, double(t * 10), int(t), {}, {}});
     ASSERT_EQ(ring.size(), size_t(3));
     const auto all = ring.since(0);
     ASSERT_EQ(all.size(), size_t(3));
     ASSERT_EQ(all.front().t, int64_t(3));
     ASSERT_EQ(ring.since(4).size(), size_t(1));
     ASSERT_TRUE(ring.since(5).empty());
-    ring.push({2, 1, 1});                     // clock stepped back: start a fresh history
+    ring.push({2, 1, 1, {}, {}});             // clock stepped back: start a fresh history
     ASSERT_EQ(ring.since(0).size(), size_t(1));
 }
 

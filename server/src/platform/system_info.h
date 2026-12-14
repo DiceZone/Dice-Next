@@ -21,6 +21,20 @@ struct DiskInfo {
     uint64_t    totalGB = 0;
     uint64_t    usedGB  = 0;
     int         loadPct = 0;
+    uint64_t    totalBytes = 0, usedBytes = 0;  // preserve small volumes and sub-GiB changes
+};
+
+// Missing counters stay null: zero means a successful reading, including
+// enabled but unused swap. Fractional MiB preserve small process swap values.
+struct MemoryUsage {
+    std::optional<double> swapTotalMB, swapUsedMB;
+    std::optional<double> rssMB, swapMB, compressedMB;
+};
+
+struct HostMetrics {
+    std::optional<double> diskTotalMB, diskUsedMB;
+    std::optional<double> diskReadBps, diskWriteBps, netRxBps, netTxBps;
+    std::optional<double> load1, load5, load15;
 };
 
 struct SysInfo {
@@ -37,7 +51,9 @@ struct SysInfo {
     uint64_t memUsedMB   = 0;
     int      memLoadPct  = 0;
     int      memSpeedMhz = 0;             // module speed (WMI; 0 = unknown)
-    uint64_t procMemMB   = 0;             // this process's working set
+    uint64_t procMemMB   = 0;             // legacy: footprint on macOS, RSS elsewhere
+    MemoryUsage memory;
+    HostMetrics host;
     // Zero or one filesystem: the volume containing the selected data path.
     std::vector<DiskInfo> disks;
 };
@@ -52,6 +68,7 @@ SysInfo gather(const std::filesystem::path& dataPath = ".");
 std::optional<DiskInfo> diskForPath(const std::filesystem::path& dataPath);
 
 namespace detail {
+void readLinuxMemory(std::istream& meminfo, std::istream& status, SysInfo& info);
 struct MountInfo { std::string mount, fs; };
 /// Longest component-prefix match in Linux mountinfo (including bind mounts).
 /// Kept platform-independent so mount escaping/container cases run on all CI OSes.

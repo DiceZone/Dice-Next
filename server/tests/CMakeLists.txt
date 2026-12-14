@@ -136,6 +136,7 @@ set(TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/character/card_store.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/deck/card_deck.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/system_info.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/host_metrics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/mod/js_plugin_manager.cpp
 )
 
@@ -187,7 +188,9 @@ target_link_libraries(dice-next-tests PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(dice-next-tests PRIVATE iphlpapi)
+    target_link_libraries(dice-next-tests PRIVATE iphlpapi pdh)
+elseif(APPLE)
+    target_link_libraries(dice-next-tests PRIVATE "-framework IOKit" "-framework CoreFoundation")
 endif()
 
 # Keep the real Lua runtime tests in a separate executable: test_import_v2.cpp
