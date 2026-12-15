@@ -545,3 +545,26 @@ TEST(OfficialNames, LeavingCancelsPendingUserQueriesWithoutBlockingOtherGroups) 
     f.answer(0, {{"member_openid", "missing"}, {"username", "旧查询"}});
     ASSERT_TRUE(f.adapter->getUserName("missing").empty());
 }
+
+TEST(OfficialNames, DelayedSnapshotPreservesNewerEventsAndCoalescesReaders) {
+    NameFixture f(false);
+    int replies = 0;
+    json data;
+    for (int i=0; i<2; ++i)
+        f.adapter->invokeActionAsync("qq_bot_state", {{"groupId","group-A"}}, [&](json r) { ++replies; data = r.at("data"); });
+    ASSERT_EQ(f.requests.size(),size_t(1));
+    f.adapter->dispatchForTest("GROUP_BOT_PROACTIVE_MSG_CHANGE", {{"group_openid","group-A"},{"timestamp",105},{"allow_proactive_msg",false}});
+    f.adapter->dispatchForTest("GROUP_BOT_PROACTIVE_MSG_CHANGE", {{"group_openid","group-A"},{"timestamp",101},{"allow_proactive_msg",true}}, "older");
+    f.adapter->dispatchForTest("GROUP_BOT_RECV_SCOPE_CHANGE", {{"group_openid","group-A"},{"recv_msg_setting","mention_and_context"}});
+    f.adapter->dispatchForTest("GROUP_BOT_PERMISSION_CHANGE", {{"group_openid","group-A"},
+        {"changes",json::array({{{"permission","recall_others_message"},{"enabled",false}},{{"permission","remove_member"},{"enabled",true}}})}});
+    f.answer(0, {{"member_role","admin"},{"allow_proactive_msg",true},{"recv_msg_setting","all"},
+        {"admin_permissions",json::array({{{"permission","recall_others_message"},{"group_authorized",true}}})}});
+    ASSERT_EQ(replies,2);
+    ASSERT_FALSE(data.at("allow_proactive_msg").get<bool>());
+    ASSERT_EQ(data.at("recv_msg_setting"),"mention_and_context");
+    QQGroupState state; state.snapshot = data;
+    ASSERT_FALSE(state.authorized("recall_others_message"));
+    ASSERT_TRUE(state.authorized("remove_member"));
+    for (size_t i=1; i<f.requests.size(); ++i) f.answer(i, json::object());
+}

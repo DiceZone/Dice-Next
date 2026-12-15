@@ -42,12 +42,12 @@ public:
                adapterId);
     }
 
-    void markRecalled(const std::string& key, const std::string& msgId) {
+    void markRecalled(const std::string& key, const std::string& msgId, const std::string& adapterId = {}) {
         if (msgId.empty()) return;
         std::lock_guard<std::mutex> lk(m_);
         auto it = buf_.find(key);
         if (it == buf_.end()) return;
-        for (auto& line : it->second) if (line.msgId == msgId) line.recalled = true;
+        for (auto& line : it->second) if (line.msgId == msgId && (adapterId.empty() || adapterId == line.adapterId)) line.recalled = true;
     }
 
     /// Recent lines for a group (oldest→newest), at most `limit`. With

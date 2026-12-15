@@ -6513,7 +6513,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     // QQ 官方机器人 2.0 群管理：禁言、用户入群审批与自动审批策略。
     // OpenID 是适配器账号级标识，必须使用当前群详情所选账号的 endpointId。
     app.registerHandler("/api/groups/{1}/{2}/qq-official-admin",
-        [&adapterMgr](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
+        [&adapterMgr, &db](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
         try {
             const J posted = req->method() == drogon::Get ? J::object() : J::parse(req->body(), nullptr, false);
             if (req->method() != drogon::Get && !posted.is_object()) {
@@ -6526,9 +6526,13 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 jsonReply(fail("QQ Official adapter required"), std::move(cb)); return;
             }
             const std::string endpointId = req->method() == drogon::Get
-                ? req->getParameter("endpointId") : posted.value("endpointId", gid);
+                ? req->getParameter("endpointId") : posted.value("endpointId", std::string());
+            auto official = std::dynamic_pointer_cast<QQOfficialAdapter>(a);
+            const auto target = official ? selectedTransportEndpoint(db, gid, "qq_official", official->appId(),
+                endpointId == gid ? std::string() : endpointId, identity::Kind::Group) : std::string();
+            if (target.empty()) { jsonReply(fail("selected adapter is not bound to this group"), std::move(cb)); return; }
             J params = posted;
-            params["groupId"] = endpointId.empty() ? gid : endpointId;
+            params["groupId"] = target;
             std::string action;
             if (req->method() == drogon::Get) {
                 const std::string section = req->getParameter("section");
@@ -6537,13 +6541,18 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 else if (section == "strategies") action = "qq_list_join_strategies";
                 else if (section == "info") action = "qq_group_info";
                 else if (section == "botState") action = "qq_bot_state";
+                else if (section == "announces") action = "qq_group_announces";
+                else if (section == "recallCheck") {
+                    action = "qq_check_recall";
+                    params["messageId"] = req->getParameter("messageId");
+                }
                 else if (section == "members") action = "qq_group_members";
                 else if (section == "blacklist") action = "qq_blacklist";
                 else { jsonReply(fail("unknown section"), std::move(cb)); return; }
                 const std::string cursor = req->getParameter("cursor");
                 if (!cursor.empty()) params["cursor"] = cursor;
                 const std::string limit = req->getParameter("limit");
-                if (!limit.empty()) { try { params["limit"] = (std::min)(100, (std::max)(1, std::stoi(limit))); } catch (...) {} }
+                if (!limit.empty()) { try { params["limit"] = (std::min)(section == "announces" || section == "requests" ? 50 : 100, (std::max)(1, std::stoi(limit))); } catch (...) {} }
             } else {
                 const std::string op = posted.value("action", std::string());
                 if (op == "setMute") action = "qq_set_mute";
@@ -6556,15 +6565,49 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 else if (op == "setBlacklist") action = "qq_set_blacklist";
                 else if (op == "removeMembers") action = "qq_remove_members";
                 else if (op == "recall") action = "qq_recall";
+                else if (op == "recallMember") action = "qq_recall_member";
                 else { jsonReply(fail("unknown action"), std::move(cb)); return; }
             }
-            a->invokeActionAsync(action, params, [cb = std::move(cb)](J result) mutable {
+            const auto recalledId = action == "qq_recall" || action == "qq_recall_member"
+                ? qqprotocol::text(params, "messageId") : std::string();
+            a->invokeActionAsync(action, params, [action, &db, gid, account = a->id(), recalledId, cb = std::move(cb)](J result) mutable {
                 if (!result.is_object()) { jsonReply(fail("QQ Official action returned no result"), std::move(cb)); return; }
+                const auto recallCode = result.value("error_code", 0);
+                if (!recalledId.empty() && (result.value("ok", false) || recallCode == 40064009 || recallCode == 40064010)) {
+                    GroupChatLog::instance().markRecalled("qq_official:" + gid, recalledId, account);
+                    if (auto* store = db.getChatStorage()) try {
+                        store->update_all(orm::set(orm::c(&ChatMsgRow::recalled) = 1), orm::where(
+                            orm::c(&ChatMsgRow::platform) == std::string("qq_official") and
+                            orm::c(&ChatMsgRow::groupId) == gid and orm::c(&ChatMsgRow::adapterId) == account and
+                            orm::c(&ChatMsgRow::msgId) == recalledId));
+                    } catch (const std::exception& e) { DICE_LOG_WARN("群消息撤回状态保存失败: {}", e.what()); }
+                }
                 if (!result.value("ok", false)) {
-                    jsonReply(fail(result.value("message", std::string("QQ Official action failed"))), std::move(cb));
+                    const int code = result.value("error_code", 0);
+                    jsonReply(fail(result.value("message", std::string("QQ Official action failed")), code > 0 ? code : 1), std::move(cb));
                     return;
                 }
-                jsonReply(ok(result.value("data", J::object())), std::move(cb));
+                auto data = result.value("data", J::object());
+                if (action == "qq_group_announces") {
+                    if (!data.contains("announces") || !data["announces"].is_array()) {
+                        jsonReply(fail("Invalid QQ announcement response"), std::move(cb)); return;
+                    }
+                    // Return only documented public announcement fields to the panel.
+                    J rows = J::array();
+                    for (const auto& entry : data["announces"]) {
+                        if (!entry.is_object()) continue;
+                        J row = J::object();
+                        for (auto field : {"type", "content", "publish_time", "pinned", "publisher_openid",
+                                           "publisher_name", "read_count", "images"})
+                            if (entry.contains(field)) row[field] = entry[field];
+                        rows.push_back(std::move(row));
+                    }
+                    data = {{"announces", std::move(rows)}, {"next_cursor", qqprotocol::text(data, "next_cursor")}};
+                } else if (action == "qq_group_info" && data.is_object()) {
+                    for (auto key : {"owner_openid", "owner_union_openid"})
+                        if (data.contains(key) && !data[key].is_string()) data.erase(key);
+                }
+                jsonReply(ok(data), std::move(cb));
             });
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Post});
@@ -6590,6 +6633,15 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     complete(std::move(displayed), std::move(id), std::move(error));
                 });
             return;
+        }
+        if (auto official = std::dynamic_pointer_cast<QQOfficialAdapter>(adapter)) {
+            if (official->sendPanelGroupText(original, text, [complete, displayed](J result) mutable {
+                if (!result.value("ok", false)) {
+                    complete({}, {}, result.value("message", std::string("QQ Official send failed")));
+                    return;
+                }
+                complete(std::move(displayed), qqprotocol::text(result["data"], "id"), {});
+            })) return;
         }
         if (!replyTo.empty()) adapter->sendReply(original, text);
         else if (type == MessageType::kGroup) adapter->sendGroupMessage(target, text);

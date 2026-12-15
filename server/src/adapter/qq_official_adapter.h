@@ -10,6 +10,7 @@
 #include "../message/qq_official_message.h"
 #include "qq_official_name_cache.h"
 #include "qq_official_protocol.h"
+#include "qq_official_group_state.h"
 #include <catofficial/api.h>
 #include <catofficial/event.h>
 #include <catofficial/media.h>
@@ -336,7 +337,13 @@ public:
         } else if (action == "qq_group_info" && !groupId.empty()) {
             officialApi(drogon::Get, "/v2/groups/" + groupId + "/info", json::object(), std::move(cb));
         } else if (action == "qq_bot_state" && !groupId.empty()) {
-            officialApi(drogon::Get, "/v2/groups/" + groupId + "/bot_state", json::object(), std::move(cb));
+            requestBotState(groupId, std::move(cb));
+        } else if (action == "qq_group_announces" && !groupId.empty()) {
+            json query{{"limit", qqprotocol::integer(params, "limit", 10)}};
+            if (params.contains("cursor")) query["cursor"] = params["cursor"];
+            officialApi(drogon::Get, "/v2/groups/" + groupId + "/announces", query, std::move(cb));
+        } else if ((action == "qq_check_recall" || action == "qq_recall_member") && !groupId.empty() && !messageId.empty()) {
+            checkRecall(groupId, params.at("messageId").get<std::string>(), action == "qq_recall_member", std::move(cb));
         } else if (action == "qq_group_members" && !groupId.empty()) {
             json query;
             if (params.contains("cursor")) query["cursor"] = params["cursor"];
@@ -500,6 +507,7 @@ public:
         if (webhookMode_ && (newApp != appId_ || !nextWebhook)) releaseWebhook();
         if (newApp != appId_) {
             ++nameGeneration_;
+            { std::lock_guard lock(groupSenderMu_); groupSenders_.clear(); passive_.clear(); }
             std::lock_guard lock(metaMu_);
             groupMeta_.clear(); nameQueries_.clear(); infoRequests_.clear(); memberRequests_.clear(); listRequests_.clear();
             infoBlockedUntil_ = memberBlockedUntil_ = listBlockedUntil_ = 0;
@@ -547,7 +555,11 @@ public:
             std::lock_guard lock(metaMu_);
             for (auto& [group, meta] : groupMeta_) {
                 meta.infoRefreshing = meta.refreshing = false;
-                meta.stateRefreshing = false;
+                meta.pendingState.reset();
+                meta.stateRefreshedAt = 0;
+                meta.state = {};
+                meta.selfRole.clear();
+                meta.selfMemberId.clear();
                 meta.pendingCursor.clear(); meta.pendingMembers.clear(); meta.seenCursors.clear();
             }
             nameQueries_.clear(); nameDiscoveryAt_ = 0;
@@ -588,6 +600,18 @@ public:
     }
     void sendPrivateMessageFormatted(const std::string& userId, const std::string& text, ContentFormat format) override {
         Message m; m.type = MessageType::kPrivate; m.targetId = userId; sendTo(m, text, format);
+    }
+
+    // A single text send has one authoritative QQ id. Media may fan out to
+    // several deliveries, so it keeps the existing multipart send path.
+    bool sendPanelGroupText(const Message& original, const std::string& text, ActionCallback cb) {
+        if (original.type != MessageType::kGroup) return false;
+        auto parts = splitMedia(text);
+        if (!parts.media.empty()) return false;
+        markNameActivity();
+        const auto plain = trimMediaText(parts.text);
+        sendTextTo(original, plain.empty() ? text : plain, ContentFormat::kPlainText, 0, std::move(cb));
+        return true;
     }
 
     /// 本地图片 → 公网 URL 的发布器（main.cpp 注入，走 系统设置→图床）。
@@ -669,7 +693,7 @@ public:
     // 纯函数测试入口：这几段没有网络依赖，但错了会静默走偏（查询串丢参数、
     // 文件名没后缀、媒体码切错），值得单独钉住。
     static std::string queryStringForTest(const json& params) { return queryString(params); }
-    void dispatchForTest(const std::string& eventType, const json& payload) { dispatch(eventType, payload, "test"); }
+    void dispatchForTest(const std::string& eventType, const json& payload, const std::string& eventId = "test") { dispatch(eventType, payload, eventId); }
     using ApiTransport = std::function<void(drogon::HttpMethod, const std::string&, const json&, ActionCallback)>;
     void setApiTransportForTest(ApiTransport transport) { testApi_ = std::move(transport); }
     using MaterialTransport = std::function<void(const drogon::HttpRequestPtr&, std::function<void(drogon::ReqResult, const drogon::HttpResponsePtr&)>)>;
@@ -682,6 +706,7 @@ public:
     static json apiResponseForTest(int status, const json& data) { return checkedApiResponse(status, data); }
     static bool permissionDeniedForTest(int status, int64_t code, const std::string& message) { return isPermissionDenied(status, code, message); }
     int gatewayIntentsForTest() const { return qqprotocol::intents(subscribeGroupMemberEvents_); }
+    std::string reservePrivateReplyForTest(const std::string& user, int& seq) { return groupMessageForPrivateReply(user, seq); }
     void setNameTimeForTest(std::time_t now) { nameTimeForTest_ = now; }
     void maintainNamesForTest(bool online = true) { connected_ = online; maintainNameCache(); }
     static std::string urlEncodeForTest(const std::string& value) { return urlEncode(value); }
@@ -842,7 +867,10 @@ private:
         std::set<std::string> seenCursors;
         std::string selfMemberId, selfRole;
         std::time_t stateRefreshedAt = 0, stateRetryAt = 0;
-        bool stateRefreshing = false;
+        QQGroupState state;
+        std::shared_ptr<std::vector<ActionCallback>> pendingState;
+        struct RecentMessage { std::string id, author; int64_t time; };
+        std::deque<RecentMessage> recent;
     };
     struct NameQuery { std::time_t attemptedAt = 0; bool refreshing = false; };
     static constexpr int kGroupMetaTtlSeconds = 300;
@@ -923,7 +951,7 @@ private:
             discover = !nameDiscoveryAt_ || now - nameDiscoveryAt_ >= 60;
             // One page at a time; foreground lookups have priority. The 10s
             // HTTP timeout clears in-flight flags when a server does not reply.
-            for (const auto& [group, meta] : groupMeta_) if (meta.refreshing || meta.infoRefreshing || meta.stateRefreshing) return;
+            for (const auto& [group, meta] : groupMeta_) if (meta.refreshing || meta.infoRefreshing || meta.pendingState) return;
             for (const auto& [user, query] : nameQueries_) if (query.refreshing) return;
             if (discover) nameDiscoveryAt_ = now;
         }
@@ -981,21 +1009,136 @@ private:
 
     void refreshBotState(const std::string& group) const {
         if (stopping_ || group.empty() || (token().empty() && !testApi_)) return;
-        {
-            std::lock_guard lock(metaMu_); if (nameRemovedGroups_.count(group)) return;
-            auto& meta = groupMeta_[group]; const auto now = nameNow();
-            if (meta.stateRefreshing || now < meta.stateRetryAt || (meta.stateRefreshedAt && now - meta.stateRefreshedAt < kGroupMetaTtlSeconds)) return;
-            if (!queryBudget(stateRequests_, 28, stateBlockedUntil_)) return;
-            meta.stateRefreshing = true;
+        std::const_pointer_cast<QQOfficialAdapter>(shared_from_this())->requestBotState(group, {}, kGroupMetaTtlSeconds);
+    }
+
+    void invalidateBotStates() {
+        std::lock_guard lock(metaMu_);
+        for (auto& [group, meta] : groupMeta_) {
+            meta.stateRefreshedAt = 0;
+            meta.pendingState.reset();
+            meta.selfRole.clear();
+            meta.selfMemberId.clear();
+            meta.state = {};
         }
-        auto self = std::const_pointer_cast<QQOfficialAdapter>(shared_from_this());
-        const auto generation = nameGeneration_.load(), epoch = nameGroupEpoch(group);
-        self->officialApi(drogon::Get, "/v2/groups/" + group + "/bot_state", json::object(), [self, group, generation, epoch](json result) {
-            if (self->stopping_ || self->nameGeneration_ != generation || !self->currentNameGroup(group, epoch)) return;
-            std::lock_guard lock(self->metaMu_); auto& meta = self->groupMeta_[group]; meta.stateRefreshing = false;
-            if (result.value("ok", false)) { meta.stateRefreshedAt = self->nameNow(); meta.stateRetryAt = 0; }
-            else meta.stateRetryAt = self->nameNow() + 60;
-            self->queryBackoff(result, self->stateBlockedUntil_);
+    }
+
+    void requestBotState(const std::string& group, ActionCallback cb, int ttl = 30) {
+        std::shared_ptr<std::vector<ActionCallback>> pending;
+        uint64_t revision = 0;
+        json reply;
+        {
+            std::lock_guard lock(metaMu_);
+            const auto now = nameNow();
+            auto& meta = groupMeta_[group];
+            if (stopping_ || nameRemovedGroups_.count(group)) reply = apiResult(false, 0, "群已退出或适配器已停止");
+            else if (meta.stateRefreshedAt && now - meta.stateRefreshedAt < ttl)
+                reply = apiResult(true, 200, {}, meta.state.snapshot);
+            else if (meta.pendingState) {
+                if (cb) meta.pendingState->push_back(std::move(cb));
+                return;
+            } else if (now < stateBlockedUntil_ || now < meta.stateRetryAt || !queryBudget(stateRequests_, 28, stateBlockedUntil_)) {
+                reply = apiResult(false, 429, "群状态查询暂不可用，请稍后重试");
+                if (now < stateBlockedUntil_ && stateBlockedCode_) reply["error_code"] = stateBlockedCode_;
+            } else {
+                pending = meta.pendingState = std::make_shared<std::vector<ActionCallback>>();
+                if (cb) pending->push_back(std::move(cb));
+                revision = meta.state.revision;
+            }
+        }
+        if (!pending) { if (cb) cb(std::move(reply)); return; }
+        officialApi(drogon::Get, "/v2/groups/" + group + "/bot_state", json::object(),
+            [self = shared_from_this(), group, revision, pending](json result) {
+                {
+                    std::lock_guard lock(self->metaMu_);
+                    auto it = self->groupMeta_.find(group);
+                    if (it == self->groupMeta_.end() || it->second.pendingState != pending) {
+                        result = apiResult(false, 0, "群状态查询已取消");
+                    } else {
+                        auto& meta = it->second;
+                        meta.pendingState.reset();
+                        if (result.value("ok", false)) {
+                            meta.state.merge(apiData(result), revision);
+                            result["data"] = meta.state.snapshot;
+                            meta.selfRole = qqprotocol::text(meta.state.snapshot, "member_role");
+                            meta.selfMemberId = qqprotocol::text(meta.state.snapshot, "member_openid");
+                            meta.stateRefreshedAt = self->nameNow();
+                            meta.stateRetryAt = 0;
+                        } else {
+                            meta.stateRetryAt = self->nameNow() + 30;
+                            self->queryBackoff(result, self->stateBlockedUntil_);
+                            self->stateBlockedCode_ = result.value("error_code", 0);
+                        }
+                    }
+                }
+                for (auto& callback : *pending) callback(result);
+            });
+    }
+
+    // Only messages actually received by this adapter in this group can be
+    // recalled as a member message. Recheck the grant on submit, after the menu.
+    void checkRecall(const std::string& group, const std::string& id, bool execute, ActionCallback cb, bool allowLookup = true) {
+        requestBotState(group, [self = shared_from_this(), group, id, execute, allowLookup, cb = std::move(cb)](json result) mutable {
+            if (!result.value("ok", false)) { cb(std::move(result)); return; }
+            bool allowed = false;
+            std::string lookup;
+            {
+                std::lock_guard lock(self->metaMu_);
+                auto it = self->groupMeta_.find(group);
+                if (it != self->groupMeta_.end() && it->second.state.authorized("recall_others_message")) {
+                    auto& meta = it->second;
+                    for (const auto& msg : meta.recent) {
+                        const auto age = self->nameNow() - msg.time;
+                        if (msg.id != id || age < 0 || age >= 120 || msg.author.empty() || msg.author == meta.selfMemberId) continue;
+                        auto role = meta.roles.find(msg.author);
+                        if (role != meta.roles.end()) allowed = role->second == "member";
+                        else if (allowLookup) lookup = msg.author;
+                        break;
+                    }
+                }
+            }
+            if (!lookup.empty()) {
+                bool query = false;
+                {
+                    std::lock_guard lock(self->metaMu_);
+                    query = self->queryBudget(self->memberRequests_, 28, self->memberBlockedUntil_);
+                }
+                if (query) {
+                    self->officialApi(drogon::Get, "/v2/groups/" + group + "/members/" + urlEncode(lookup), json::object(),
+                        [self, group, id, lookup, execute, cb = std::move(cb)](json response) mutable {
+                            const auto member = apiData(response);
+                            if (response.value("ok", false) && qqprotocol::text(member, "member_openid") == lookup &&
+                                qqprotocol::text(member, "member_role") == "member") {
+                                self->checkRecall(group, id, execute, std::move(cb), false);
+                                return;
+                            }
+                            { std::lock_guard lock(self->metaMu_); self->queryBackoff(response, self->memberBlockedUntil_); }
+                            cb(apiResult(!execute, 200, "无法确认普通成员身份", {{"can_recall_member", false}}));
+                        });
+                    return;
+                }
+            }
+            if (!execute) { cb(apiResult(true, 200, {}, {{"can_recall_member", allowed}})); return; }
+            if (!allowed) {
+                auto denied = apiResult(false, 403, "群权限已变化或消息已过期");
+                denied["error_code"] = 40062003;
+                cb(std::move(denied));
+                return;
+            }
+            self->officialApi(drogon::Delete, "/v2/groups/" + group + "/messages/" + urlEncode(id), json::object(),
+                [self, group, id, cb = std::move(cb)](json reply) mutable {
+                    const auto code = reply.value("error_code", 0);
+                    {
+                        std::lock_guard lock(self->metaMu_);
+                        auto it = self->groupMeta_.find(group);
+                        if (it != self->groupMeta_.end()) {
+                            if (code == 40062003) it->second.stateRefreshedAt = 0;
+                            if (reply.value("ok", false) || code == 40064009 || code == 40064010 || code == 40064004)
+                                std::erase_if(it->second.recent, [&](const auto& msg) { return msg.id == id; });
+                        }
+                    }
+                    cb(std::move(reply));
+                });
         });
     }
 
@@ -1006,7 +1149,7 @@ private:
             if (nameRemovedGroups_.count(groupId)) return false;
             auto& meta = groupMeta_[groupId];
             if (meta.infoRefreshing || nameNow() < meta.infoRetryAt || (meta.infoRefreshedAt && nameNow() - meta.infoRefreshedAt < ttl)) return false;
-            if (!queryBudget(infoRequests_, 28, infoBlockedUntil_)) return false;
+            if (!queryBudget(infoRequests_, 28, infoBlockedUntil_, 1)) return false;
             meta.infoRefreshing = true;
         }
         auto self = std::const_pointer_cast<QQOfficialAdapter>(shared_from_this());
@@ -1044,10 +1187,10 @@ private:
         return true;
     }
 
-    bool queryBudget(std::deque<std::time_t>& requests, size_t cap, std::time_t blockedUntil) const {
+    bool queryBudget(std::deque<std::time_t>& requests, size_t cap, std::time_t blockedUntil, int window = 60) const {
         const auto now = nameNow();
         if (now < blockedUntil) return false;
-        while (!requests.empty() && now - requests.front() >= 60) requests.pop_front();
+        while (!requests.empty() && now - requests.front() >= window) requests.pop_front();
         if (requests.size() >= cap) return false;
         requests.push_back(now); return true;
     }
@@ -1212,12 +1355,6 @@ private:
                 const auto count = data["group_member_num"].get<int64_t>();
                 if (count >= 0 && count <= 100000) { std::lock_guard lock(metaMu_); groupMeta_[group].memberCount = static_cast<int>(count); }
             }
-        } else if (suffix == "/bot_state") {
-            const auto role = qqprotocol::text(data, "member_role");
-            if (role == "member" || role == "admin" || role == "owner") {
-                std::lock_guard lock(metaMu_); auto& meta = groupMeta_[group];
-                meta.selfMemberId = qqprotocol::text(data, "member_openid"); meta.selfRole = role; meta.stateRefreshedAt = nameNow();
-            }
         } else if (suffix == "/join_request_list" || suffix == "/member_blacklist" || suffix == "/restrict_chat_setting") {
             const char* field = suffix == "/join_request_list" ? "list" : suffix == "/member_blacklist" ? "users" : "members";
             if (data.contains(field) && data[field].is_array()) for (const auto& person : data[field]) if (person.is_object()) rememberAuthor(person, true, revision);
@@ -1326,7 +1463,7 @@ private:
             if (auto self = weak.lock()) self->dispatch(type, d, eventId);
         };
         hooks.closed = [weak] { if (auto self = weak.lock()) { self->connected_ = false; self->connecting_ = false; } };
-        hooks.reconnecting = [weak] { if (auto self = weak.lock()) { self->connected_ = false; self->connecting_ = true; } };
+        hooks.reconnecting = [weak] { if (auto self = weak.lock()) { self->invalidateBotStates(); self->connected_ = false; self->connecting_ = true; } };
         hooks.failed = [weak](const std::string& error) { if (auto self = weak.lock()) self->fail(error); };
         hooks.log = [](catofficial::Session::LogLevel level, const std::string& message) {
             if (level == catofficial::Session::LogLevel::error) DICE_LOG_ERROR("{}", message);
@@ -1402,7 +1539,14 @@ private:
             // 官方 2026-11-16 起：群消息带发送者群昵称 member_nickname 与 union_group_openid。
             if(!e.memberNickname.empty())m.extra["card"]=e.memberNickname;
             if(!e.unionGroupOpenId.empty())m.extra["union_group_openid"]=e.unionGroupOpenId;
-            rememberGroupSender(m.senderId,m.id);
+            rememberGroupSender(m.senderId, m.id, m.timestamp);
+            if (!m.id.empty() && !m.senderId.empty()) {
+                std::lock_guard lock(metaMu_);
+                auto& recent = groupMeta_[m.targetId].recent;
+                while (!recent.empty() && (recent.size() >= 2048 || nameNow() - recent.front().time >= 120))
+                    recent.pop_front();
+                recent.push_back({m.id, m.senderId, m.timestamp});
+            }
             names_.rememberGroup(appId_,m.targetId,e.groupName);
             // GROUP_AT_MESSAGE_CREATE 只投递给被 @ 的机器人，事件本身就算一次 @，@ 也能唤醒已关闭的机器人。
             if(e.atSelf&&!loginId_.empty())m.atList.push_back(loginId_);
@@ -1447,6 +1591,18 @@ private:
                     meta.memberIds.erase(std::remove(meta.memberIds.begin(),meta.memberIds.end(),ev.userId),meta.memberIds.end());meta.refreshedAt=0;}
             }
         }
+        else if (catofficial::event::isGroupStateChange(type)) {
+            if (ev.groupId.empty()) return;
+            ev.subType = "group_bot_state";
+            std::lock_guard lock(metaMu_);
+            if (nameRemovedGroups_.count(ev.groupId)) return;
+            auto& meta = groupMeta_[ev.groupId];
+            if (!meta.selfMemberId.empty() && !n.userId.empty() && n.userId != meta.selfMemberId) return;
+            meta.state.apply(type, data, n.time);
+            if (!n.userId.empty()) meta.selfMemberId = n.userId;
+            meta.selfRole = qqprotocol::text(meta.state.snapshot, "member_role");
+            ev.extra["bot_state"] = meta.state.snapshot;
+        }
         else if(type=="GROUP_JOIN_REQUEST"){
             ev.type=EventType::kGroupRequest;
             ev.subType="add";
@@ -1490,7 +1646,7 @@ private:
                 }
             }
         }
-        if(!ev.userId.empty() && ev.userId!=loginId_){
+        if(!ev.userId.empty() && ev.userId!=loginId_ && !catofficial::event::isGroupStateChange(type)){
             ev.extra["user_name"]=names_.rememberUser(appId_,ev.userId,n.username,n.unionOpenId);
             if(ev.extra["user_name"]=="" && !ev.groupId.empty())ev.extra["user_name"]=getUserName(ev.userId,ev.groupId);
         }
@@ -1506,25 +1662,36 @@ private:
     void rememberPassiveEvent(MessageType type,const std::string& target,const std::string& eventId){ if(!target.empty()) passive_.rememberEvent(eventKey(type,target),eventId); }
     std::string takePassiveEvent(MessageType type,const std::string& target){ return passive_.takeEvent(eventKey(type,target)); }
     int nextReplySeq(const std::string& messageId){ return passive_.nextSeq(messageId); }
-    // 官方 2026-11-17 起：群消息的 msg_id 在 60 分钟内可回复 5 次，也可用来私聊回复发送者（须是机器人好友），
+    // 群消息在 60 分钟内可回复 5 次，开发者是该群群主或管理员时可达 50 次，由 QQ 判定。
+    // 也可用来私聊回复发送者（须是机器人好友），
     // 与群回复共用次数。暗骰等「群里触发、私聊回结果」的场景因此能走被动回复，不占主动消息额度。
     static constexpr std::time_t kGroupReplyWindowSeconds = 60 * 60;
-    static constexpr int kGroupReplyLimit = 5;
+    static bool exhaustedReply(const drogon::HttpResponsePtr& response) {
+        if (!response || response->statusCode() < 400 || response->statusCode() >= 500) return false;
+        const auto data = json::parse(response->body(), nullptr, false);
+        const auto code = checkedApiResponse(static_cast<int>(response->statusCode()), data).value("error_code", 0);
+        return code == 40034128 || code == 40034005 || code == 304103;
+    }
     struct GroupSenderMessage { std::string messageId; std::time_t at = 0; };
-    void rememberGroupSender(const std::string& user, const std::string& messageId){
-        if(user.empty()||messageId.empty())return;
-        const auto now=std::time(nullptr);
+    void rememberGroupSender(const std::string& user, const std::string& messageId, int64_t timestamp) {
+        if (user.empty() || messageId.empty()) return;
+        const auto now = nameNow();
+        const auto at = (std::min)(static_cast<std::time_t>(timestamp), now);
+        if (now - at >= kGroupReplyWindowSeconds) return;
         std::lock_guard lock(groupSenderMu_);
-        groupSenders_[user]=GroupSenderMessage{messageId,now};
+        auto& latest = groupSenders_[user];
+        if (latest.at > at) return;
+        latest = GroupSenderMessage{messageId, at};
         if(groupSenders_.size()>4096)
             for(auto it=groupSenders_.begin();it!=groupSenders_.end();) if(now-it->second.at>kGroupReplyWindowSeconds) it=groupSenders_.erase(it); else ++it;
     }
     /// 对方最近一条仍可被动回复的群消息；用掉一次（按 msg_seq 计数，与群回复共用）。
-    std::string groupMessageForPrivateReply(const std::string& user){
+    std::string groupMessageForPrivateReply(const std::string& user, int& seq){
         std::lock_guard lock(groupSenderMu_);
         auto it=groupSenders_.find(user);
-        if(it==groupSenders_.end()||std::time(nullptr)-it->second.at>kGroupReplyWindowSeconds)return {};
-        if(passive_.peekSeq(it->second.messageId)>kGroupReplyLimit)return {};
+        if(it==groupSenders_.end()||nameNow()-it->second.at>=kGroupReplyWindowSeconds)return {};
+        seq = passive_.reserveGroupSeq(it->second.messageId);
+        if (!seq) return {};
         return it->second.messageId;
     }
 
@@ -1943,7 +2110,12 @@ private:
             DICE_LOG_INFO("QQOfficial '{}': 该文件类型不支持图文混排，改为图文分离发送", this->name());
         json body = {{"content", tryMix ? mixedMediaContent(m) : std::string(kMediaPlaceholder)},
                      {"msg_type", 7}, {"media", {{"file_info", fileInfo}}}};
-        if (!m.id.empty()) { body["msg_id"] = m.id; const int seq = nextReplySeq(m.id); if (seq > 0) body["msg_seq"] = seq; }
+        if (!m.id.empty()) {
+            const int seq = priv ? nextReplySeq(m.id) : passive_.reserveGroupSeq(m.id);
+            if (!seq) { outgoing.failed("群消息被动回复额度已用尽"); return; }
+            body["msg_id"] = m.id;
+            body["msg_seq"] = seq;
+        }
         else {
             if (eventId.empty()) eventId = takePassiveEvent(m.type, target);
             if (!eventId.empty()) body["event_id"] = eventId;
@@ -1964,6 +2136,10 @@ private:
                         resp2 ? std::string(resp2->body()) : drogon::to_string(rr2)));
                     DICE_LOG_DEBUG("QQOfficial '{}': POST {} failed: HTTP {} {}", self->name(), msgPath,
                                   resp2 ? static_cast<int>(resp2->statusCode()) : 0, resp2 ? std::string(resp2->body()) : std::string("网络请求未完成"));
+                    if (m.type == MessageType::kGroup && !m.id.empty() && exhaustedReply(resp2)) {
+                        self->passive_.exhaustGroup(m.id);
+                        return;
+                    }
                     if (tryMix && hasSplitCaption(m)) {
                         DICE_LOG_WARN("QQOfficial '{}': 图文混排失败，改为图文分离发送", self->name());
                         self->sendFileInfoTo(m, target, fileInfo, fileType, false, eventId);
@@ -2273,11 +2449,12 @@ private:
     /// QQ 官方机器人支持 Markdown，但它仍受机器人后台能力开关约束。卡片模式
     /// 下优先以 Markdown 发送；收到明确 HTTP 拒绝后自动用传统文本重试一次。
     void sendTextTo(const Message& m, const std::string& text, ContentFormat format,
-                    int fallbackLevel = 0) {
+                    int fallbackLevel = 0, ActionCallback panel = {}) {
         OutboundScope logScope(m.logOutput, m.logPart, m.logParts);
         const std::string destination = (m.type == MessageType::kPrivate ? "私聊 " : m.type == MessageType::kChannel ? "频道 " : "群 ") + m.targetId;
-        if (token().empty()) {
+        if (token().empty() && !(panel && testApi_)) {
             lastError_ = "QQ 官方机器人尚未取得 AccessToken";
+            if (panel) { panel(apiResult(false, 0, lastError_)); return; }
             OutboundAttempt::prepare("QQ 官方「" + this->name() + "」", destination, text).failed(lastError_); return;
         }
         std::string target;
@@ -2296,6 +2473,43 @@ private:
         // in a Markdown container, but escapes it first so punctuation survives.
         json body = textPayload(m, text, format, fallbackLevel);
         const bool useMarkdown = body.contains("markdown");
+        std::string replyId = m.id;
+        bool viaGroup = false;
+        int seq = 0;
+        if (replyId.empty() && m.type == MessageType::kPrivate
+            && !(m.extra.is_object() && m.extra.value("__qq_group_private_retry", false))) {
+            replyId = groupMessageForPrivateReply(target, seq);
+            viaGroup = !replyId.empty();
+        }
+        if (!replyId.empty()) {
+            body["msg_id"] = replyId;
+            if (!viaGroup) seq = m.type == MessageType::kGroup ? passive_.reserveGroupSeq(replyId) : nextReplySeq(replyId);
+            if (!seq) {
+                const std::string reason = "群消息被动回复额度已用尽";
+                if (panel) panel(apiResult(false, 0, reason));
+                else OutboundAttempt::prepare("QQ 官方「" + name() + "」", destination, text).failed(reason);
+                return;
+            }
+            if (m.type != MessageType::kChannel) body["msg_seq"] = seq;
+        } else if (m.type != MessageType::kChannel) {
+            const auto eventId = takePassiveEvent(m.type, target);
+            if (!eventId.empty()) body["event_id"] = eventId;
+        }
+        if (panel) {
+            officialApi(drogon::Post, path, body,
+                [self = shared_from_this(), m, text, format, useMarkdown, panel = std::move(panel)](json result) mutable {
+                    const auto status = result.value("httpStatus", 0);
+                    const auto code = result.value("error_code", 0);
+                    if (!m.id.empty() && (code == 40034128 || code == 40034005 || code == 304103))
+                        self->passive_.exhaustGroup(m.id);
+                    else if (useMarkdown && (status == 400 || status == 403 || status == 422)) {
+                        self->sendTextTo(m, text, format, 2, std::move(panel));
+                        return;
+                    }
+                    panel(std::move(result));
+                });
+            return;
+        }
         const auto actual = useMarkdown ? body["markdown"].value("content", body["markdown"].dump()) : body.value("content", std::string());
         auto outgoing = OutboundAttempt::prepare("QQ 官方「" + this->name() + "」", destination, actual);
 
@@ -2304,26 +2518,15 @@ private:
         request->setContentTypeCode(drogon::CT_APPLICATION_JSON);
         request->addHeader("Host", "api.bot.qq.com");
         request->addHeader("Authorization", "QQBot " + token());
-        std::string replyId = m.id;
-        bool viaGroup = false;
-        if (replyId.empty() && m.type == MessageType::kPrivate
-            && !(m.extra.is_object() && m.extra.value("__qq_group_private_retry", false))) {
-            replyId = groupMessageForPrivateReply(target);
-            viaGroup = !replyId.empty();
-        }
-        if (!replyId.empty()) {
-            body["msg_id"] = replyId;
-            const int seq = nextReplySeq(replyId);
-            if (seq > 0 && m.type != MessageType::kChannel) body["msg_seq"] = seq;
-        } else if (m.type != MessageType::kChannel) {
-            const auto eventId = takePassiveEvent(m.type, target);
-            if (!eventId.empty()) body["event_id"] = eventId;
-        }
         request->setBody(dumpJsonUtf8Safe(body));
         outgoing.submitted();
-        catofficial::api::httpsSend(catofficial::api::kHost, request, [self = shared_from_this(), path, message = m, text, format, useMarkdown, fallbackLevel, outgoing, viaGroup](drogon::ReqResult result, const drogon::HttpResponsePtr& response) {
+        catofficial::api::httpsSend(catofficial::api::kHost, request, [self = shared_from_this(), path, message = m, text, format, useMarkdown, fallbackLevel, outgoing, viaGroup, replyId](drogon::ReqResult result, const drogon::HttpResponsePtr& response) {
             const bool httpRejected = response && response->statusCode() >= 300;
-            if (viaGroup && httpRejected) {
+            if ((viaGroup || message.type == MessageType::kGroup) && !replyId.empty() && exhaustedReply(response)) {
+                self->passive_.exhaustGroup(replyId);
+                if (!viaGroup) { outgoing.failed("群消息被动回复已过期或额度已用尽"); return; }
+            }
+            if (viaGroup && response && (response->statusCode() == 400 || response->statusCode() == 403)) {
                 // 借用群消息私聊要求对方是机器人好友；被拒时改按主动消息再发一次。
                 Message retry = message;
                 if (!retry.extra.is_object()) retry.extra = json::object();
@@ -2407,6 +2610,7 @@ private:
     mutable std::deque<std::time_t> infoRequests_, memberRequests_, listRequests_;
     mutable std::deque<std::time_t> stateRequests_;
     mutable std::time_t stateBlockedUntil_ = 0;
+    int stateBlockedCode_ = 0;
     mutable std::time_t infoBlockedUntil_ = 0, memberBlockedUntil_ = 0, listBlockedUntil_ = 0;
 };
 }

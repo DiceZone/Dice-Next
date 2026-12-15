@@ -70,6 +70,7 @@ TEST(OfficialProtocol, AllAdvertisedApiActionsHaveADocumentedWireRoute) {
         {"qq_list_join_strategies", "/v2/groups/join_approval_strategy", drogon::Get}, {"qq_create_join_strategy", "/v2/groups/join_approval_strategy", drogon::Post},
         {"qq_update_join_strategy", "/v2/groups/join_approval_strategy/s", drogon::Patch}, {"qq_delete_join_strategy", "/v2/groups/join_approval_strategy/s", drogon::Delete},
         {"qq_execute_join_strategy", "/v2/groups/join_approval_strategy/s/execute", drogon::Post}, {"qq_update_join_whitelist", "/v2/groups/join_approval_strategy/s/whitelist_users", drogon::Post},
+        {"qq_group_announces", "/v2/groups/g/announces", drogon::Get},
         {"qq_group_info", "/v2/groups/g/info", drogon::Get}, {"qq_bot_state", "/v2/groups/g/bot_state", drogon::Get},
         {"qq_group_members", "/v2/groups/g/members", drogon::Get}, {"qq_group_member", "/v2/groups/g/members/u", drogon::Get},
         {"qq_blacklist", "/v2/groups/g/member_blacklist", drogon::Get}, {"qq_set_blacklist", "/v2/groups/g/member_blacklist", drogon::Post},
@@ -403,4 +404,129 @@ TEST(OfficialProtocol, MenuSwitchesAndPanelTargetsAreNotDroppedByTheActionBridge
     f.call("qq_panel_target", {{"panelId", "panel/id"}, {"op", "add"}, {"groupOpenIds", json::array({"group"})}});
     ASSERT_EQ(f.requests[1].path, "/v2/panels/panel%2Fid/target");
     ASSERT_EQ(f.requests[1].body["group_openids"], json::array({"group"}));
+}
+
+TEST(OfficialProtocol, AnnouncementsForwardOpaqueCursorAndLimit) {
+    OfficialProtocolFixture f;
+    f.response = {{"announces", json::array({{{"type","instruction"},{"content","welcome"}}})},{"next_cursor","x+/="}};
+    f.call("qq_group_announces", {{"groupId","g"}});
+    ASSERT_EQ(f.requests.back().body.at("limit"), 10);
+    ASSERT_EQ(f.result.at("data").at("next_cursor"), "x+/=");
+    f.call("qq_group_announces", {{"groupId","g"},{"cursor","x+/="},{"limit",50}});
+    ASSERT_EQ(f.requests.back().body.at("cursor"), "x+/=");
+    f.call("qq_group_announces", {{"groupId","g"},{"limit",51}});
+    ASSERT_FALSE(f.result.value("ok",true));
+    ASSERT_EQ(f.requests.size(), size_t(2));
+}
+
+TEST(OfficialProtocol, RoleAndGrantChangesRestrictRecallToRecentOrdinaryMembers) {
+    OfficialProtocolFixture f;
+    const auto now = std::time(nullptr);
+    f.adapter->setNameTimeForTest(now);
+    f.response = {{"member_openid","bot"},{"member_role","admin"},{"admin_permissions", json::array({
+        {{"permission","recall_others_message"},{"group_authorized",true}},
+        {{"permission","at_all_members"},{"group_authorized",true}}})}};
+    f.call("qq_bot_state", {{"groupId","g"}});
+    for (const std::string role : {"member","admin","owner"}) {
+        f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", {{"group_openid","g"},{"id","m"+role},{"timestamp",now},
+            {"author",{{"member_openid","u"+role},{"member_role",role}}},{"content","hello"}});
+        f.call("qq_check_recall", {{"groupId","g"},{"messageId","m"+role}});
+        ASSERT_EQ(f.result.at("data").value("can_recall_member",false),role=="member");
+    }
+    const json target = {{"groupId","g"},{"messageId","mmember"}};
+    f.call("qq_check_recall", {{"groupId","other"},{"messageId","mmember"}});
+    ASSERT_FALSE(f.result.at("data").value("can_recall_member",true));
+    f.adapter->dispatchForTest("GROUP_BOT_PERMISSION_CHANGE", {{"group_openid","g"},{"bot_openid","bot"},
+        {"op_member_openid","op"},{"changes",json::array({{{"permission","recall_others_message"},{"enabled",false}}})}});
+    ASSERT_EQ(f.events.back().operatorId, "op");
+    ASSERT_EQ(f.events.back().groupId, "g");
+    f.call("qq_recall_member", target);
+    ASSERT_FALSE(f.result.value("ok",true));
+    f.call("qq_bot_state", {{"groupId","g"}});
+    ASSERT_EQ(f.result.at("data").at("admin_permissions").size(), size_t(2));
+    f.adapter->dispatchForTest("GROUP_MEMBER_ROLE_CHANGE", {{"group_openid","g"},{"member_openid","bot"},{"member_role","member"}});
+    ASSERT_EQ(f.adapter->getSelfRole("g"), "member");
+    f.call("qq_bot_state", {{"groupId","g"}});
+    ASSERT_TRUE(f.result.at("data").at("admin_permissions").empty());
+    f.adapter->setNameTimeForTest(now+120);
+    f.call("qq_check_recall", target);
+    ASSERT_FALSE(f.result.at("data").value("can_recall_member",true));
+}
+
+TEST(OfficialProtocol, GroupQuotaSharesSequenceUntilPlatformRejectionOrFifty) {
+    catofficial::PassiveReplies replies;
+    for (int seq=1; seq<=5; ++seq) ASSERT_EQ(replies.reserveGroupSeq("m"),seq);
+    ASSERT_EQ(replies.reserveGroupSeq("m"),6);
+    replies.exhaustGroup("m");
+    ASSERT_EQ(replies.reserveGroupSeq("m"),0);
+    for (int seq=1; seq<=50; ++seq) ASSERT_EQ(replies.reserveGroupSeq("other"),seq);
+    ASSERT_EQ(replies.reserveGroupSeq("other"),0);
+}
+
+TEST(OfficialProtocol, RecallUsesOnlyMatchingAdapterAndGroupAndConsumesMessage) {
+    OfficialProtocolFixture a, b;
+    const auto now = std::time(nullptr);
+    a.adapter->setNameTimeForTest(now);
+    b.adapter->setNameTimeForTest(now);
+    b.adapter->configure({{"appId","other-app"},{"appSecret","fixture-only"}});
+    a.response = b.response = {{"member_openid","bot"},{"member_role","admin"},
+        {"admin_permissions",json::array({{{"permission","recall_others_message"},{"group_authorized",true}}})}};
+    const json params = {{"groupId","same-group"},{"messageId","message-1"}};
+    a.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", {{"group_openid","same-group"},{"id","message-1"},
+        {"timestamp",now-119},{"author",{{"member_openid","u"},{"member_role","member"}}},{"content","hello"}});
+    b.call("qq_recall_member",params);
+    ASSERT_FALSE(b.result.value("ok",true));
+    ASSERT_EQ(b.requests.size(),size_t(1));
+    a.call("qq_check_recall",params);
+    ASSERT_TRUE(a.result["data"].value("can_recall_member",false));
+    a.response = json::object();
+    a.call("qq_recall_member",params);
+    ASSERT_TRUE(a.result.value("ok",false));
+    ASSERT_EQ(a.requests.back().method,drogon::Delete);
+    ASSERT_EQ(a.requests.back().path,"/v2/groups/same-group/messages/message-1");
+    a.call("qq_check_recall",params);
+    ASSERT_FALSE(a.result["data"].value("can_recall_member",true));
+}
+
+TEST(OfficialProtocol, BorrowedGroupRepliesUseEventTimeAndNeverSwitchSenders) {
+    OfficialProtocolFixture f;
+    const auto now = std::time(nullptr);
+    f.adapter->setNameTimeForTest(now);
+    for (const auto offset : {0, 10}) {
+        f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", {{"group_openid","g"},
+            {"id",offset ? "older" : "newer"},{"timestamp",now-offset},
+            {"author",{{"member_openid","sender"}}},{"content","hello"}});
+    }
+    int seq = 0;
+    ASSERT_TRUE(f.adapter->reservePrivateReplyForTest("someone-else",seq).empty());
+    for (int n=1; n<=6; ++n) {
+        ASSERT_EQ(f.adapter->reservePrivateReplyForTest("sender",seq),"newer");
+        ASSERT_EQ(seq,n);
+    }
+    f.adapter->setNameTimeForTest(now+3600);
+    ASSERT_TRUE(f.adapter->reservePrivateReplyForTest("sender",seq).empty());
+}
+
+TEST(OfficialProtocol, PanelTextWaitsForQQMessageIdAndReportsRejection) {
+    OfficialProtocolFixture f;
+    Message original;
+    original.platform = "qq_official";
+    original.type = MessageType::kGroup;
+    original.targetId = "g";
+    original.id = "incoming";
+    f.response = {{"id","sent-id"}};
+    int completed = 0;
+    auto done = [&](json reply) { ++completed; f.result = std::move(reply); };
+    ASSERT_TRUE(f.adapter->sendPanelGroupText(original, "hello", done));
+    ASSERT_EQ(f.requests.at(0).path, "/v2/groups/g/messages");
+    ASSERT_EQ(f.requests.at(0).body.at("msg_id"), "incoming");
+    ASSERT_EQ(f.result.at("data").at("id"), "sent-id");
+    f.response = {{"code",40034128},{"message","expired"}};
+    ASSERT_TRUE(f.adapter->sendPanelGroupText(original, "over limit", done));
+    ASSERT_FALSE(f.result.value("ok",true));
+    ASSERT_TRUE(f.adapter->sendPanelGroupText(original, "over limit", done));
+    ASSERT_FALSE(f.result.value("ok",true));
+    ASSERT_EQ(completed,3);
+    ASSERT_EQ(f.requests.size(),size_t(2));
+    ASSERT_FALSE(f.adapter->sendPanelGroupText(original,"[CQ:image,file=https://example.org/image.jpg]",done));
 }
