@@ -6,6 +6,7 @@
 #include "common/utils.h"
 #include "common/reply_content.h"
 #include "common/hot_reload.h"
+#include "common/version.h"
 #include "config/config_manager.h"
 #include "config/scoped_settings.h"
 #include "storage/database.h"
@@ -337,16 +338,19 @@ static bool pluginCommandMatches(dice::JsPluginManager& jsMod,
 
 void printBanner() {
     const char* banner = R"(
-  ____  _            _ 
- |  _ \(_) ___ ___  | |
- | | | | |/ __/ _ \ | |
- | |_| | | (_|  __/ |_|
- |____/|_|\___\___| (_)
-                      
-   Dice!Next v3.0.0
-   REST API + WebSocket + React Management Panel
+  ██████╗  ██╗                   ██╗ ███╗   ██╗                     ██╗
+  ██╔══██╗ ╚═╝                   ██║ ████╗  ██║                     ██║
+  ██║  ██║ ██╗  ██████╗  █████╗  ██║ ██╔██╗ ██║  █████╗  ██╗  ██╗ ██████╗
+  ██║  ██║ ██║ ██╔════╝ ██╔══██╗ ██║ ██║╚██╗██║ ██╔══██╗ ╚██╗██╔╝ ╚═██╔═╝
+  ██║  ██║ ██║ ██║      ███████║ ██║ ██║ ╚████║ ███████║  ╚███╔╝    ██║
+  ██║  ██║ ██║ ██║      ██╔════╝ ╚═╝ ██║  ╚███║ ██╔════╝  ██╔██╗    ██║
+  ██████╔╝ ██║ ╚██████╗ ╚██████╗ ██╗ ██║   ╚██║ ╚██████╗ ██╔╝ ██╗   ╚███╗
+  ╚═════╝  ╚═╝  ╚═════╝  ╚═════╝ ╚═╝ ╚═╝    ╚═╝  ╚═════╝ ╚═╝  ╚═╝    ╚══╝
+
 )";
-    std::cout << banner << std::endl;
+    std::cout << banner
+              << "   Dice!Next " << dice::releaseTag() << '\n'
+              << "   Roll the dice. Shape the story.\n" << std::endl;
 }
 
 void printStartupInfo(const dice::ConfigManager& configMgr,
