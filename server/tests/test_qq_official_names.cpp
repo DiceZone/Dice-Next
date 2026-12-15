@@ -200,6 +200,19 @@ TEST(OfficialNames, NicknameUpdatesDoNotResetProfileCountersOrTrust) {
     ASSERT_EQ(updated.trustLevel, 9); ASSERT_EQ(updated.favor, 7);
 }
 
+TEST(OfficialNames, PrivateUsersAreLookedUpWithUserInfo) {
+    NameFixture f;
+    ASSERT_TRUE(f.adapter->getUserName("friend").empty());
+    ASSERT_EQ(f.requests.at(0).path, "/v2/users/friend/info");
+    f.answer(0, {{"username", "希亚"}, {"allow_proactive_msg", true}, {"avatar", "https://thirdqq.qlogo.cn/bqqthird?key=x"}});
+    ASSERT_EQ(f.adapter->getUserName("friend"), "希亚");
+    // 同一用户 5 分钟内不重复查询。
+    f.adapter->getUserName("friend-2");
+    const auto before = f.requests.size();
+    f.adapter->getUserName("friend-2");
+    ASSERT_EQ(f.requests.size(), before);
+}
+
 TEST(OfficialNames, QueryResultsFeedPublicProfilesAndGenericMemberLists) {
     NameFixture f;
     ASSERT_TRUE(f.adapter->getUserName("member", "group-A").empty());
@@ -356,12 +369,14 @@ TEST(OfficialNames, UserIdFallbackAndActualLiteralUsernameAreHandledWithoutCrash
     ASSERT_EQ(f.profile(f.messages.back().senderId).nickname, "用户");
 }
 
-TEST(OfficialNames, EmptyNewFriendEventRemainsUnknownAndHasNoInventedLookupApi) {
+// 官方 2026-11-16 起有「获取用户基本信息」：新好友的名字只经这个接口查询，不自造其他接口。
+TEST(OfficialNames, EmptyNewFriendEventRemainsUnknownUntilUserInfoAnswers) {
     NameFixture f;
     f.adapter->dispatchForTest("FRIEND_ADD", {{"openid", "new-friend"}, {"author", {{"union_openid", "unseen"}}}});
     ASSERT_TRUE(f.events.back().extra.value("user_name", std::string()).empty());
     ASSERT_TRUE(f.adapter->getUserName("new-friend").empty());
-    ASSERT_TRUE(f.requests.empty());
+    ASSERT_EQ(f.requests.size(), size_t(1));
+    ASSERT_EQ(f.requests.at(0).path, "/v2/users/new-friend/info");
 }
 
 TEST(OfficialNames, IdlePrewarmingDiscoversOnlyThisAppsPresentGroupsWithoutMessages) {
@@ -528,7 +543,7 @@ TEST(OfficialNames, RejoiningDoesNotReviveAQueryFromBeforeLeaving) {
     f.group("seed", "名字");
     f.adapter->getMembers("group-A"); ASSERT_EQ(f.requests.size(), size_t(2));
     f.answer(0, {{"members", json::array({{{"member_openid", "stale"}, {"username", "旧请求"}, {"member_role", "owner"}}})}, {"next_cursor", ""}});
-    ASSERT_TRUE(f.adapter->getUserName("stale").empty());
+    ASSERT_TRUE(f.adapter->cachedUserName("stale").empty());
     ASSERT_TRUE(f.adapter->getMembers("group-A").empty()); ASSERT_EQ(f.requests.size(), size_t(2));
     f.answer(1, {{"members", json::array({{{"member_openid", "current"}, {"username", "新请求"}}})}, {"next_cursor", ""}});
     ASSERT_EQ(f.adapter->getMembers("group-A").size(), size_t(1));

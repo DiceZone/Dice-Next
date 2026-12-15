@@ -87,6 +87,7 @@ public:
         const auto cached = names_.user(appId_, user);
         if (!cached.empty()) return cached;
         if (!groupId.empty()) refreshUserName(nativeId(groupId, identity::Kind::Group), nativeId(userId, identity::Kind::User));
+        else refreshUserName({}, user);   // 私聊：官方「获取用户基本信息」
         return cachedUserName(userId, groupId); // A test transport may complete immediately.
     }
     std::string cachedUserName(const std::string& userId, const std::string& = {}) const override {
@@ -402,6 +403,9 @@ public:
         // ── 频道（guild/channel）侧 ────────────────────────────
         } else if (action == "qq_me") {
             officialApi(drogon::Get, "/users/@me", json::object(), std::move(cb));
+        } else if (action == "qq_user_info" && !userOpenId.empty()) {
+            // 官方 2026-11-16：用户昵称、头像、是否接收主动消息；只对机器人好友有效。
+            officialApi(drogon::Get, "/v2/users/" + userOpenId + "/info", json::object(), std::move(cb));
         } else if (action == "qq_my_guilds") {
             json query;
             for (const char* key : {"before", "after", "limit"}) if (params.contains(key)) query[key] = params[key];
@@ -1200,12 +1204,13 @@ private:
         if (code == 11253 || code == 11254) blockedUntil = nameNow() + 3600;
         else if (result.value("httpStatus", 0) == 429) blockedUntil = nameNow() + 60;
     }
+    // groupId 为空时查官方「获取用户基本信息」（只对机器人好友有效），否则查群成员信息。
     void refreshUserName(const std::string& groupId, const std::string& user) const {
-        if (stopping_ || groupId.empty() || user.empty() || (token().empty() && !testApi_)) return;
+        if (stopping_ || user.empty() || (token().empty() && !testApi_)) return;
         const auto key = groupId + '\x1f' + user;
         {
             std::lock_guard lock(metaMu_);
-            if (nameRemovedGroups_.count(groupId)) return;
+            if (!groupId.empty() && nameRemovedGroups_.count(groupId)) return;
             if (nameQueries_.size() >= 4096 && !nameQueries_.count(key)) {
                 auto oldest = nameQueries_.end();
                 for (auto it = nameQueries_.begin(); it != nameQueries_.end(); ++it)
@@ -1222,9 +1227,11 @@ private:
         const auto app = appId_;
         const auto generation = nameGeneration_.load();
         const auto groupEpoch = nameGroupEpoch(groupId);
-        self->officialApi(drogon::Get, "/v2/groups/" + groupId + "/members/" + user, json::object(),
+        const auto path = groupId.empty() ? "/v2/users/" + urlEncode(user) + "/info" : "/v2/groups/" + groupId + "/members/" + user;
+        self->officialApi(drogon::Get, path, json::object(),
             [self, key, groupId, app, generation, groupEpoch](json result) {
-                if (self->stopping_ || self->appId_ != app || self->nameGeneration_ != generation || !self->currentNameGroup(groupId, groupEpoch)) return;
+                if (self->stopping_ || self->appId_ != app || self->nameGeneration_ != generation) return;
+                if (!groupId.empty() && !self->currentNameGroup(groupId, groupEpoch)) return;
                 std::lock_guard lock(self->metaMu_); self->nameQueries_[key].refreshing = false;
                 self->queryBackoff(result, self->memberBlockedUntil_);
             });
@@ -1340,6 +1347,14 @@ private:
     }
     void observeApiNames(drogon::HttpMethod method, const std::string& path, const json& result, uint64_t revision) {
         if (method != drogon::Get || !result.value("ok", false)) return;
+        if (path.rfind("/v2/users/", 0) == 0 && path.ends_with("/info")) {
+            const auto user = path.substr(10, path.size() - 10 - 5);
+            auto author = apiData(result);
+            if (user.empty() || user.find('/') != std::string::npos || !author.is_object()) return;
+            author["user_openid"] = user;
+            rememberAuthor(author, false, revision);
+            return;
+        }
         const std::string prefix = "/v2/groups/";
         if (path.rfind(prefix, 0) != 0) return;
         const auto slash = path.find('/', prefix.size());

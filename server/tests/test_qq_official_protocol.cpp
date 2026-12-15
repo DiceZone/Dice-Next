@@ -78,7 +78,7 @@ TEST(OfficialProtocol, AllAdvertisedApiActionsHaveADocumentedWireRoute) {
         {"qq_stream_message", "/v2/users/u/stream_messages", drogon::Post}, {"qq_get_menu", "/v2/menu", drogon::Get}, {"qq_set_menu", "/v2/menu", drogon::Put},
         {"qq_list_panels", "/v2/panels", drogon::Get}, {"qq_create_panel", "/v2/panels", drogon::Post}, {"qq_get_panel", "/v2/panels/p", drogon::Get},
         {"qq_update_panel", "/v2/panels/p", drogon::Put}, {"qq_delete_panel", "/v2/panels/p", drogon::Delete}, {"qq_panel_target", "/v2/panels/p/target", drogon::Put},
-        {"qq_me", "/users/@me", drogon::Get}, {"qq_my_guilds", "/users/@me/guilds", drogon::Get}, {"qq_guild", "/guilds/guild", drogon::Get},
+        {"qq_me", "/users/@me", drogon::Get}, {"qq_user_info", "/v2/users/u/info", drogon::Get}, {"qq_my_guilds", "/users/@me/guilds", drogon::Get}, {"qq_guild", "/guilds/guild", drogon::Get},
         {"qq_guild_channels", "/guilds/guild/channels", drogon::Get}, {"qq_create_channel", "/guilds/guild/channels", drogon::Post},
         {"qq_channel", "/channels/channel", drogon::Get}, {"qq_update_channel", "/channels/channel", drogon::Patch}, {"qq_delete_channel", "/channels/channel", drogon::Delete},
         {"qq_interaction", "/interactions/i", drogon::Put}, {"qq_generate_share_url", "/v2/generate_url_link", drogon::Post},
