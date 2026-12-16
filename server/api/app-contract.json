@@ -2,6 +2,8 @@
   "$comment": "Endpoints and response fields the Dice!Next App relies on. Checked by .github/scripts/test_app_contract.py here and by the App's contract test; the App generates its wire models from this file. Every response field may be absent.",
   "schema": 1,
   "models": {
+    "StorageUsage": {"sources": ["server/src/service/storage_service.cpp"], "fields": {"core_bytes": "int", "data_bytes": "int", "categories": "list<StorageCategory>", "scan_id": "string", "incomplete": "bool", "removed": "int", "released_bytes": "int", "failed": "int", "stale": "bool"}},
+    "StorageCategory": {"fields": {"id": "string", "bytes": "int", "count": "int", "cleanable": "bool"}},
     "QQGroupAdmin": {"sources": ["server/src/adapter/qq_official_adapter.h", "server/src/adapter/qq_official_group_state.h"], "fields": {"owner_openid": "string", "owner_union_openid": "string", "member_role": "string", "allow_proactive_msg": "bool", "recv_msg_setting": "string", "admin_permissions": "list<QQGroupPermission>", "can_recall_member": "bool", "announces": "list<QQAnnouncement>", "next_cursor": "string"}},
     "QQGroupPermission": {"fields": {"permission": "string", "group_authorized": "bool"}},
     "QQAnnouncement": {"fields": {"type": "string", "content": "string", "publish_time": "string", "pinned": "bool", "publisher_openid": "string", "publisher_name": "string", "read_count": "int", "images": "list<string>"}},
@@ -207,6 +209,7 @@
     {"path": "/api/system/server-config", "methods": ["GET", "PUT"], "response": "ServerConfig"},
     {"path": "/api/system/sn-auto", "methods": ["GET", "PUT"]},
     {"path": "/api/system/status", "methods": ["GET"], "response": "SystemStatus"},
+    {"path": "/api/system/storage", "methods": ["GET", "POST"], "response": "StorageUsage"},
     {"path": "/api/system/sysinfo", "methods": ["GET"], "response": "PerformanceSnapshot"},
     {"path": "/api/system/timezone", "methods": ["GET"]},
     {"path": "/api/system/tray", "methods": ["GET"]},

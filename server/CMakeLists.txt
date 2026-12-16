@@ -195,6 +195,7 @@ set(SOURCES
     src/service/backup_archive.cpp
     src/service/openopq_runtime.cpp
     src/service/network_info_service.cpp
+    src/service/storage_service.cpp
     src/service/cloud_card_service.cpp
     src/service/live_log_service.cpp
     src/service/identity_email_service.cpp

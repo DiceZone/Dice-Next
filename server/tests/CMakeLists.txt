@@ -9,6 +9,7 @@ set(TEST_SOURCES
     test_main.cpp
     test_logger.cpp
     test_network_info.cpp
+    test_storage_service.cpp
     test_system_info.cpp
     test_runtime_reliability.cpp
     test_bounded_regex.cpp
@@ -120,6 +121,7 @@ set(TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/backup_archive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/openopq_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/network_info_service.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/storage_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/mcp_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/cloud_card_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/live_log_service.cpp

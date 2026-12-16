@@ -12,6 +12,7 @@
 #include "../storage/database.h"
 #include "../common/libcurl_http.h"
 #include "network_info_service.h"
+#include "storage_service.h"
 #include "../storage/group_account_settings.h"
 #include "../config/config_manager.h"
 #include "../config/scoped_settings.h"
@@ -566,6 +567,39 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             {"uptime", static_cast<int>(std::time(nullptr) - utils::getStartupEpoch())}
         }), std::move(cb));
     }, {drogon::Get});
+
+    // Disk traversal is on demand only. Keep it off the request loop and
+    // serialize scans and cleanup across all connected clients.
+    app.registerHandler("/api/system/storage", [&db](Req req, CB&& cb) {
+        J request = nullptr;
+        if (req->method() == drogon::Post) {
+            if (req->body().size() > 1024 ||
+                !(request = J::parse(req->body(), nullptr, false)).is_object()) {
+                jsonReply(fail("Invalid cleanup request"), std::move(cb));
+                return;
+            }
+        }
+        static std::atomic_bool busy{false};
+        if (busy.exchange(true)) {
+            jsonReply(fail("Storage scan in progress"), std::move(cb));
+            return;
+        }
+        std::thread([dbPath = db.path(), request = std::move(request), cb = std::move(cb)]() mutable {
+            J result;
+            try {
+                result = ok(storage_usage::scan({std::filesystem::current_path(),
+                    std::filesystem::u8path(dbPath), storage_usage::coreBinary()}, request));
+            } catch (const std::invalid_argument&) {
+                result = fail("Invalid cleanup request");
+            } catch (...) {
+                result = fail("Storage scan failed");
+            }
+            busy = false;
+            drogon::app().getLoop()->queueInLoop([cb = std::move(cb), result = std::move(result)]() mutable {
+                jsonReply(result, std::move(cb));
+            });
+        }).detach();
+    }, {drogon::Get, drogon::Post});
 
     // Release 更新：检查和下载均在后台工作线程执行，API 立即返回状态。
     app.registerHandler("/api/system/update", [&updateService](Req req, CB&& cb) {
