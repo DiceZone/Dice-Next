@@ -39,7 +39,7 @@ def resolve(tags, channel, run, explicit=""):
                 raise ValueError("An explicit build requires a stable release and a value from 1 to 65535.")
     else:
         major, minor, patch = current
-        version = (major, minor + 1, 1) if patch >= 9 else (major, minor, patch + 1)
+        version = (major, minor + 1, 0) if patch >= 9 else (major, minor, patch + 1)
 
     number = ".".join(map(str, version))
     build = legacy_build + 1 if legacy else (stable_build if channel == "stable" else run)

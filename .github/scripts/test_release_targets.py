@@ -24,8 +24,10 @@ class ReleaseTargetsTests(unittest.TestCase):
             (["v3.0.0-beta.999"], "stable", "", "v3.0.1"),
             (["v3.0.1"], "pre", "", "v3.0.2-pre(123)"),
             (["v3.0.1", "v3.0.2-pre(123)"], "beta", "", "v3.0.3-beta(123)"),
-            (["v3.9.9-beta(120)"], "stable", "", "v3.10.1"),
-            (["v3.10.1"], "stable", "4.0.0", "v4.0.0"),
+            (["v3.0.9"], "stable", "", "v3.1.0"),
+            (["v3.1.0"], "stable", "", "v3.1.1"),
+            (["v3.9.9-beta(120)"], "stable", "", "v3.10.0"),
+            (["v3.10.0"], "stable", "4.0.0", "v4.0.0"),
         )
         for tags, channel, explicit, expected in cases:
             with self.subTest(expected=expected):
