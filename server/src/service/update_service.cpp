@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <fstream>
 #include <future>
 #include <iomanip>
@@ -2200,6 +2201,8 @@ bool UpdateService::downloadAsset(const ReleaseManifest& manifest, const Release
     std::string failures;
 
     for (const auto& source : sources) {
+        // The last source is kept however slow it is: nothing is left to switch to.
+        const bool hasNextSource = &source != &sources.back();
         for (const auto& downloadName : downloadNames) {
             if (shouldCancel()) {
                 error = "update operation cancelled";
@@ -2228,6 +2231,9 @@ bool UpdateService::downloadAsset(const ReleaseManifest& manifest, const Release
             auto lastProgress = started;
             std::uint64_t previousSize = 0;
             std::string timeoutError;
+            // (time, bytes) samples; the front is the newest one at least slowWindow old.
+            std::deque<std::pair<std::chrono::steady_clock::time_point, std::uint64_t>> samples;
+            samples.emplace_back(started, 0);
             const auto timeoutSeconds = static_cast<int>(std::clamp<long long>(
                 (downloadPolicy_.attemptTimeout.count() + 999) / 1000, 1, 20 * 60));
             const bool segmented = source.official &&
@@ -2260,24 +2266,41 @@ bool UpdateService::downloadAsset(const ReleaseManifest& manifest, const Release
                 const auto currentSize = segmented && segmentedBytes.load(std::memory_order_acquire) > 0
                     ? segmentedBytes.load(std::memory_order_acquire)
                     : fs::file_size(partial, progressError);
+                const auto now = std::chrono::steady_clock::now();
                 if (!progressError) {
                     if (currentSize > previousSize) {
-                        lastProgress = std::chrono::steady_clock::now();
+                        lastProgress = now;
                         previousSize = currentSize;
                     }
+                    samples.emplace_back(now, static_cast<std::uint64_t>(currentSize));
+                    while (samples.size() > 1 && now - samples[1].first >= downloadPolicy_.slowWindow)
+                        samples.pop_front();
                     std::lock_guard<std::mutex> lock(mutex_);
                     downloadedBytes_ = (std::min)(
                         static_cast<std::uint64_t>(currentSize), asset.size);
                     if (currentSize > 0 && !shouldCancel()) phase_ = "downloading";
                 }
-                const auto now = std::chrono::steady_clock::now();
-                if (!attemptCancelled() &&
-                    (now - lastProgress >= downloadPolicy_.idleTimeout ||
-                     now - started >= downloadPolicy_.attemptTimeout)) {
+                if (attemptCancelled()) continue;
+                if (now - lastProgress >= downloadPolicy_.idleTimeout ||
+                    now - started >= downloadPolicy_.attemptTimeout) {
                     timeoutError = now - lastProgress >= downloadPolicy_.idleTimeout
                         ? "download stalled: no new data received"
                         : "download attempt timed out";
                     timedOut.store(true, std::memory_order_release);
+                    continue;
+                }
+                const auto& oldest = samples.front();
+                const auto span = now - oldest.first;
+                if (hasNextSource && span >= downloadPolicy_.slowWindow && previousSize < asset.size) {
+                    const double seconds = std::chrono::duration<double>(span).count();
+                    const double rate = static_cast<double>(previousSize - (std::min)(oldest.second, previousSize)) / seconds;
+                    const double eta = std::chrono::duration<double>(downloadPolicy_.slowEta).count();
+                    if (rate * eta < static_cast<double>(asset.size - previousSize)) {
+                        const auto kib = static_cast<long long>(rate / 1024.0);
+                        timeoutError = "download too slow: about " + std::to_string(kib) + " KB/s";
+                        DICE_LOG_WARN("{} 下载过慢（约 {} KB/s），改用下一个下载源。", source.label, kib);
+                        timedOut.store(true, std::memory_order_release);
+                    }
                 }
             }
             bool fetched = false;

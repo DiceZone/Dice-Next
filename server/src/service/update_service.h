@@ -87,6 +87,11 @@ struct DownloadPolicy {
     int officialSegments = 8;
     std::uint64_t segmentThreshold = 4ULL * 1024ULL * 1024ULL;
     int segmentAttempts = 3;
+    // A source that keeps trickling data never trips idleTimeout. When another
+    // source is still left to try, give up on one whose speed over the last
+    // slowWindow would need longer than slowEta to finish the package.
+    std::chrono::milliseconds slowWindow{30000};
+    std::chrono::milliseconds slowEta{5 * 60 * 1000};
 };
 
 class UpdateService {

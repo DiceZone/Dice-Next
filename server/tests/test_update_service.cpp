@@ -762,6 +762,93 @@ TEST(UpdateService, AttemptDeadlineStopsEvenAContinuouslyProgressingTransfer) {
     ASSERT_TRUE(std::filesystem::is_empty(fixture.root / "updates" / "downloads"));
 }
 
+namespace {
+std::string largeDownloadManifest() {
+    auto manifest = nlohmann::json::parse(downloadManifest());
+    manifest["assets"][0]["size"] = 1000000;
+    return manifest.dump();
+}
+
+// Appends one byte every 10 ms until cancelled: always "progressing", never fast.
+bool trickle(const std::filesystem::path& output, const UpdateService::CancellationCheck& shouldCancel) {
+    std::filesystem::create_directories(output.parent_path());
+    std::ofstream transfer(output, std::ios::binary);
+    while (!shouldCancel()) {
+        transfer.put('a');
+        transfer.flush();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+DownloadPolicy slowDetectingPolicy() {
+    auto policy = quickDownloadPolicy();
+    policy.idleTimeout = std::chrono::seconds(2);
+    policy.attemptTimeout = std::chrono::seconds(10);
+    policy.slowWindow = std::chrono::milliseconds(200);
+    policy.slowEta = std::chrono::seconds(1);
+    return policy;
+}
+} // namespace
+
+TEST(UpdateService, TricklingSourceIsAbandonedWhileAnotherSourceIsLeft) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", R"({"mirrors":["https://backup.example"]})");
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    std::atomic<bool> fallbackStarted{false};
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck& shouldCancel) {
+        const bool mirror = url.rfind("https://backup.example", 0) == 0;
+        if (url.find("update-manifest.json") != std::string::npos) {
+            if (mirror) return false;
+            writeResponse(output, largeDownloadManifest());
+            return true;
+        }
+        if (!mirror) return trickle(output, shouldCancel);
+        fallbackStarted.store(true);
+        writeResponse(output, "bad");
+        return true;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, slowDetectingPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }));
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }, std::chrono::seconds(5)));
+    ASSERT_TRUE(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+    ASSERT_TRUE(fallbackStarted.load());
+    const auto message = service.status()["error"].get<std::string>();
+    ASSERT_TRUE(message.find("download too slow") != std::string::npos);
+    ASSERT_TRUE(message.find("SHA-256 mismatch") != std::string::npos);
+}
+
+TEST(UpdateService, LastSourceIsNotAbandonedForBeingSlow) {
+    DownloadFixture fixture;
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "direct");
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck& shouldCancel) {
+        if (url.find("update-manifest.json") != std::string::npos) {
+            writeResponse(output, largeDownloadManifest());
+            return true;
+        }
+        return trickle(output, shouldCancel);
+    };
+    auto policy = slowDetectingPolicy();
+    policy.attemptTimeout = std::chrono::milliseconds(800);
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, policy);
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }));
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }, std::chrono::seconds(5)));
+    const auto message = service.status()["error"].get<std::string>();
+    ASSERT_TRUE(message.find("attempt timed out") != std::string::npos);
+    ASSERT_TRUE(message.find("too slow") == std::string::npos);
+}
+
 TEST(UpdateService, TransferExceptionRemovesPartialAndAllowsRetry) {
     DownloadFixture fixture;
     dice::ConfigManager config((fixture.root / "config").string());
