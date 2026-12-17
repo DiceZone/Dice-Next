@@ -241,3 +241,68 @@ TEST(HelpLibrary, RulePackEmbeddedDocumentsKeepTheirOriginAndCompatibleSourceNam
     ASSERT_EQ(catalog.select("", "rule")[0]->source, "helpdoc:我的规则/速查");
     ASSERT_TRUE(catalog.select("", "helpdoc").empty());
 }
+
+TEST(HelpLibrary, SimilarTopicsRespectExactPrefixSubstringAndScope) {
+    HelpLibraryFixture f;
+    f.i18n.setOverride(Locale::kZhHans, "help.topic.驱逐魔鬼", "唯一正文");
+    ASSERT_EQ(f.run(".help 驱逐魔鬼"), "唯一正文");
+    ASSERT_EQ(f.run(".help 驱逐"), "唯一正文");
+    ASSERT_EQ(f.run(".help 魔鬼"), "唯一正文");
+    const auto redirected = f.run("。help 魔鬼驱逐术");
+    ASSERT_TRUE(redirected.find("驱逐魔鬼") != std::string::npos);
+    ASSERT_TRUE(redirected.find("唯一正文") != std::string::npos);
+    const auto typo = f.run(".help 魔鬼驱遂术");
+    ASSERT_TRUE(typo.find(".help 驱逐魔鬼") != std::string::npos);
+    ASSERT_TRUE(typo.find("唯一正文") == std::string::npos);
+    f.i18n.setOverride(Locale::kZhHans, "help.topic.魔鬼逐出术", "另一正文");
+    f.message.platform = "qq_official";
+    const auto result = f.run(".help 魔鬼驱逐术");
+    ASSERT_TRUE(result.find(".help 驱逐魔鬼") < result.find(".help 魔鬼逐出术"));
+    ASSERT_TRUE(result.find("正文") == std::string::npos);
+    const auto card = f.router.lastOfficialCard();
+    ASSERT_TRUE(card && card->commands.size() == 2);
+    ASSERT_EQ(card->commands.front().text, ".help 驱逐魔鬼");
+    ASSERT_EQ(f.run(card->commands.front().text), "唯一正文");
+    ASSERT_FALSE(f.router.lastOfficialCard());
+    setAccountGroupSetting(*f.db.getStorage(), f.message.adapterId, f.message.platform,
+        f.message.targetId, f.message.targetId, "helpScope", "plugin");
+    f.router.setHelpProvider([] { return std::vector<std::pair<std::string, std::string>>{{"独立测试主题", "可见"}}; });
+    const auto restricted = f.run(".help 魔鬼驱逐术");
+    ASSERT_TRUE(restricted.find("驱逐魔鬼") == std::string::npos);
+    ASSERT_TRUE(restricted.find("正文") == std::string::npos);
+    ASSERT_TRUE(f.run(".help 测试独立主题").find("可见") != std::string::npos);
+}
+
+TEST(HelpLibrary, PrefixSuggestionsUseConfiguredPrefixAndLimit) {
+    HelpLibraryFixture f;
+    f.message.platform = "qq_official";
+    f.cfg.set<json>("dice/command_prefixes", json::array({"/"}));
+    for (auto suffix : {"A", "B", "C", "D", "E", "F", "G"})
+        f.i18n.setOverride(Locale::kZhHans, std::string("help.topic.月光手册") + suffix, suffix);
+    const auto result = f.run("/help 月光手册");
+    ASSERT_TRUE(result.find("/help 月光手册A") != std::string::npos);
+    ASSERT_TRUE(result.find("/help 月光手册F") == std::string::npos);
+    const auto card = f.router.lastOfficialCard();
+    ASSERT_TRUE(card && card->commands.size() == 5);
+    ASSERT_EQ(f.run(card->commands.front().text), "A");
+}
+
+TEST(HelpLibrary, SimilarityIsBoundedDeterministicAndConservative) {
+    using help_similarity::suggest;
+    const auto word = suggest("GREAT elder", {"Elder Great", "Elder only"});
+    ASSERT_EQ(word.size(), size_t(1));
+    ASSERT_EQ(word.front().key, "Elder Great");
+    ASSERT_EQ(suggest("Occutl", {"Occult"}).size(), size_t(1));
+    ASSERT_TRUE(suggest("rc", {"ra", "sc"}).empty());
+    ASSERT_TRUE(suggest("驱驱驱驱", {"驱逐魔鬼"}).empty());
+    ASSERT_TRUE(suggest("未知文本", {"驱逐魔鬼"}).empty());
+    ASSERT_TRUE(suggest(std::string(400, 'a'), {"aaaa"}).empty());
+    std::vector<std::string> choices{"魔鬼逐出术6", "魔鬼逐出术3", "魔鬼逐出术1",
+                                     "魔鬼逐出术2", "魔鬼逐出术4", "魔鬼逐出术5"};
+    const auto first = suggest("魔鬼驱逐术", choices);
+    std::reverse(choices.begin(), choices.end());
+    const auto second = suggest("魔鬼驱逐术", choices);
+    ASSERT_EQ(first.size(), size_t(5));
+    ASSERT_EQ(first.size(), second.size());
+    for (size_t i = 0; i < first.size(); ++i) ASSERT_EQ(first[i].key, second[i].key);
+}

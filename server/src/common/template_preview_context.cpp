@@ -802,6 +802,11 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
             ex.number("max", 4);
             ex.number("cur", 2);
             c.command = ".ss";
+        } else if (key == "help.redirect" || key == "help.suggestions") {
+            a["topic"] = ex.word("魔鬼驱逐术", "Banish Demon");
+            a["match"] = ex.word("驱逐魔鬼", "Demon Banish");
+            a["list"] = ".help " + a["match"] + "\n.help " + ex.word("魔鬼逐出术", "Banish a Demon");
+            c.command = ".help " + a["topic"];
         } else if (starts(key, "help")) {
             a["list"] = ".r — " + ex.word("掷骰", "Roll dice") + "\n.ra — " + ex.word("技能检定", "Skill check");
             c.command = ".help";

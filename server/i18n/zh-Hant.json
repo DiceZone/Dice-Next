@@ -483,6 +483,8 @@
     "main": "Dice!Next 指令幫助\n· 擲骰：.r .rh .rb/.rp .ww .dx\n· 檢定：.ra .rc .rav對抗 .sc理智 .en成長\n· 人物卡：.st 錄卡 .pc 多卡管理\n· 生成：.coc .dnd .name\n· 牌堆：.deck .draw .gacha\n· 娛樂：.jrrp .nn .set\n· 管理：.bot .group .log .ob .dismiss .send\n· 帳號：.bind 綁定身份 .info 查看識別 .cloud 雲服務與授權\n輸入 .help <指令> 看詳情（如 .help ra）；.helpdoc 看全部條目。\nDice!Next 測試群：933145116\n如有故障或建議歡迎加群回饋",
     "entry_missing": "說明詞條「{entry}」暫未收錄，請查閱文件。",
     "unknown": "沒有找到「{topic}」的幫助。試試 .helpdoc 查看可用條目。",
+    "redirect": "未找到「{topic}」，為你顯示相近詞條「{match}」。",
+    "suggestions": "未找到「{topic}」，你可能想查：\n{list}",
     "ambiguous": "「{topic}」對應到多個幫助條目：{list}，請輸入更精確的名稱。",
     "topic": {
       "rdx": "雙十字 .rdx\n.rdx <骰數>c<臨界值>[±最終修正] // 舊版 Dice 相容別名，與 .dx 完全相同，如 .rdx 5c10+3",
@@ -1014,6 +1016,7 @@
     "list_empty": "（空）"
   },
   "tplvar": {
+    "match": "相近的幫助詞條名稱",
     "log_name": "跑團日誌名稱",
     "log_id": "本機日誌編號（非雲端日誌觀看碼）",
     "log_count": "已記錄的訊息筆數",

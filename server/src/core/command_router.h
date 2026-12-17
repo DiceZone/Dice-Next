@@ -1,6 +1,7 @@
 #pragma once
 #include "common/auto_cleanup.h"
 #include "common/log_reply.h"
+#include "help_similarity.h"
 #include "core/identity/seal_id.h"
 #include "../common/legacy_conf_value.h"
 #include "../common/legacy_lua_event.h"
@@ -5392,15 +5393,52 @@ private:
             if (!hasDoc) return i18n_.tr(loc, "helpdoc.scope.empty", {{"scope", scope}, {"topic", topic}});
         }
         // 模糊查找：唯一命中→显示；多个→列候选；无→未知。（精确命中已在 selectHelpExact 处理）
-        auto hits = fuzzyFind(topic, helpKeys(loc, scope));
+        const auto keys = helpKeys(loc, scope);
+        auto hits = fuzzyFind(topic, keys);
         if (hits.size() == 1)
-            if (auto entry = findHelp(loc, toLower(hits[0]), scope)) return renderSelectedHelp(*entry, msg, loc);
-        if (hits.size() > 1) {
-            std::string list;
-            for (auto& c : hits) { if (!list.empty()) list += " "; list += "." + c; }
-            return i18n_.tr(loc, "help.ambiguous", {{"topic", topic}, {"list", list}});
+            if (auto entry = selectHelpExact(toLower(hits[0]), msg, loc)) return renderSelectedHelp(*entry, msg, loc);
+        const bool similar = hits.empty();
+        if (similar) {
+            // Only .help gets the looser fallback. Never guess a deck, a
+            // template reference or an alias target. Recheck source priority.
+            const auto matches = help_similarity::suggest(topic, keys);
+            if (matches.empty()) return i18n_.tr(loc, "help.unknown", {{"topic", topic}});
+            if (matches.size() == 1 && matches.front().score >= help_similarity::autoRedirect) {
+                const auto& key = matches.front().key;
+                if (auto entry = selectHelpExact(toLower(key), msg, loc)) {
+                    const auto header = i18n_.tr(loc, "help.redirect", {{"topic", topic}, {"match", key}});
+                    return header + "\n" + renderSelectedHelp(*entry, msg, loc);
+                }
+            }
+            for (const auto& match : matches) hits.push_back(match.key);
+        } else {
+            // Within the prefix / substring tier prefer the shortest completion.
+            const auto n = (std::min)(hits.size(), help_similarity::limit);
+            std::partial_sort(hits.begin(), hits.begin() + n, hits.end(), [](const auto& a, const auto& b) {
+                return a.size() == b.size() ? a < b : a.size() < b.size();
+            });
+            hits.resize(n);
         }
-        return i18n_.tr(loc, "help.unknown", {{"topic", topic}});
+        const auto prefixes = commandPrefixes();
+        const auto prefix = prefixes.empty() ? "." : prefixes.front();
+        qq_rich::Card card;
+        std::string list;
+        for (const auto& hit : hits) {
+            const auto command = prefix + "help " + hit;
+            if (!list.empty()) list += "\n";
+            list += command;
+            const auto normalized = toLower(trim(hit));
+            if (normalized == "on" || normalized == "off") continue;
+            if (qq_rich::Command action{hit, command}; qq_rich::validCommand(action))
+                card.commands.push_back(std::move(action));
+        }
+        auto reply = i18n_.tr(loc, similar ? "help.suggestions" : "help.ambiguous", {{"topic", topic}, {"list", list}});
+        if (msg.platform == "qq_official" && msg.type != MessageType::kChannel && !card.commands.empty()) {
+            card.original = reply;
+            card.title = prefix + "help";
+            officialCard_ = std::make_shared<const qq_rich::Card>(std::move(card));
+        }
+        return reply;
     }
 
     // 当前生效的默认帮助来源（本群优先，回退全局配置）。空=未设。

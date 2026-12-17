@@ -478,6 +478,8 @@
     "main": "Dice!Next ヘルプ\n- ロール: .r .rh .rb/.rp .ww .dx\n- 判定: .ra .rc .rav .sc(SAN) .en(成長)\n- シート: .st .pc（複数枚）\n- 生成: .coc .dnd .name\n- デッキ: .deck .draw .gacha\n- 娯楽: .jrrp .nn .set\n- 管理: .bot .group .log .ob .dismiss .send\n- アカウント: .bind（身分紐付け）.info（識別子）.cloud（クラウド）\n詳細は .help <コマンド>（例 .help ra）；.helpdoc で全項目一覧。\nDice!Next テストグループ：933145116\n不具合やご提案がありましたら、グループに参加してお知らせください。",
     "entry_missing": "ヘルプ項目「{entry}」はまだ利用できません。ドキュメントをご確認ください。",
     "unknown": "「{topic}」のヘルプが見つかりません。.helpdoc で項目一覧をご確認ください。",
+    "redirect": "「{topic}」が見つからないため、近い項目「{match}」を表示します。",
+    "suggestions": "「{topic}」が見つかりません。次の項目はいかがですか？\n{list}",
     "ambiguous": "「{topic}」は複数の項目に一致します: {list}。もう少し具体的に指定してください。",
     "topic": {
       "rdx": "ダブルクロス .rdx\n.rdx <個数>c<クリティカル>[±最終修正] // 旧版 Dice 互換エイリアス、.dx と完全に同じ。例 .rdx 5c10+3",
@@ -1009,6 +1011,7 @@
     "list_empty": "（なし）"
   },
   "tplvar": {
+    "match": "類似するヘルプ項目名",
     "log_name": "セッションログ名",
     "log_id": "ローカルのログ番号（クラウドの閲覧コードとは異なります）",
     "log_count": "記録済みメッセージ数",
