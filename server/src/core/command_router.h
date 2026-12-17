@@ -1,5 +1,6 @@
 #pragma once
 #include "common/auto_cleanup.h"
+#include "common/log_reply.h"
 #include "core/identity/seal_id.h"
 #include "../common/legacy_conf_value.h"
 #include "../common/legacy_lua_event.h"
@@ -9777,7 +9778,7 @@ private:
                         setGroupSetting(areaMsg, "activeLogName", "");
                         closedLogs.emplace_back(areaMsg, activeLog);
                         if (includeReply)
-                            extra = "\n" + i18n_.tr(loc, "log.ended", {{"count", std::to_string(count)}}) + timer;
+                            extra = "\n" + sessionReply(loc, "log.ended", activeLog, row.name, count) + timer;
                     }
                 } catch (...) {
                     // 团务结束不能因日志站/历史数据异常而失败；日志仍可由 .log end 再次处理。
@@ -10651,6 +10652,17 @@ private:
         try { return std::stoi(v); } catch (...) { return 0; }
     }
 
+    std::string sessionReply(Locale loc, const std::string& key, int id, const std::string& title,
+                             int count = -1) {
+        const auto* spec = log_reply::find(key);
+        if (!spec) return i18n_.tr(loc, key);
+        if (count < 0) count = static_cast<int>(db_.getLogStorage()->count<GameLogMessageRow>(
+            sqlite_orm::where(sqlite_orm::c(&GameLogMessageRow::logId) == id)));
+        auto values = log_reply::args(*spec, id, title, count);
+        if (key == "log.paused_status") values["date"] = lastLogDate(id);
+        return i18n_.tr(loc, key, values);
+    }
+
     /// Date (YYYY-MM-DD) of the last message recorded in a log; "-" if none.
     std::string lastLogDate(int logId) {
         auto* st = db_.getLogStorage();
@@ -10732,6 +10744,18 @@ private:
         sub = toLower(trim(sub));
         int active = activeLogId(msg);
 
+        // A log can have been renamed in the panel. Resolve the actual row
+        // before clearing its active ID, including when ending a paused log.
+        auto currentTitle = [&]() {
+            try { return st->get<GameLogRow>(active).name; }
+            catch (...) { return getGroupSetting(msg, "activeLogName"); }
+        };
+        auto changeStatus = [&](int id, int status) {
+            auto row = st->get<GameLogRow>(id);
+            row.status = status;
+            st->update(row);
+            return row.name;
+        };
         try {
             if (sub == "live" || sub == "fork") {
                 if (!liveLogs_) return "实时云日志服务未启用。";
@@ -10754,9 +10778,7 @@ private:
                 // Refuse to start a new log while one is already running — tell the
                 // user which one is active so they can .log end it first.
                 if (active > 0) {
-                    std::string cur = getGroupSetting(msg, "activeLogName");
-                    if (cur.empty()) cur = "log" + std::to_string(active);
-                    return i18n_.tr(loc, "log.exists", {{"name", cur}});
+                    return sessionReply(loc, "log.exists", active, currentTitle());
                 }
                 GameLogRow row;
                 row.groupId = msg.targetId;
@@ -10775,7 +10797,7 @@ private:
                 if (name.empty()) { try { auto r = st->get<GameLogRow>(id); r.name = logName; st->update(r); } catch (...) {} }
                 setGroupSetting(msg, "activeLog", std::to_string(id));
                 setGroupSetting(msg, "activeLogName", logName);
-                return i18n_.tr(loc, "log.new", {{"name", logName}}) + timerSuffixStart(loc, msg, id, true);
+                return sessionReply(loc, "log.new", id, logName, 0) + timerSuffixStart(loc, msg, id, true);
             }
             if (sub == "list") {
                 auto all = st->get_all<GameLogRow>(
@@ -10808,12 +10830,7 @@ private:
             }
             if (sub == "on") {
                 if (active > 0) {
-                    std::string nm = getGroupSetting(msg, "activeLogName");
-                    if (nm.empty()) { try { nm = st->get<GameLogRow>(active).name; } catch (...) {} }
-                    if (nm.empty()) nm = "log" + std::to_string(active);
-                    int c = (int)st->count<GameLogMessageRow>(orm::where(orm::c(&GameLogMessageRow::logId) == active));
-                    return i18n_.tr(loc, "log.already_on",
-                        {{"id", std::to_string(active)}, {"name", nm}, {"count", std::to_string(c)}});
+                    return sessionReply(loc, "log.already_on", active, currentTitle());
                 }
                 std::vector<GameLogRow> rows;
                 if (!name.empty()) {
@@ -10850,7 +10867,7 @@ private:
                     try { auto r = st->get<GameLogRow>(id); r.name = logName; st->update(r); } catch (...) {}
                     setGroupSetting(msg, "activeLog", std::to_string(id));
                     setGroupSetting(msg, "activeLogName", logName);
-                    return i18n_.tr(loc, "log.new", {{"name", logName}}) + timerSuffixStart(loc, msg, id, true);
+                    return sessionReply(loc, "log.new", id, logName, 0) + timerSuffixStart(loc, msg, id, true);
                 }
                 auto r = rows.front();
                 if (liveLogs_ && !liveLogs_->belongsTo(r.id,msg.adapterId)) return "这份云日志属于另一适配器。";
@@ -10866,18 +10883,18 @@ private:
                 if (!offId.empty()) {
                     quoteOverride_ = offId;
                     setGroupSetting(msg, "lastLogOffMsgId", "");
-                    return i18n_.tr(loc, "log.resumed", {{"name", resumedName}}) + timerSuf;
+                    return sessionReply(loc, "log.resumed", r.id, resumedName) + timerSuf;
                 }
-                return i18n_.tr(loc, "log.on", {{"name", resumedName}}) + timerSuf;
+                return sessionReply(loc, "log.on", r.id, resumedName) + timerSuf;
             }
             if (sub == "off") {
                 if (active <= 0) return i18n_.tr(loc, "log.not_recording");
-                try { auto r = st->get<GameLogRow>(active); r.status = 1; st->update(r); } catch (...) {}
+                const auto logTitle = changeStatus(active, 1);
                 setGroupSetting(msg, "activeLog", "");
                 // Remember THIS .log off message so the next .log on can quote it.
                 setGroupSetting(msg, "lastLogOffMsgId", msg.id);
                 int cnt = (int)st->count<GameLogMessageRow>(orm::where(orm::c(&GameLogMessageRow::logId) == active));
-                return i18n_.tr(loc, "log.off", {{"count", std::to_string(cnt)}}) + timerSuffixStop(loc, msg, active);
+                return sessionReply(loc, "log.off", active, logTitle, cnt) + timerSuffixStop(loc, msg, active);
             }
             if (sub == "end") {
                 // .log end works even when paused (off): end the active log if any,
@@ -10892,7 +10909,7 @@ private:
                     target = rows.front().id;
                 }
                 if (liveLogs_ && !liveLogs_->belongsTo(target,msg.adapterId)) return "这份云日志属于另一适配器。";
-                try { auto r = st->get<GameLogRow>(target); r.status = 2; st->update(r); } catch (...) {}
+                const auto logTitle = changeStatus(target, 2);
                 std::string timerSuf = timerSuffixStop(loc, msg, target);   // 结算计时
                 setGroupSetting(msg, "activeLog", "");
                 setGroupSetting(msg, "activeLogName", "");
@@ -10900,7 +10917,7 @@ private:
                 // Closing/bookkeeping always happens first. A trusted LogEnd hook
                 // may take over publication, but cannot keep the log open.
                 publishClosedLog(msg, target);
-                return i18n_.tr(loc, "log.ended", {{"count", std::to_string(cnt)}}) + timerSuf;
+                return sessionReply(loc, "log.ended", target, logTitle, cnt) + timerSuf;
             }
             // .log type [txt|html] —— 群管设置 .log end 上传到群文件的格式
             //（html=自包含网页含内嵌图片；日志站始终收 txt）。无参查看当前格式。
@@ -10934,11 +10951,11 @@ private:
             // .log halt：强行结束当前记录，不上传（海豹）。
             if (sub == "halt") {
                 if (active <= 0) return i18n_.tr(loc, "log.not_recording");
-                try { auto r = st->get<GameLogRow>(active); r.status = 2; st->update(r); } catch (...) {}
+                const auto logTitle = changeStatus(active, 2);
                 std::string timerSuf = timerSuffixStop(loc, msg, active);
                 setGroupSetting(msg, "activeLog", "");
                 setGroupSetting(msg, "activeLogName", "");
-                return i18n_.tr(loc, "log.halted") + timerSuf;
+                return sessionReply(loc, "log.halted", active, logTitle) + timerSuf;
             }
             // .log get [名称]：重新上传并获取链接（不发群文件；海豹）。
             if (sub == "get") {
@@ -11057,17 +11074,11 @@ private:
                     orm::order_by(&GameLogRow::id).desc(), orm::limit(1));
                 if (!paused.empty()) {
                     const auto& g = paused.front();
-                    std::string nm = g.name.empty() ? ("log" + std::to_string(g.id)) : g.name;
-                    return i18n_.tr(loc, "log.paused_status", {{"id", std::to_string(g.id)},
-                        {"name", nm}, {"date", lastLogDate(g.id)}});
+                    return sessionReply(loc, "log.paused_status", g.id, g.name);
                 }
                 return i18n_.tr(loc, "log.idle");
             }
-            int cnt = (int)st->count<GameLogMessageRow>(orm::where(orm::c(&GameLogMessageRow::logId) == active));
-            std::string nm = getGroupSetting(msg, "activeLogName");
-            if (nm.empty()) { try { nm = st->get<GameLogRow>(active).name; } catch (...) {} }
-            if (nm.empty()) nm = "log" + std::to_string(active);
-            return i18n_.tr(loc, "log.status", {{"id", std::to_string(active)}, {"name", nm}, {"count", std::to_string(cnt)}});
+            return sessionReply(loc, "log.status", active, currentTitle());
         } catch (const std::exception&) {
             return i18n_.tr(loc, "log.usage");
         }

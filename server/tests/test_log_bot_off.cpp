@@ -89,6 +89,46 @@ TEST(LiveLog, ForkDoesNotRecordViewerCredentialsOrDisplaceAnActiveLog) {
     ASSERT_EQ(f.messages().front().logId, original);
 }
 
+TEST(LogTemplate, SameSessionAcrossPauseResumeAndEnd) {
+    LogFixture f;
+    for (auto key : {"new", "exists", "on", "already_on", "off", "resumed", "status", "paused_status", "ended"})
+        f.i18n.setOverride(Locale::kZhHans, std::string("log.") + key,
+                           std::string(key) + "|{log_name}|{log_id}|{count}|{nick}|{name}");
+    const auto created = f.run(".log new 测试日志");
+    auto row = f.logs().front();
+    const auto session = "|测试日志|" + std::to_string(row.id);
+    ASSERT_EQ(created, "new" + session + "|0|玩家|测试日志");
+    f.msg.content = "一条消息";
+    f.router.recordIncoming(f.msg);
+    const auto recorded = session + "|1|玩家|测试日志";
+    ASSERT_EQ(f.run(".log new 其它"), "exists" + recorded);
+    ASSERT_EQ(f.run(".log on"), "already_on" + recorded);
+    ASSERT_EQ(f.run(".log"), "status" + recorded);
+    ASSERT_EQ(f.router.applySelf(f.msg, f.run(".log off")), "off" + session + "|1|玩家|<玩家>");
+    ASSERT_EQ(f.run(".log"), "paused_status" + recorded);
+    ASSERT_EQ(f.run(".log on"), "on" + recorded);
+    f.msg.id = "pause-id";
+    f.run(".log off");
+    ASSERT_EQ(f.run(".log on"), "resumed" + recorded);
+    f.run(".log off");
+    ASSERT_EQ(f.router.applySelf(f.msg, f.run(".log end")), "ended" + session + "|1|玩家|<玩家>");
+    ASSERT_EQ(f.run(".log"), "log.idle");
+}
+
+TEST(LogTemplate, GeneratedNamesAndLegacyVariableFollowActualRow) {
+    LogFixture f;
+    for (auto key : {"log.new", "log.off", "log.on", "log.halted"})
+        f.i18n.setOverride(Locale::kZhHans, key, "{log_name}|{game.log_name}|{log_id}|{count}");
+    const auto created = f.run(".log on");
+    auto row = f.logs().front();
+    const auto id = std::to_string(row.id);
+    ASSERT_EQ(created, "log" + id + "|log" + id + "|" + id + "|0");
+    row.name = "改名";
+    f.db.getLogStorage()->update(row);
+    for (auto command : {".log off", ".log on", ".log halt"})
+        ASSERT_EQ(f.run(command), "改名|改名|" + id + "|0");
+}
+
 TEST(LogBotOff, OverallOffPausesWithoutEndingAndWarnsOnce) {
     LogFixture f;
     ASSERT_EQ(f.run(".log new 测试记录"), "log.new");

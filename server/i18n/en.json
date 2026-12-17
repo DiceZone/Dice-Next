@@ -1008,6 +1008,13 @@
     "list_empty": "(none)"
   },
   "tplvar": {
+    "log_name": "Session log name",
+    "log_id": "Local log ID, distinct from the cloud viewing code",
+    "log_count": "Number of recorded messages",
+    "log_title_alias": "Legacy log name. Use log_name for new templates.",
+    "log_player": "Display name of the person issuing the command",
+    "log_operator": "Nickname of the person issuing the command",
+    "log_date": "Date of the last recorded message",
     "shortcut": "Shortcut name",
     "source": "Shortcut scope (group or personal)",
     "command": "Fully expanded shortcut command",

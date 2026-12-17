@@ -43,8 +43,8 @@ inline const std::map<std::string, std::string>& msgKeyMap() {
         {"strSetTooBig", "fun.set.invalid"}, {"strSetCannotBeZero", "fun.set.invalid"},
         {"strWelcomeMsgUpdateNotice", "welcome.set"}, {"strWelcomeMsgClearNotice", "welcome.off"},
         {"strWelcomeMsgClearErr", "welcome.none"}, {"strDismiss", "dismiss.leaving"},
-        // New off/end hooks no longer receive the legacy log-name argument.
-        {"strLogNew", "log.new"}, {"strLogOn", "log.on"},
+        // strLogEnd also needs the old upload filename, which is not available here.
+        {"strLogNew", "log.new"}, {"strLogOn", "log.on"}, {"strLogOff", "log.off"},
         {"strGlobalOff", "gate.global_silent"},
         {"strDisabledJrrpGlobal", "gate.jrrp_global"}, {"strDisabledMeGlobal", "gate.me_global"},
         {"strDismissPrivate", "dismiss.private"}, {"strWelcomePrivate", "welcome.private"},
@@ -91,10 +91,10 @@ inline std::string normalizeLegacyReferences(std::string text) {
 }
 
 // Only normalize placeholders whose destination runtime arguments were audited.
-inline std::string normalizeLegacyTemplate(const std::string&, std::string text) {
+inline std::string normalizeLegacyTemplate(const std::string& key, std::string text) {
     const std::pair<const char*, const char*> generic[] = {
         {"{pc}", "{nick}"}, {"{strSelfName}", "{self}"},
-        {"{deck_name}", "{name}"}, {"{game.log_name}", "{name}"},
+        {"{deck_name}", "{name}"}, {"{game.log_name}", key.rfind("strLog", 0) == 0 ? "{log_name}" : "{name}"},
     };
     for (const auto& [from, to] : generic) {
         size_t pos = 0;

@@ -1059,15 +1059,15 @@ TEST(CustomMessageMigration, MapsOnlyAuditedSlots) {
     ASSERT_EQ(map.at("strObEnter"), "ob.joined");
     ASSERT_EQ(map.at("strLeaveUnused"), "event.leave_unused");
     ASSERT_EQ(map.at("strPropNotFound"), "card.attr_missing");
-    // New log off/end callbacks no longer provide the old name/file variables.
-    ASSERT_TRUE(map.find("strLogOff") == map.end());
+    ASSERT_EQ(map.at("strLogOff"), "log.off");
     ASSERT_TRUE(map.find("strLogEnd") == map.end());
 }
 
 TEST(CustomMessageMigration, NormalizesAuditedLegacyPlaceholders) {
     ASSERT_EQ(normalizeLegacyTemplate("strRollDice", "{pc}掷骰: {res}"), "{nick}掷骰: {res}");
     ASSERT_EQ(normalizeLegacyTemplate("strDeckNotFound", "{self}找不到{deck_name}"), "{self}找不到{name}");
-    ASSERT_EQ(normalizeLegacyTemplate("strLogNew", "{game.log_name}"), "{name}");
+    for (auto key : {"strLogNew", "strLogOn", "strLogOff"})
+        ASSERT_EQ(normalizeLegacyTemplate(key, "{game.log_name}"), "{log_name}");
     ASSERT_EQ(normalizeLegacyReferences("{strEnRoll} {sample:{strSuccess}|{strFailure}}"),
         "{text:dice.compat.growth.base} {sample:{text:dice.level.regular}|{text:dice.level.failure}}");
     ASSERT_EQ(normalizeLegacyReferences("\\{strEnRoll}"), "\\{strEnRoll}");

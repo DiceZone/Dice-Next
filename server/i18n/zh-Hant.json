@@ -1014,6 +1014,13 @@
     "list_empty": "（空）"
   },
   "tplvar": {
+    "log_name": "跑團日誌名稱",
+    "log_id": "本機日誌編號（非雲端日誌觀看碼）",
+    "log_count": "已記錄的訊息筆數",
+    "log_title_alias": "舊變數，表示日誌名稱，建議使用 log_name",
+    "log_player": "操作者顯示名稱（非日誌名稱）",
+    "log_operator": "操作者暱稱",
+    "log_date": "最後一筆記錄的日期",
     "shortcut": "快捷指令名稱",
     "source": "快捷指令來源（群／個人）",
     "command": "快捷指令展開後的完整指令",

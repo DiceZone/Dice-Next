@@ -342,3 +342,16 @@ TEST(TemplateSimulation, StyledGradeFragmentsDoNotLeakMarkdownFromOverridesOrPer
     ASSERT_EQ(literal["onebot"].get<std::string>(),"**字面文本**");
     ASSERT_EQ(literal["markdown"].get<std::string>(),"\\*\\*字面文本\\*\\*");
 }
+
+TEST(TemplatePreview, LogSessionVariablesAndLegacyNames) {
+    auto& i18n = previewTranslations();
+    for (auto key : {"log.new", "log.on", "log.off", "log.resumed", "log.ended", "log.status", "log.paused_status"}) {
+        const auto ctx = outbound::templatePreviewContext(example(key), &i18n);
+        ASSERT_EQ(ctx.args.at("log_name"), "示例跑团");
+        ASSERT_EQ(ctx.args.at("log_id"), "128");
+        ASSERT_EQ(ctx.args.at("count"), (std::string(key) == "log.new" ? "0" : "12"));
+        ASSERT_TRUE(ctx.command != ".log list");
+        const bool player = std::string(key) == "log.off" || std::string(key) == "log.ended";
+        ASSERT_EQ(ctx.args.at("name") == ctx.args.at("log_name"), !player);
+    }
+}

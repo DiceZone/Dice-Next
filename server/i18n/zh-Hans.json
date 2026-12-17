@@ -1015,6 +1015,13 @@
     "list_empty": "（空）"
   },
   "tplvar": {
+    "log_name": "跑团日志名称",
+    "log_id": "本地日志编号（不是云日志观看码）",
+    "log_count": "已记录的消息条数",
+    "log_title_alias": "旧变量，表示日志名称，推荐使用 log_name",
+    "log_player": "操作者显示名称（不是日志名称）",
+    "log_operator": "操作者昵称",
+    "log_date": "最后一条记录的日期",
     "shortcut": "快捷指令名称",
     "source": "快捷指令来源（群／个人）",
     "command": "快捷指令展开后的完整指令",

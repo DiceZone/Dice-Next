@@ -1,4 +1,5 @@
 #include "template_preview_context.h"
+#include "log_reply.h"
 #include "card_sheet_format.h"
 #include "../core/dice/dice_expression.h"
 #include "../core/dice/dice_result.h"
@@ -724,6 +725,12 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
             ex.number("left", 77);
             ex.number("count", 1);
             c.command = ".draw " + a["name"];
+        } else if (const auto* session = log_reply::find(key)) {
+            const auto title = ex.word("示例跑团", "ExampleSession");
+            for (const auto& [k, value] : log_reply::args(*session, 128, title, key == "log.new" ? 0 : 12))
+                a[k] = value;
+            c.command = session->command;
+            if (key == "log.new") c.command += " " + title;
         } else if (starts(key, "log.")) {
             a["name"] = ex.word("示例跑团", "ExampleSession");
             a["list"] = a["name"] + " (12)\n" + ex.word("另一场跑团 (8)", "AnotherSession (8)");

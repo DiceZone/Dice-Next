@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/log_reply.h"
 #include <cstdlib>
 #include "ai_settings_patch.h"
 #include "../common/weighted_templates.h"
@@ -121,6 +122,23 @@ inline J outcomeTextMetadata(const I18n& i18n, Locale loc, const std::string& ke
     for (const auto& [original, target] : legacyv2::msgKeyMap()) {
         references.push_back(original);
         mapped = mapped || target == key;
+    }
+    if (const auto* session = log_reply::find(key)) {
+        J vars = J::array();
+        auto add = [&](const std::string& name, const std::string& description) {
+            vars.push_back({{"name", name}, {"desc", i18n.tr(loc, "tplvar." + description)}, {"optional", true}});
+        };
+        add("log_name", "log_name");
+        add("log_id", "log_id");
+        add("game.log_name", "log_title_alias");
+        add("count", "log_count");
+        add("name", session->legacyName ? "log_title_alias" : "log_player");
+        add("nick", "log_operator");
+        if (session->legacyId) add("id", "log_id");
+        if (key == "log.paused_status") add("date", "log_date");
+        J metadata{{"vars", vars}};
+        if (mapped) metadata["legacyReferences"] = references;
+        return metadata;
     }
     if (!family && !compatibility) return mapped ? J{{"legacyReferences", references}} : J::object();
     J vars = J::array();
