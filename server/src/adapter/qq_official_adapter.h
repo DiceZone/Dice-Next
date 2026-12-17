@@ -1669,6 +1669,18 @@ private:
             names_.rememberGroup(appId_,ev.groupId,n.groupName);
             if(!ev.extra.contains("group_name")||ev.extra["group_name"]=="")ev.extra["group_name"]=type=="GROUP_DEL_ROBOT"?cachedGroupName(ev.groupId):getGroupName(ev.groupId);
         }
+        // 入群时 userId 是机器人。只有能对应 op_member_openid 的名字才属于邀请人。
+        if (type == "GROUP_ADD_ROBOT" && !ev.operatorId.empty()) {
+            auto name = QQOfficialNameCache::text(data, "op_member_username");
+            for (const char* field : {"op_member", "author"}) {
+                if (!name.empty() || !data.contains(field) || !data[field].is_object()) continue;
+                const auto& person = data[field];
+                auto id = QQOfficialNameCache::text(person, "member_openid");
+                if (id.empty()) id = QQOfficialNameCache::text(person, "id");
+                if (id == ev.operatorId) name = QQOfficialNameCache::text(person, "username");
+            }
+            if (!name.empty()) ev.extra["operator_name"] = names_.rememberUser(appId_, ev.operatorId, name, "");
+        }
         if(!ev.operatorId.empty()&&(!ev.extra.contains("operator_name")||ev.extra["operator_name"]==""))ev.extra["operator_name"]=type=="GROUP_DEL_ROBOT"?cachedUserName(ev.operatorId,ev.groupId):getUserName(ev.operatorId,ev.groupId);
         if(eventCb_)eventCb_(ev);
     }

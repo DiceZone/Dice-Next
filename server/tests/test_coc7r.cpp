@@ -332,6 +332,18 @@ TEST(Coc7r, ProfileInputAliasesAndUnknownSkillIsolation) {
     ASSERT_TRUE(f.run(".ra 冲锋枪").find("冲锋枪")!=std::string::npos);
     ASSERT_TRUE(f.run(".rb SAN").find("不能使用")!=std::string::npos);
 }
+TEST(Coc7r, StatusAndReassuranceUseTheMentionedName) {
+    CocFixture f;
+    f.stats();
+    f.msg.extra["card"] = "幸久";
+    f.msg.addMention("3000", "阿澈");
+    f.set("POW",65,"3000"); f.set("INT",66,"3000"); f.set("SAN",60,"3000");
+    for (const char* cmd : {".c7r show", ".coc7r status", ".c7r reassure"}) {
+        const auto text = f.run(cmd);
+        ASSERT_TRUE(text.find("阿澈") != std::string::npos);
+        ASSERT_TRUE(text.find("3000") == std::string::npos && text.find("幸久") == std::string::npos);
+    }
+}
 TEST(Coc7r, GroupAccountOptionsDoNotLeak) {
     CocFixture f; f.set("DEX",60); f.set("斗殴",80); f.set("斧",10);
     f.run(".coc7r options specialties on");

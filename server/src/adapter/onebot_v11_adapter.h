@@ -1117,7 +1117,7 @@ private:
                         if (!msg.extra.is_object()) msg.extra = json::object();
                         msg.extra["records"] = json::array({{{"file", field("file")}, {"url", field("url")}, {"path", field("path")}}});
                     }
-                    text = stripCQCollectAt(s, msg.atList);
+                    text = stripCQCollectAt(s, msg);
                     disp = cqToDisplay(s);   // codes → [图片]/[表情]/@xx in original order
                     // openopq（v1.3.0-rc.1）把消息里所有 @ 提到最前面写成 [CQ:at]，正文里却还留着
                     // 「@昵称」原文：「@骰娘 .r」到这里成了 at + 「@骰娘 .r」，去掉 @ 之后不以句点开头，
@@ -1137,7 +1137,8 @@ private:
                             text += t; cqContent += t;
                         } else if (segType == "at") {
                             std::string qq = jsonField(data, "qq");          // string or number
-                            if (!qq.empty()) { msg.atList.push_back(qq); cqContent += "[CQ:at,qq=" + qq + "]"; }
+                            msg.addMention(qq, jsonField(data, "name"));
+                            if (!qq.empty()) cqContent += "[CQ:at,qq=" + qq + "]";
                         } else if (segType == "image") {
                             std::string url = jsonField(data, "url");
                             std::string file = jsonField(data, "file");
@@ -1213,6 +1214,10 @@ private:
                     if (msg.senderName.empty()) msg.senderName = s.value("card", "");
                     msg.extra["card"] = s.value("card", "");
                     msg.extra["role"] = s.value("role", "");
+                    if (msg.type == MessageType::kGroup && !msg.targetId.empty()) {
+                        std::lock_guard<std::mutex> lk(dataMutex_);
+                        memberSnapshots_[msg.targetId].remember(msg.senderId, s);
+                    }
                 }
                 // 托管的协议端（openopq v1.3.0-rc.1）私聊推送里没有昵称，也不支持
                 // get_stranger_info / get_friend_list，没处查。记下在群里见过的 QQ 昵称
@@ -1433,7 +1438,11 @@ private:
                         const std::string gid = tail.substr(0, sep);
                         const std::string uid = tail.substr(sep + 1);
                         if (uid == getLoginId()) { selfRole_[gid] = role; selfRoleMissingAt_.erase(gid); }
-                        if (!gid.empty() && !uid.empty()) memberRoles_[gid + "\x1f" + uid] = role;
+                        if (!gid.empty() && !uid.empty()) {
+                            memberRoles_[gid + "\x1f" + uid] = role;
+                            if (!failed && onebot_members::id(d) == uid)
+                                memberSnapshots_[gid].remember(uid, d);
+                        }
                     }
                 } else if (echo == "login_info" && !failed && d.is_object()) {
                     // A stranger/member API object is not the bot's identity.
@@ -1651,7 +1660,7 @@ private:
     /// Supports the platform-neutral image code ([img,file=..],), CQ codes
     /// ([CQ:image,file=..]/[CQ:at,qq=..]/[CQ:face,id=..]/[CQ:music,...]) and compatible image
     /// codes ([图片:..]/[图:..]).
-    static json parseCode(const std::string& inner) {
+    static json parseCode(const std::string& inner, bool keepMentionName = false) {
         // 平台中立图片码：[img,file=<本地路径或URL>]
         if (inner.rfind("img,", 0) == 0) {
             std::string rest = inner.substr(4);
@@ -1690,7 +1699,10 @@ private:
                 std::string f = kv.count("file") ? kv["file"] : kv["url"];
                 if (!f.empty()) return json{{"type", "image"}, {"data", json{{"file", f}}}};
             } else if (type == "at") {
-                if (!kv["qq"].empty()) return json{{"type", "at"}, {"data", json{{"qq", kv["qq"]}}}};
+                if (kv["qq"].empty()) return nullptr;
+                json data = {{"qq", kv["qq"]}};
+                if (keepMentionName && kv.contains("name")) data["name"] = kv["name"];
+                return json{{"type", "at"}, {"data", std::move(data)}};
             } else if (type == "face") {
                 if (!kv["id"].empty()) return json{{"type", "face"}, {"data", json{{"id", kv["id"]}}}};
             } else if (type == "music") {
@@ -1789,17 +1801,17 @@ private:
     /// Strip CQ codes for clean command text, AND collect any [CQ:at,qq=..]
     /// targets into @p atList. Used for string-format messages (array format
     /// extracts @ inline). qq="all" represents @全体成员.
-    static std::string stripCQCollectAt(const std::string& raw, std::vector<std::string>& atList) {
+    static std::string stripCQCollectAt(const std::string& raw, Message& msg) {
         std::string result;
         result.reserve(raw.size());
         for (size_t i = 0; i < raw.size();) {
             if (raw[i] == '[' && raw.compare(i, 4, "[CQ:") == 0) {
                 size_t end = raw.find(']', i);
                 if (end != std::string::npos) {
-                    json seg = parseCode(raw.substr(i + 1, end - i - 1));
+                    json seg = parseCode(raw.substr(i + 1, end - i - 1), true);
                     if (seg.is_object() && seg.value("type", "") == "at") {
                         std::string qq = jsonField(seg["data"], "qq");
-                        if (!qq.empty()) atList.push_back(qq);
+                        msg.addMention(qq, jsonField(seg["data"], "name"));
                     }
                     i = end + 1;
                     continue;   // drop the CQ code from the clean text

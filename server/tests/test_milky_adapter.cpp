@@ -5,6 +5,20 @@
 
 using namespace dice;
 
+TEST(MilkyAdapter, SingleMemberResponsesMustMatchTheRequestedPersonAndGroup) {
+    const json member = {{"user_id", "30003"}, {"group_id", 20002}, {"card", "群名片"}, {"nickname", "昵称"}};
+    json response = {{"status", "ok"}, {"retcode", 0}, {"data", member}};
+    ASSERT_EQ(onebot_members::queriedName(response, "20002", "30003"), "群名片");
+    ASSERT_TRUE(onebot_members::queriedName(response, "20002", "10001").empty());
+    ASSERT_TRUE(onebot_members::queriedName(response, "20003", "30003").empty());
+    response["data"] = {{"member", member}};
+    response["data"]["member"]["card"] = "";
+    ASSERT_EQ(onebot_members::queriedName(response, "20002", "30003"), "昵称");
+    response["status"] = "failed";
+    ASSERT_TRUE(onebot_members::queriedName(response, "20002", "30003").empty());
+    ASSERT_TRUE(onebot_members::queriedName(nullptr, "20002", "30003").empty());
+}
+
 TEST(MilkyAdapter, ConvertsMediaMentionsRepliesAndFiles) {
     const json result = MilkyAdapter::buildOutgoingForTest(
         "before[CQ:image,file=https://example.test/image.png]"
@@ -93,6 +107,7 @@ TEST(MilkyAdapter, RoutesEventMessagesWithCqCompatibleContent) {
         {"data", {
             {"message_seq", 77}, {"message_scene", "group"}, {"peer_id", 20002},
             {"sender_id", 30003},
+            {"group_member", {{"nickname", "平台昵称"}, {"card", "本群名片"}}},
             {"segments", json::array({
                 {{"type", "text"}, {"data", {{"text", "hello "}}}},
                 {{"type", "mention"}, {"data", {{"user_id", 10001}, {"name", "Dice"}}}},
@@ -113,6 +128,11 @@ TEST(MilkyAdapter, RoutesEventMessagesWithCqCompatibleContent) {
               std::string("hello [CQ:at,qq=10001][CQ:image,file=https://example.test/image.png]"));
     ASSERT_EQ(received.atList.size(), static_cast<size_t>(1));
     ASSERT_EQ(received.atList.front(), std::string("10001"));
+    ASSERT_EQ(received.extra.at("atNames").at("10001").get<std::string>(), "Dice");
+    ASSERT_EQ(received.senderName, "平台昵称");
+    ASSERT_EQ(adapter->getUserName("30003", "20002"), "本群名片");
+    ASSERT_TRUE(adapter->getUserName("30003", "20003").empty());
+    ASSERT_TRUE(adapter->getGroupMemberList("20002").empty());
     ASSERT_EQ(received.timestamp, int64_t{123456});
 }
 

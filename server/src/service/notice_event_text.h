@@ -179,9 +179,25 @@ inline std::string joinInviter(const BotEvent& event) {
     return id == "0" || id == event.selfId ? std::string() : id;
 }
 inline EventText groupJoined(const BotEvent& event, const std::string& groupName, const std::string& inviterId, const std::string& inviterName) {
-    return {"group_joined", "骰娘已入群", "新加入群：" + identity(groupName, event.groupId, "") +
-        (inviterId.empty() ? "，邀请人未知。" : "，邀请人：" + identity(inviterName, inviterId)), 2};
+    return {"group_joined", "骰娘已入群", "新加入群：" + identity(groupName, event.groupId, "群名未知") +
+        (inviterId.empty() ? "，邀请人未知。" : "，邀请人：" + identity(inviterName, inviterId, "昵称未知")), 2};
 }
+
+struct JoinNames {
+    std::string group, inviterId, inviter;
+    bool missingGroup(const BotEvent& event) const {
+        return group.empty() || group == event.groupId || group == "群" || group == "群组";
+    }
+    bool missingInviter() const {
+        return !inviterId.empty() && (inviter.empty() || inviter == inviterId || inviter == "用户");
+    }
+    // The official adapter already started both requests when the event arrived.
+    // Read their results using the same account and mapped IDs, without a second request.
+    EventText render(const BotEvent& event, const IAdapter& adapter) const {
+        return groupJoined(event, missingGroup(event) ? adapter.cachedGroupName(event.groupId) : group,
+            inviterId, missingInviter() ? adapter.cachedUserName(inviterId, event.groupId) : inviter);
+    }
+};
 inline EventText listChanged(int type, int list, const std::string& id, const std::string& name,
                              bool added, const std::string& reason = "") {
     const std::string label = list == 0 ? "黑名单" : list == 1 ? "白名单" : "骰娘名单";

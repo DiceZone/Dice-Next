@@ -6,12 +6,44 @@
 #include <vector>
 
 namespace dice::onebot_members {
-struct Snapshot { std::vector<std::string> ids; std::unordered_map<std::string, std::string> names; };
+inline std::string displayName(const nlohmann::json& member) {
+    for (const auto key : {"card", "nickname"}) {
+        const auto it = member.find(key);
+        if (it != member.end() && it->is_string() && !it->get_ref<const std::string&>().empty())
+            return it->get<std::string>();
+    }
+    return {};
+}
+struct Snapshot {
+    std::vector<std::string> ids;
+    std::unordered_map<std::string, std::string> names;
+
+    // 群消息和单人查询可更新称呼，但不能把发过言的人当成完整成员列表。
+    void remember(const std::string& user, const nlohmann::json& member) {
+        if (!positiveQQId(user) || (names.size() >= 10000 && !names.contains(user))) return;
+        auto name = displayName(member);
+        if (!name.empty()) names[user] = std::move(name);
+    }
+};
 inline std::string id(const nlohmann::json& row) {
     if (!row.is_object() || !row.contains("user_id")) return {};
     const auto& value = row["user_id"];
     const auto text = value.is_string() ? value.get<std::string>() : value.is_number_integer() ? value.dump() : std::string();
     return positiveQQId(text) ? text : std::string();
+}
+// OneBot 返回 data，Milky 返回 data.member。只接受本次查询的群和成员。
+inline std::string queriedName(const nlohmann::json& response, const std::string& group, const std::string& user) {
+    if (!response.is_object() || !response.contains("data") || !response["data"].is_object()
+        || (response.contains("status") && response["status"] != "ok")
+        || (response.contains("retcode") && response["retcode"] != 0)) return {};
+    const auto& data = response["data"];
+    const auto& member = data.contains("member") ? data["member"] : data;
+    if (user.empty() || id(member) != user) return {};
+    if (member.contains("group_id")) {
+        const auto& gid = member["group_id"];
+        if ((gid.is_string() ? gid.get<std::string>() : gid.dump()) != group) return {};
+    }
+    return displayName(member);
 }
 inline std::vector<std::string> ids(const nlohmann::json& rows) {
     std::vector<std::string> result; std::set<std::string> seen;
@@ -21,12 +53,7 @@ inline std::vector<std::string> ids(const nlohmann::json& rows) {
 }
 inline std::string name(const nlohmann::json& rows, const std::string& user) {
     if (!rows.is_array() || rows.size() > 10000) return {};
-    for (const auto& row : rows) if (id(row) == user) {
-        for (const auto key : {"card", "nickname"})
-            if (row.contains(key) && row[key].is_string() && !row[key].get_ref<const std::string&>().empty())
-                return row[key].get<std::string>();
-        break;
-    }
+    for (const auto& row : rows) if (id(row) == user) return displayName(row);
     return {};
 }
 inline Snapshot snapshot(const nlohmann::json& rows) {
@@ -36,12 +63,7 @@ inline Snapshot snapshot(const nlohmann::json& rows) {
         const auto user = id(row);
         if (user.empty() || result.names.count(user)) continue;
         result.ids.push_back(user);
-        std::string display;
-        for (const auto key : {"card", "nickname"})
-            if (row.contains(key) && row[key].is_string() && !row[key].get_ref<const std::string&>().empty()) {
-                display = row[key].get<std::string>(); break;
-            }
-        result.names[user] = std::move(display);
+        result.names[user] = displayName(row);
     }
     return result;
 }

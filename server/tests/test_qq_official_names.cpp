@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "../src/adapter/qq_official_adapter.h"
 #include "../src/adapter/adapter_manager.h"
+#include "../src/service/notice_event_text.h"
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -138,6 +139,36 @@ TEST(OfficialNames, FriendAddReusesTheMessageIdentityAndCachedName) {
     ASSERT_EQ(f.events.back().userId, publicId);
     ASSERT_EQ(f.events.back().extra.value("user_name", std::string()), "希亚");
     ASSERT_EQ(f.events.back().extra.value("__identity_native_sender", std::string()), "known-user");
+}
+
+TEST(OfficialNames, JoinNoticeUsesTheLateGroupAndInviterNamesWithPublicIds) {
+    NameFixture f;
+    f.adapter->dispatchForTest("GROUP_ADD_ROBOT", {{"group_openid", "group-A"}, {"op_member_openid", "member-B"},
+        {"author", {{"member_openid", "someone-else"}, {"username", "其他人"}}}});
+    ASSERT_EQ(f.events.size(), size_t(1));
+    const auto& event = f.events.front();
+    const auto inviter = notice::joinInviter(event);
+    ASSERT_TRUE(!inviter.empty() && inviter != "member-B" && event.groupId != "group-A");
+    const notice::JoinNames names{event.extra.value("group_name", ""), inviter, event.extra.value("operator_name", "")};
+    ASSERT_TRUE(names.missingGroup(event) && names.missingInviter());
+    ASSERT_EQ(names.render(event, *f.adapter).body,
+        "新加入群：群名未知(" + event.groupId + ")，邀请人：昵称未知(" + inviter + ")");
+    for (size_t i = 0; i < f.requests.size(); ++i) {
+        if (f.requests[i].path == "/v2/groups/group-A/info") f.answer(i, {{"group_name", "周末团"}});
+        else if (f.requests[i].path == "/v2/groups/group-A/members/member-B")
+            f.answer(i, {{"member_openid", "member-B"}, {"username", "小林"}});
+    }
+    ASSERT_EQ(names.render(event, *f.adapter).body,
+        "新加入群：周末团(" + event.groupId + ")，邀请人：小林(" + inviter + ")");
+}
+
+TEST(OfficialNames, JoinNoticeRecognizesTheOperatorInTheEvent) {
+    NameFixture f;
+    f.adapter->dispatchForTest("GROUP_ADD_ROBOT", {{"group_openid", "group-A"}, {"group_name", "周末团"},
+        {"op_member_openid", "member-B"}, {"author", {{"member_openid", "member-B"}, {"username", "小林"}}}});
+    ASSERT_EQ(f.events.size(), size_t(1));
+    ASSERT_EQ(f.events.front().extra.value("operator_name", ""), "小林");
+    ASSERT_EQ(f.events.front().extra.value("group_name", ""), "周末团");
 }
 
 TEST(OfficialNames, UnionNameAssociationDoesNotMergeIdentitiesOrPermissions) {

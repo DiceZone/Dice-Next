@@ -58,6 +58,7 @@
 #include "platform/crash_diag_win.h"
 #include "adapter/adapter_interface.h"
 #include "adapter/adapter_manager.h"
+#include "adapter/onebot_member_snapshot.h"
 #include "adapter/onebot_v11_adapter.h"
 #include "adapter/milky_adapter.h"
 #include "adapter/qq_official_adapter.h"
@@ -879,6 +880,9 @@ static int realMain(int argc, char* argv[]) {
         [&cmdRouter](const std::string& p, const std::string& u, int v) { return cmdRouter.pluginFavorSet(p, u, v); },
         [&cmdRouter](const std::string& p, const std::string& u, int d) { return cmdRouter.pluginFavorAdd(p, u, d); },
         [&cmdRouter](const std::string& p, const std::string& u) { return cmdRouter.pluginFavorGrow(p, u); });
+    jsMod.setMentionNameResolver([&cmdRouter](const dice::Message& msg, const std::string& uid) {
+        return cmdRouter.pluginMentionName(msg, uid);
+    });
     // 群名片解析器 —— JS 规则包读 msg.sender.card / ctx.player.name（显示名）。
     jsMod.setCardNameResolver([&adapterMgr](const std::string& platform, const std::string& groupId,
                                             const std::string& userId) -> std::string {
@@ -1733,7 +1737,7 @@ static int realMain(int argc, char* argv[]) {
     dice::aichat::ConversationTurns turns([](auto due, auto work) {
         return dice::aiwork::Worker::instance().postAt(due, std::move(work));
     });
-    adapterMgr.onMessage([&turns, &adapterMgr, &cmdRouter, &jsMod, &luaMod, &db, &configMgr, &engine, &cardDeck, &makeAiTool, &i18n, &deferredReplies, replyFallback, kbSearch](const dice::Message& msg) {
+    auto processMessage = [&turns, &adapterMgr, &cmdRouter, &jsMod, &luaMod, &db, &configMgr, &engine, &cardDeck, &makeAiTool, &i18n, &deferredReplies, replyFallback, kbSearch](const dice::Message& msg) {
         dice::safe_template::Delay requestedDelay;
         dice::safe_template::DelayScope delayScope(&requestedDelay);
         dice::I18n::TemplateContextScope templateScope(
@@ -2581,11 +2585,43 @@ static int realMain(int argc, char* argv[]) {
                 finishReply(msg, reply, broadcast, aiCat, quoteId, fwdNodes, linkReplyOk, replyFormat);
             }
         }
+    };
+
+    // OneBot 在接收线程投递查询响应。首次遇到只有账号的玩家时，让后台线程
+    // 查询单个成员，再走同一条消息处理路径。超时、查询失败或队列满仍照常处理。
+    auto memberLookups = std::make_shared<dice::BoundedExecutor>(8);
+    adapterMgr.onMessage([memberLookups, processMessage, &adapterMgr, &cmdRouter](const dice::Message& msg) {
+        const auto target = cmdRouter.unresolvedMentionTarget(msg);
+        if (!target.empty()) {
+            const auto adapter = adapterMgr.getAdapter(msg.adapterId);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+            if (adapter && adapter->isConnected() && memberLookups->submit(
+                [adapter, &adapterMgr, processMessage, routed = msg, target, deadline,
+                 account = adapter->getLoginId(), context = dice::activeProcessingContext]() mutable {
+                    dice::ProcessingScope scope(context);
+                    const auto current = [&] {
+                        return adapterMgr.getAdapter(routed.adapterId) == adapter && adapter->isConnected()
+                            && adapter->getLoginId() == account;
+                    };
+                    if (!current()) return;
+                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        deadline - std::chrono::steady_clock::now()).count();
+                    if (remaining > 0) try {
+                        const auto response = adapter->invokeAction("get_group_member_info",
+                            {{"group_id", *dice::positiveQQId(routed.targetId)}, {"user_id", *dice::positiveQQId(target)}},
+                            static_cast<int>(remaining));
+                        const auto name = dice::onebot_members::queriedName(response, routed.targetId, target);
+                        if (!name.empty()) routed.extra["atNames"][target] = name;
+                    } catch (...) { DICE_LOG_EXCEPTION("查询被提及的群成员名称失败"); }
+                    if (current()) processMessage(routed);
+                })) return;
+        }
+        processMessage(msg);
     });
 
     // Non-message events: 入群欢迎词、被加好友欢迎、加好友/加群条件自动同意。
     auto licenseLookups = std::make_shared<dice::BoundedExecutor>(32);
-    adapterMgr.onEvent([licenseLookups, &adapterMgr, &configMgr, &i18n, &localeResolver, &cmdRouter, &jsMod, &luaMod, &db, &replyManager, replyFallback](const dice::BotEvent& e) {
+    adapterMgr.onEvent([licenseLookups, &deferredReplies, &adapterMgr, &configMgr, &i18n, &localeResolver, &cmdRouter, &jsMod, &luaMod, &db, &replyManager, replyFallback](const dice::BotEvent& e) {
         using ET = dice::EventType;
         const auto eventName = e.type == ET::kGroupIncrease ? "入群欢迎" : e.type == ET::kFriendAdd ? "好友欢迎"
             : e.type == ET::kFriendRequest ? "好友申请" : e.type == ET::kGroupRequest ? "入群申请"
@@ -2664,6 +2700,9 @@ static int realMain(int argc, char* argv[]) {
                 }
                 const auto cached = a->getUserName(uid, gid);
                 if (!cached.empty()) return cached;
+                // 官机已经在查询邀请人，无需为这条通知再拉取全群成员。
+                if (e.type == ET::kGroupIncrease && e.userId == e.selfId && uid == e.operatorId)
+                    return cmdRouter.lookupNick(e.platform, uid);
             }
             if (a) {
                 const auto cached = a->cachedUserName(uid, gid);
@@ -3028,7 +3067,17 @@ static int realMain(int argc, char* argv[]) {
                 dice::notice::LeaveIntents::instance().take(e.adapterId, e.platform, e.groupId);
                 if (diceFlag("listen_group_add", true)) {
                     const auto inviter = dice::notice::joinInviter(e);
-                    cmdRouter.notifyMasters(dice::notice::groupJoined(e, groupNameForNotice(e.groupId), inviter, resolveUserNick(inviter, e.groupId)), e.adapterId);
+                    dice::notice::JoinNames names{groupNameForNotice(e.groupId), inviter, resolveUserNick(inviter, e.groupId)};
+                    // 官机的名称查询是异步的。只延后缺名字的通知，不延迟欢迎语和入群钩子。
+                    const bool wait = a && e.platform == "qq_official" && (names.missingGroup(e) || names.missingInviter());
+                    if (!wait || !deferredReplies.post(1500, e.extra.dump().size() + 512,
+                            [e, a, names, &adapterMgr, &cmdRouter, context = dice::activeProcessingContext] {
+                                if (adapterMgr.getAdapter(e.adapterId) != a) return;
+                                dice::ProcessingScope scope(context);
+                                cmdRouter.notifyMasters(names.render(e, *a), e.adapterId);
+                            })) {
+                        cmdRouter.notifyMasters(dice::notice::groupJoined(e, names.group, inviter, names.inviter), e.adapterId);
+                    }
                 }
                 if (runLegacyHook("GroupAdd")) return;
                 std::string g = ev.value("group_joined", std::string());
@@ -5972,6 +6021,7 @@ static int realMain(int argc, char* argv[]) {
 
     // Drain the active (time-bounded) turn and discard queued plugin work before
     // closing the DB or destroying runtime/native bridge targets.
+    memberLookups->stop();
     dice::aiwork::Worker::instance().stop();
     deferredReplies.cancel();
     deferredCallbacks->stop();

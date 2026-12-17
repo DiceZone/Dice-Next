@@ -339,7 +339,10 @@ public:
         invokeActionAsync("get_group_member_info", {{"group_id", parseId(groupId)}, {"user_id", parseId(userId)}}, [self = shared_from_this(), groupId, userId](json r) {
             const json d = r.value("data", json::object()); const json member = d.value("member", json::object());
             if (!apiOk(r) || !member.is_object()) return;
-            std::lock_guard<std::mutex> lk(self->cacheMutex_); self->memberRoles_[groupId + "\x1f" + userId] = member.value("role", "member");
+            std::lock_guard<std::mutex> lk(self->cacheMutex_);
+            self->memberRoles_[groupId + "\x1f" + userId] = member.value("role", "member");
+            if (onebot_members::id(member) == userId)
+                self->memberSnapshots_[groupId].remember(userId, member);
         });
     }
 
@@ -702,13 +705,28 @@ private:
             m.extra["sourceGroupId"] = field(d["group"], "group_id");
             m.extra["sourceGroupName"] = d["group"].value("group_name", "");
         }
-        if (d.contains("group_member") && d["group_member"].is_object()) { const auto& s = d["group_member"]; m.senderName = s.value("nickname", s.value("card", "")); m.extra["role"] = s.value("role", "member"); m.extra["card"] = s.value("card", ""); }
+        if (d.contains("group_member") && d["group_member"].is_object()) {
+            const auto& s = d["group_member"];
+            m.senderName = s.value("nickname", s.value("card", ""));
+            m.extra["role"] = s.value("role", "member");
+            m.extra["card"] = s.value("card", "");
+            if (m.type == MessageType::kGroup && !m.targetId.empty()) {
+                std::lock_guard<std::mutex> lk(cacheMutex_);
+                memberSnapshots_[m.targetId].remember(m.senderId, s);
+            }
+        }
         if (m.senderName.empty() && d.contains("friend") && d["friend"].is_object()) m.senderName = d["friend"].value("nickname", "");
         std::string raw, display, clean;
         const auto segs = d.value("segments", json::array()); if (segs.is_array()) for (const auto& s : segs) {
             const std::string t = s.value("type", ""); const auto x = s.value("data", json::object());
             if (t == "text" || t == "markdown") { auto v = x.value("text", x.value("content", "")); raw += v; display += v; clean += v; }
-            else if (t == "mention") { auto uid = field(x, "user_id"); raw += "[CQ:at,qq=" + uid + "]"; display += "@" + x.value("name", uid); m.atList.push_back(uid); }
+            else if (t == "mention") {
+                auto uid = field(x, "user_id");
+                auto name = field(x, "name");
+                raw += "[CQ:at,qq=" + uid + "]";
+                display += "@" + (name.empty() ? uid : name);
+                m.addMention(uid, name);
+            }
             else if (t == "mention_all") { raw += "[CQ:at,qq=all]"; display += "@全体成员"; m.atList.push_back("all"); }
             else if (t == "face") { raw += "[CQ:face,id=" + field(x, "face_id") + "]"; display += "[表情]"; }
             else if (t == "market_face") { std::string url = x.value("url", std::string()); raw += url.empty() ? "[表情]" : "[CQ:image,file=" + url + "]"; display += "[表情]"; }

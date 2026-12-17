@@ -56,6 +56,13 @@ struct Message {
     int64_t timestamp = 0;
     bool fromSelf = false;    // 本消息由骰娘账号自身发出（post_type=message_sent，自控开关开启时才进管线）
     json extra;               // 平台特定附加数据（CQ码、附件等）
+
+    void addMention(const std::string& user, const std::string& name) {
+        if (user.empty()) return;
+        atList.push_back(user);
+        if (!name.empty() && user != "all") extra["atNames"][user] = name;
+    }
+
     // Outbound-only structured presentation; never deserialized from gateway data.
     std::shared_ptr<const qq_rich::Card> qqRichReply;
     // Official QQ cannot set a group card. When the sender has an active .sn

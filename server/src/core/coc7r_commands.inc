@@ -318,10 +318,10 @@ std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, co
     if (action=="show" || action=="status") {
         const std::string target=!at.empty() ? at : param.empty() ? msg.senderId : param;
         if (target.size()>128 || (at.empty() && !param.empty() && !isAllDigits(param))) return coc7rText(loc,"help");
-        Message subject=msg; subject.senderId=target;
+        const auto subject = target == msg.senderId ? msg : playerView(msg, target);
         auto card=cards_.snapshot(target,cards_.boundCard(target,cardScope(msg)));
         if (!card) return coc7rText(loc,"need_stats");
-        return coc7rStatus(loc,subject,coc7r::sanityState(coc7rStateFrom(subject,card->data)),target==msg.senderId?std::string():target);
+        return coc7rStatus(loc,subject,coc7r::sanityState(coc7rStateFrom(subject,card->data)));
     }
     if (action=="reassure") {
         if (msg.type==MessageType::kPrivate) return i18n_.tr(loc,"fun.set.group_only");
@@ -330,7 +330,7 @@ std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, co
         if (!at.empty()) { target=at; mode=param; }
         if (target.empty() || target.size()>128 || (!mode.empty() && mode!="push")) return coc7rText(loc,"reassure_usage");
         if (target==msg.senderId) return coc7rText(loc,"reassure_self");
-        Message recipient=msg; recipient.senderId=target;
+        auto recipient = playerView(msg, target);
         auto card=cards_.snapshot(target,cards_.boundCard(target,cardScope(msg)));
         auto san=cards_.getAttr(target,cardScope(msg),"理智"), pow=coc7rAttr(recipient,"意志"), intel=coc7rAttr(recipient,"智力");
         auto skill=coc7rAttr(msg,"安抚");
@@ -339,7 +339,7 @@ std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, co
         if (cards_.cardLocked(target,cardScope(msg),"w")) return i18n_.tr(loc,"card.locked_w");
         auto state=coc7r::sanityState(coc7rStateFrom(recipient,card->data));
         int r=coc7rRoll("1d100"); auto grade=rollSuccessLevel(r,*skill,0);
-        std::string lead=coc7rText(loc,"reassure_check",withLevel(loc,grade,{{"target",target},{"roll",std::to_string(r)},
+        std::string lead=coc7rText(loc,"reassure_check",withLevel(loc,grade,{{"target",displayNameRaw(recipient)},{"roll",std::to_string(r)},
             {"value",std::to_string(*skill)}}));
         if (grade==SuccessLevel::kFumble || (grade==SuccessLevel::kFailure && mode=="push"))
             return coc7rApplyLoss(loc,recipient,*card,*san,coc7rRoll(coc7r::reassureFailureCost),false,lead);

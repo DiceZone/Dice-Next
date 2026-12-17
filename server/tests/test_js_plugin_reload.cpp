@@ -777,7 +777,7 @@ cmd.solve = (ctx, msg, args) => {
   const proxy = seal.getCtxProxyFirst(ctx, args);
   seal.replyToSender(ctx, msg, [msg.platform, ctx.endPoint.platform, ctx.player.userId,
     msg.sender.userId, ctx.group.groupId, msg.groupId, msg.guildId, args.at[0].userId,
-    proxy.player.userId, ctx.endPoint.userId].join('|'));
+    proxy.player.userId, ctx.endPoint.userId, proxy.player.name].join('|'));
   return seal.ext.newCmdExecuteResult(true);
 };
 ext.cmdMap.ids = cmd;
@@ -792,6 +792,9 @@ seal.ext.register(ext);
     });
     manager.setIdentityResolver([](const auto&, const auto&, const auto& raw, bool, bool) {
         return raw == "123" ? std::string("2000000000001") : std::string();
+    });
+    manager.setMentionNameResolver([](const Message& message, const std::string& id) {
+        return message.adapterId == "second" && id == "2000000000002" ? std::string("阿澈") : std::string();
     });
     for (const std::string platform : {"kook", "discord", "qq_official", "onebot_v11", "milky"}) {
         const std::string label = platform == "kook" ? "KOOK" : platform == "discord" ? "DISCORD" :
@@ -812,7 +815,7 @@ seal.ext.register(ext);
             const auto gid = type == MessageType::kGroup ? group + "456" : std::string();
             const auto reply = manager.handle(m, "ids").reply;
             ASSERT_EQ(reply, label + "|" + (label == "OpenQQ" ? "QQ" : label) + "|" + user + "123|" + user + "123|" + gid + "|" + gid +
-                             "|" + guild + "|" + user + "321|" + user + "321|" + label + ":900");
+                             "|" + guild + "|" + user + "321|" + user + "321|" + label + ":900|阿澈");
             ASSERT_EQ(sent, "second|" + platform + "|private|2000000000001|private");
         }
     }

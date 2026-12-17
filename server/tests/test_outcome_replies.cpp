@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "adapter/onebot_member_snapshot.h"
 #include "common/check_reply.h"
 #include "common/weighted_templates.h"
 #include "common/template_preview.h"
@@ -53,6 +54,10 @@ struct OutcomeFixture {
 class OutcomePrivateAdapter final : public IAdapter {
 public:
     std::vector<Message> sent;
+    json members = json::array();
+    std::string getUserName(const std::string& uid, const std::string& group) const override {
+        return group == "2000" ? onebot_members::name(members, uid) : std::string();
+    }
     std::string id() const override { return "outcome-test"; }
     std::string name() const override { return id(); }
     std::string platform() const override { return "onebot_v11"; }
@@ -293,6 +298,175 @@ TEST(OutcomeReplies, DeathSaveUsesNaturalDieAndPreservesTerminalStatus) {
         if (roll == 20) ASSERT_EQ(f.cards.getAttr(f.msg.senderId, f.msg.targetId, "hp").value_or(-1), 1);
         else ASSERT_TRUE(out.ends_with(roll == 1 ? "\nDEAD" : "\nSTABLE"));
     }
+}
+
+TEST(OutcomeReplies, PsychologyNamesTheMentionedInvestigatorInBothReplies) {
+    OutcomeFixture f;
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.msg.senderName = "幸久";
+    f.msg.extra["card"] = "守秘人的名片";
+    f.msg.atList = {"all", "3000"};
+    adapter->members = json::array({
+        {{"user_id", "1000"}, {"card", "守秘人的名片"}},
+        {{"user_id", 3000}, {"card", "阿澈"}, {"nickname", "平台昵称"}}
+    });
+    f.set("dice.rx.receipt", "{nick} 为「{target}」进行了一次心理学暗骰。");
+    f.set("dice.rx.private", "{target}|{rate}");
+    f.cards.setAttr("3000", f.msg.targetId, "心理学", 47);
+    ASSERT_EQ(f.run(".rx"), "幸久 为「阿澈」进行了一次心理学暗骰。");
+    ASSERT_EQ(adapter->sent.size(), size_t(1));
+    ASSERT_TRUE(adapter->sent.front().type == MessageType::kPrivate);
+    ASSERT_EQ(adapter->sent.front().targetId, "1000");
+    ASSERT_EQ(adapter->sent.front().content, "阿澈|47");
+
+    adapter->members[1]["user_id"] = "3000";
+    adapter->members[1]["card"] = "";
+    f.set("dice.rx.receipt", "{target}");
+    ASSERT_EQ(f.run(".rx 60"), "平台昵称");
+    ASSERT_EQ(adapter->sent.back().content, "平台昵称|60");
+    adapter->members[1]["card"] = "[CQ:at,qq=all]{roll}";
+    ASSERT_EQ(f.run(".rx"), "［CQ:at,qq=all]{roll}");
+    f.msg.targetId = "2001";
+    ASSERT_EQ(f.run(".rx"), "3000");
+}
+
+TEST(OutcomeReplies, PsychologyUsesTheTargetsNamesWithoutLoadingTheMemberList) {
+    OutcomeFixture f;
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.set("dice.rx.receipt", "{target}");
+    f.msg.extra["card"] = "守秘人";
+    f.msg.atList = {"3000"};
+    Message player = f.msg;
+    player.senderId = "3000"; player.senderName = "曾经发言的调查员";
+    f.router.recordPlayerActivity(player, false);
+    ASSERT_EQ(f.run(".rx"), "曾经发言的调查员");
+    f.msg.extra["atNames"] = {{"1000", "守秘人"}, {"3000", "@雾岛"}};
+    ASSERT_EQ(f.run(".rx"), "雾岛");
+    f.msg.extra["atNames"]["3000"] = "@3000";
+    ASSERT_EQ(f.run(".rx"), "曾经发言的调查员");
+    f.msg.extra["atNames"]["3000"] = "雾岛";
+    player.atList.clear(); player.content = ".nn 南风";
+    f.router.handleMessage(player, Locale::kZhHans);
+    ASSERT_EQ(f.run(".rx"), "南风");
+}
+
+TEST(OutcomeReplies, OnlyUnknownMentionedPlayersNeedALookup) {
+    OutcomeFixture f;
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.msg.atList = {"3000"};
+    f.msg.content = ".rx 60";
+    ASSERT_EQ(f.router.unresolvedMentionTarget(f.msg), "3000");
+    f.msg.content = ".ra 心理学";
+    ASSERT_EQ(f.router.unresolvedMentionTarget(f.msg), "3000");
+    f.msg.content = ".help";
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    f.msg.content = ".RX";
+    f.msg.type = MessageType::kPrivate;
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    f.msg.type = MessageType::kGroup;
+    f.msg.atList = {"all", f.msg.selfId};
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    f.msg.atList = {"3000"};
+    adapter->members = json::array({{{"user_id", 3000}, {"card", "雾岛"}}});
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    adapter->members.clear();
+    f.msg.extra["atNames"]["3000"] = "雾岛";
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    f.msg.extra.erase("atNames");
+    f.setting("rollEnabled", "0");
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    f.setting("rollEnabled", "1");
+    f.setting("enabled", "0");
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+}
+
+TEST(OutcomeReplies, DelegatedRollReadsThePlayerAndWhispersOnlyToTheCaller) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.msg.extra["card"] = "幸久";
+    f.msg.addMention("3000", "@阿澈");
+    f.cards.setAttr("1000", "2000", "侦查", 23);
+    f.cards.setAttr("3000", "2000", "侦查", 77);
+    f.set("dice.proxy_note", "{agent}|");
+    f.family("standard", "|{nick}|{rate}");
+    const auto check = f.run(".ra 侦查");
+    ASSERT_TRUE(check.starts_with("<幸久>|standard:"));
+    ASSERT_TRUE(check.ends_with("|<阿澈>|77"));
+    ASSERT_EQ(f.router.takeCommandInfo().at("pcName").get<std::string>(), "阿澈");
+    for (auto cmd : {".rh 1d6", ".h 1d6", ".rsh 1d6", ".rah 侦查", ".rch 侦查"}) {
+        const auto count = adapter->sent.size();
+        const auto out = f.run(cmd);
+        ASSERT_TRUE(!f.router.isForAnotherBot(f.msg));
+        ASSERT_TRUE(out.find("阿澈") != std::string::npos && out.find("77") == std::string::npos);
+        ASSERT_EQ(adapter->sent.size(), count + 1);
+        ASSERT_EQ(adapter->sent.back().targetId, "1000");
+        ASSERT_TRUE(adapter->sent.back().content.find("阿澈") != std::string::npos);
+        ASSERT_TRUE(f.router.takeCommandInfo().is_null());
+    }
+    ASSERT_TRUE(f.run(".pc show").find("阿澈") != std::string::npos);
+    ASSERT_TRUE(f.run(".favor").find("阿澈") != std::string::npos);
+    ASSERT_TRUE(!f.router.isForAnotherBot(f.msg));
+    f.setting("dndMode", "1");
+    f.cards.setAttr("3000", "2000", "力量", 16);
+    f.set("dnd.rc.result", "D20|{nick}|{mod}");
+    const auto receipt = f.run(".rch 力量");
+    ASSERT_TRUE(receipt.find("阿澈") != std::string::npos && receipt.find("D20") == std::string::npos);
+    ASSERT_EQ(adapter->sent.back().targetId, "1000");
+    ASSERT_EQ(adapter->sent.back().content, "D20|<阿澈>|+3");
+    ASSERT_TRUE(f.router.takeCommandInfo().is_null());
+    f.cards.createCard("3000", "白夜");
+    f.cards.bindCard("3000", "2000", "白夜");
+    f.cards.setAttr("3000", "2000", "侦查", 81);
+    ASSERT_TRUE(f.run(".ra 侦查").ends_with("|<白夜>|81"));
+}
+
+TEST(OutcomeReplies, TrustAndAdminUseOnlyTheCurrentBotsMasterAndShowTheTargetId) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    adapter->members = json::array({{{"user_id", 3000}, {"card", "阿澈"}}});
+    f.msg.addMention("3000", "阿澈");
+    ASSERT_TRUE(f.run(".trust").find("阿澈") == std::string::npos);
+    ASSERT_TRUE(!f.router.isForAnotherBot(f.msg));
+    f.cfg.set<json>("dice/masters", json::array({json{{"platform", f.msg.platform}, {"id", "1000"},
+                                                       {"adapter_id", f.msg.adapterId}}}));
+    ASSERT_TRUE(f.run(".trust").find("阿澈(3000)") != std::string::npos);
+    ASSERT_TRUE(f.run(".user trust").find("阿澈(3000)") != std::string::npos);
+    ASSERT_TRUE(f.run(".admin add").find("阿澈(3000)") != std::string::npos);
+    ASSERT_TRUE(!f.router.isForAnotherBot(f.msg));
+    f.msg.atList.clear();
+    f.msg.extra.erase("atNames");
+    ASSERT_TRUE(f.run(".admin list").find("阿澈(3000)") != std::string::npos);
+    f.msg.senderId = "3000";
+    f.msg.addMention("1000", "幸久");
+    ASSERT_EQ(f.run(".trust 1"), f.i18n.tr(Locale::kZhHans, "trust.target_higher"));
+    f.msg.senderId = "1000";
+    f.msg.atList = {"3000"};
+    ASSERT_TRUE(f.run(".admin del").find("阿澈(3000)") != std::string::npos);
+    f.msg.adapterId = "another-bot";
+    ASSERT_EQ(f.run(".trust 2"), f.i18n.tr(Locale::kZhHans, "gate.no_perm"));
+    ASSERT_EQ(f.run(".admin add"), f.i18n.tr(Locale::kZhHans, "gate.not_master"));
+    f.msg.content = ".help";
+    ASSERT_TRUE(f.router.isForAnotherBot(f.msg));
+}
+
+TEST(OutcomeReplies, OpposedChecksResolveEachSideOnItsOwnCard) {
+    OutcomeFixture f;
+    f.msg.extra["card"] = "幸久";
+    f.msg.addMention("3000", "阿澈");
+    f.cards.setAttr("1000", "2000", "侦查", 23);
+    f.cards.setAttr("3000", "2000", "侦查", 77);
+    f.cards.setAttr("3000", "2000", "聆听", 82);
+    f.set("dice.proxy_note", "proxy");
+    for (auto key : {"dice.rav.result", "dice.brp.resist"})
+        f.set(key, "{la}|{va}|{lb}|{vb}");
+    for (const std::string cmd : {".rav", ".rcv", ".bav"}) {
+        ASSERT_EQ(f.run(cmd + " 侦查"), "<幸久> 侦查|23|<阿澈> 侦查|77");
+        ASSERT_EQ(f.run(cmd + " 侦查 聆听"), "<幸久> 侦查|23|<阿澈> 聆听|82");
+    }
+    f.msg.atList.clear();
+    ASSERT_EQ(f.run(".rav 侦查 50"), "侦查|23|50|50");
 }
 
 TEST(OutcomeReplies, HiddenPsychologyAndHiddenChecksNeverExposeGradeToGroup) {

@@ -621,13 +621,21 @@ static JSValue jsGetCtxProxy(JSContext* ctx, JSValueConst, int argc, JSValueCons
     JS_FreeValue(ctx, at);
     if (uid.empty()) return JS_DupValue(ctx, orig);   // no @target → fall back to self
     JSValue proxy = JS_NewObject(ctx);
-    for (const char* k : {"group", "isPrivate", "privilegeLevel", "endPoint", "isCurGroupBotOn", "_at", "_replyTarget"}) {
+    for (const char* k : {"group", "isPrivate", "privilegeLevel", "endPoint", "isCurGroupBotOn", "_at", "_atNames", "_replyTarget"}) {
         JSValue v = JS_GetPropertyStr(ctx, orig, k);
         if (!JS_IsUndefined(v)) JS_SetPropertyStr(ctx, proxy, k, v); else JS_FreeValue(ctx, v);
     }
     JSValue player = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, player, "userId", JS_NewString(ctx, uid.c_str()));
-    JS_SetPropertyStr(ctx, player, "name", JS_NewString(ctx, uid.c_str()));
+    std::string name;
+    JSValue names = JS_GetPropertyStr(ctx, orig, "_atNames");
+    if (JS_IsArray(names)) {
+        JSValue value = JS_GetPropertyUint32(ctx, names, pos);
+        if (JS_IsString(value)) name = toStr(ctx, value);
+        JS_FreeValue(ctx, value);
+    }
+    JS_FreeValue(ctx, names);
+    JS_SetPropertyStr(ctx, player, "name", JS_NewString(ctx, name.empty() ? uid.c_str() : name.c_str()));
     JS_SetPropertyStr(ctx, proxy, "player", player);
     return proxy;
 }
@@ -2341,8 +2349,16 @@ void JsPluginManager::buildCtxMsg(const Message& message, int privilege,
     JS_SetPropertyStr(ctx_, jctx, "player", player);
     // @ targets (for getCtxProxyFirst/AtPos → 代骰/代查).
     JSValue atArr = JS_NewArray(ctx_);
-    for (uint32_t i = 0; i < atList.size(); ++i) JS_SetPropertyUint32(ctx_, atArr, i, JS_NewString(ctx_, mentionId(message, i).c_str()));
+    JSValue atNames = JS_NewArray(ctx_);
+    for (uint32_t i = 0; i < atList.size(); ++i) {
+        JS_SetPropertyUint32(ctx_, atArr, i, JS_NewString(ctx_, mentionId(message, i).c_str()));
+        if (mentionNameResolver_) {
+            const auto name = mentionNameResolver_(message, atList[i]);
+            JS_SetPropertyUint32(ctx_, atNames, i, JS_NewString(ctx_, name.c_str()));
+        }
+    }
     JS_SetPropertyStr(ctx_, jctx, "_at", atArr);
+    JS_SetPropertyStr(ctx_, jctx, "_atNames", atNames);
     JSValue group = JS_NewObject(ctx_);
     JS_SetPropertyStr(ctx_, group, "groupId", JS_NewString(ctx_, sealGroup.c_str()));
     JS_SetPropertyStr(ctx_, group, "publicId", JS_NewString(ctx_, (isPrivate ? std::string() :

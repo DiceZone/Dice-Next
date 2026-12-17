@@ -283,6 +283,8 @@ public:
     // msg.sender.card / ctx.player.card / ctx.player.name(显示名) 靠它；未设则回退 QQ 昵称。
     using CardNameFn = std::function<std::string(const std::string&, const std::string&, const std::string&)>;
     void setCardNameResolver(CardNameFn f) { cardNameResolver_ = std::move(f); }
+    using MentionNameFn = std::function<std::string(const Message&, const std::string&)>;
+    void setMentionNameResolver(MentionNameFn f) { mentionNameResolver_ = std::move(f); }
     // 当前群日志状态，供 ctx.group.logOn / ctx.group.logCurName 兼容海豹字段。
     using LogStateFn = std::function<std::pair<bool, std::string>(const std::string&, const std::string&)>;
     void setLogStateResolver(LogStateFn f) { logStateResolver_ = std::move(f); }
@@ -413,6 +415,7 @@ private:
     FavorSetFn favorSet_, favorAdd_;
     FavorGrowFn favorGrow_;
     CardNameFn cardNameResolver_;   // 群名片/显示名解析
+    MentionNameFn mentionNameResolver_;
     LogStateFn logStateResolver_;   // 群日志状态/当前名称
     GroupNameFn groupNameResolver_;
     GroupSystemFn groupSystemResolver_;

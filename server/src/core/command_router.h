@@ -535,19 +535,12 @@ public:
         // Build a "perspective" message (sender = the @'d player; atList cleared so
         // it isn't re-interpreted as a target downstream) and prepend a note
         // crediting the代骰者. Non-roll commands keep the real sender (`msg`).
-        bool proxied = false;
-        Message pmsg = msg;
-        std::string proxyNote;
-        if (std::string tgt = atTarget(msg); !tgt.empty()) {
-            // @ 的对象是已识别的骰娘 → 用户是在叫那只骰子执行指令，本骰静默
-            //（不当代骰目标执行）。
-            if (isDiceBot(tgt)) return "";
-            pmsg.senderId = tgt;
-            pmsg.senderName = lookupNick(msg.platform, tgt);
-            pmsg.atList.clear();
-            proxied = true;
-            proxyNote = i18n_.tr(loc, "dice.proxy_note", {{"agent", displayName(msg)}});
-        }
+        const auto tgt = atTarget(msg);
+        const bool proxied = !tgt.empty() && tgt != msg.senderId;
+        auto pmsg = proxied ? playerView(msg, tgt) : msg;
+        if (!tgt.empty()) pmsg.atList.clear();
+        const auto proxyNote = proxied
+            ? i18n_.tr(loc, "dice.proxy_note", {{"agent", displayName(msg)}}) : std::string();
         auto PX = [&](std::optional<std::string> r) -> std::optional<std::string> {
             if (r && proxied && !r->empty()) *r = proxyNote + *r;
             return r;
@@ -561,12 +554,12 @@ public:
         auto RM = [&CAT](std::optional<std::string> r) { return CAT("roll", std::move(r)); };
         if (auto r = RM(tryHandleRdc(loc, msg, cmd)))         return *r;  // DND .rdc must precede generic .r
         if (auto r = RM(PX(tryHandleRdx(loc, pmsg, cmd))))    return *r;  // .rdx is the legacy alias of .dx; must precede generic .r
-        if (auto r = RM(PX(tryHandleRoll(loc, pmsg, cmd))))  return *r;  // .r / .rh / .rs (含 NdF 命运骰)
-        if (auto r = RM(PX(tryHandleRAV(loc, pmsg, cmd))))   return *r;  // .rav / .rcv 对抗 (须在 .ra 前)
+        if (auto r = RM(PX(tryHandleRoll(loc, pmsg, cmd, msg))))  return *r;  // .r / .rh / .rs (含 NdF 命运骰)
+        if (auto r = RM(tryHandleRAV(loc, msg, cmd, pmsg)))   return *r;  // .rav / .rcv 对抗 (须在 .ra 前)
         // .rx 用原始 msg（@ 的是被检定的调查员，KP 自己是掷骰者，不走代骰透视）。
         if (auto r = RM(tryHandleRx(loc, msg, cmd)))         return *r;  // .rx 心理学暗骰 (须在 .ra 前)
-        if (auto r = RM(PX(tryHandleBrp(loc, pmsg, cmd))))   return *r;  // .ba / .bav  BRP 检定/对抗
-        if (auto r = RM(PX(tryHandleCheck(loc, pmsg, cmd)))) return *r;  // .ra / .rc 检定
+        if (auto r = RM(tryHandleBrp(loc, msg, cmd, pmsg, proxyNote)))   return *r;  // .ba / .bav  BRP 检定/对抗
+        if (auto r = RM(PX(tryHandleCheck(loc, pmsg, cmd, msg)))) return *r;  // .ra / .rc 检定
         if (auto r = RM(PX(tryHandleBP(loc, pmsg, cmd))))    return *r;  // .rb / .rp 奖励/惩罚骰
         if (auto r = tryHandlePersona(loc, msg, cmd))    return *r;  // .rpmode 人格切换
         if (auto r = tryHandleDnd(loc, pmsg, cmd))  return *r;  // .ss/.cast/.longrest/.ds (仅实际死亡豁免掷骰进入 roll)
@@ -688,7 +681,7 @@ private:
         return text;
     }
 
-    std::pair<std::string, std::string> splitCommand(const std::string& raw) {
+    static std::pair<std::string, std::string> splitCommand(const std::string& raw) {
         auto pos = raw.find(' ');
         if (pos == std::string::npos) return {raw, ""};
         return {raw.substr(0, pos), trim(raw.substr(pos + 1))};
@@ -1142,7 +1135,7 @@ private:
     /// Detect & handle a roll command (".r", ".rh", ".rs", ".r3d6", ".r3d6 攻击").
     /// Returns nullopt if `cmd` is not a roll command (so other handlers run).
     std::optional<std::string> tryHandleRoll(Locale loc, const Message& msg,
-                                             const std::string& cmd) {
+                                             const std::string& cmd, const Message& origin) {
         if (cmd.empty()) return std::nullopt;
         const bool legacyHidden = cmd[0] == 'h' || cmd[0] == 'H';
         if (!legacyHidden && cmd[0] != 'r' && cmd[0] != 'R') return std::nullopt;
@@ -1171,7 +1164,7 @@ private:
         const bool compact = j < cmd.size() &&
             !std::isspace(static_cast<unsigned char>(cmd[j]));
         std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact);
-        if (hidden) { s_cmdInfo = nullptr; sendPrivate(msg, out); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
+        if (hidden) { s_cmdInfo = nullptr; sendPrivate(origin, out); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
         return out;
     }
 
@@ -1672,7 +1665,7 @@ private:
         rate = *v; label = tok; return true;
     }
 
-    std::optional<std::string> tryHandleRAV(Locale loc, const Message& msg, const std::string& cmd) {
+    std::optional<std::string> tryHandleRAV(Locale loc, const Message& msg, const std::string& cmd, const Message& opponent) {
         std::string lc = toLower(cmd);
         if (lc.rfind("rav", 0) != 0 && lc.rfind("rcv", 0) != 0) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
@@ -1682,11 +1675,17 @@ private:
         std::istringstream iss(rest);
         std::string t;
         while (iss >> t) { std::string tl = toLower(t); if (tl == "vs") continue; toks.push_back(t); }
+        const bool versus = msg.senderId != opponent.senderId;
+        if (versus && toks.size() == 1) toks.push_back(toks.front());
         if (toks.size() < 2) return i18n_.tr(loc, "dice.rav.usage");
 
         int rateA = 0, rateB = 0; std::string la, lb, err;
         if (!resolveSide(loc, msg, toks[0], rateA, la, err)) return err;
-        if (!resolveSide(loc, msg, toks[1], rateB, lb, err)) return err;
+        if (!resolveSide(loc, opponent, toks[1], rateB, lb, err)) return err;
+        if (versus) {
+            la = displayName(msg) + " " + la;
+            lb = displayName(opponent) + " " + lb;
+        }
 
         auto rA = engine_.roll("1d100");
         auto rB = engine_.roll("1d100");
@@ -1735,17 +1734,20 @@ private:
     }
 
     // 派发：.ba（检定）/ .bav（对抗：BRP 抵抗表）。须在通用回退之前。
-    std::optional<std::string> tryHandleBrp(Locale loc, const Message& msg, const std::string& cmd) {
+    std::optional<std::string> tryHandleBrp(Locale loc, const Message& msg, const std::string& cmd,
+                                             const Message& player, const std::string& proxyNote) {
         std::string lc = toLower(cmd);
         if (lc.rfind("bav", 0) == 0) {                 // .bav 对抗（抵抗表）
             if (lc.size() > 3 && std::isalpha(static_cast<unsigned char>(lc[3]))) return std::nullopt;
             if (!groupFeatureEnabled(msg, "roll")) return std::string();
-            return handleBrpResist(loc, msg, trim(cmd.substr(3)));
+            return handleBrpResist(loc, msg, player, trim(cmd.substr(3)));
         }
         if (lc.rfind("ba", 0) == 0) {                  // .ba 检定
             if (lc.size() > 2 && std::isalpha(static_cast<unsigned char>(lc[2]))) return std::nullopt;
             if (!groupFeatureEnabled(msg, "roll")) return std::string();
-            return handleBrpCheck(loc, msg, trim(cmd.substr(2)));
+            auto out = handleBrpCheck(loc, player, trim(cmd.substr(2)));
+            if (out && !out->empty()) *out = proxyNote + *out;
+            return out;
         }
         return std::nullopt;
     }
@@ -1783,15 +1785,21 @@ private:
     }
 
     // .bav <主动> <被动>：BRP 抵抗表。目标% = 50 + (主动 − 被动)×5，1d100 ≤ 目标 → 主动方成功。
-    std::optional<std::string> handleBrpResist(Locale loc, const Message& msg, const std::string& rest) {
+    std::optional<std::string> handleBrpResist(Locale loc, const Message& msg, const Message& opponent, const std::string& rest) {
         std::vector<std::string> toks;
         std::istringstream iss(rest); std::string t;
         while (iss >> t) { std::string tl = toLower(t); if (tl == "vs" || tl == "对" || tl == "\xe5\xaf\xb9\xe6\x8a\x97") continue; toks.push_back(t); }
+        const bool versus = msg.senderId != opponent.senderId;
+        if (versus && toks.size() == 1) toks.push_back(toks.front());
         if (toks.size() < 2) return i18n_.tr(loc, "dice.brp.resist_usage");
 
         int actV = 0, pasV = 0; std::string la, lb, err;
         if (!resolveSide(loc, msg, toks[0], actV, la, err)) return err;
-        if (!resolveSide(loc, msg, toks[1], pasV, lb, err)) return err;
+        if (!resolveSide(loc, opponent, toks[1], pasV, lb, err)) return err;
+        if (versus) {
+            la = displayName(msg) + " " + la;
+            lb = displayName(opponent) + " " + lb;
+        }
         int targetPct = 50 + (actV - pasV) * 5;        // 抵抗表目标值
         int shown = targetPct < 1 ? 1 : (targetPct > 99 ? 99 : targetPct);  // 显示用钳到 1..99（仍各留一线）
         auto r = engine_.roll("1d100");
@@ -1807,7 +1815,7 @@ private:
     }
 
     std::optional<std::string> tryHandleCheck(Locale loc, const Message& msg,
-                                              const std::string& cmd) {
+                                              const std::string& cmd, const Message& origin) {
         if (cmd.size() < 2) return std::nullopt;
         char c0 = static_cast<char>(std::tolower(static_cast<unsigned char>(cmd[0])));
         char c1 = static_cast<char>(std::tolower(static_cast<unsigned char>(cmd[1])));
@@ -1825,13 +1833,17 @@ private:
         // In DND mode, .rc is a d20 ability/skill check (.ra stays COC d100).
         if (c1 == 'c' && dndModeOn(msg)) {
             auto out = handleDndCheck(loc, msg, trim(cmd.substr(j)));
-            if (hidden) s_cmdInfo = nullptr;
+            if (hidden) {
+                s_cmdInfo = nullptr;
+                sendPrivate(origin, out);
+                return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", trim(cmd.substr(j))}});
+            }
             return out;
         }
         // 黏着形（".rapass23"，b/p 与 ra/rc 之间无空格）→ b/p 可吃后随 ASCII 字母技能，
         // 即 ".rapass23" 按「最长指令优先」= .rap ass 23；空格形 ".ra pass 23" 仍检定 pass。
         bool glued = j < cmd.size() && cmd[j] != ' ';
-        auto out = handleCheck(loc, msg, trim(cmd.substr(j)), hidden, glued);
+        auto out = handleCheck(loc, msg, trim(cmd.substr(j)), origin, hidden, glued);
         if (hidden) s_cmdInfo = nullptr;
         return out;
     }
@@ -2111,13 +2123,20 @@ private:
     }
     // 有效权限等级：Master=256、骰娘自身=255，否则读人物档 trustLevel。所有权限门控用它。
     // 别名账号先归并到主号（原版 trustedQQ 里 TinyList 在 master 判断之前生效）。
-    int trustOf(const std::string& platform, const std::string& uidRaw, const std::string& selfId = "") const {
+    int trustOf(const std::string& platform, const std::string& uidRaw, const std::string& selfId = "",
+                const std::string& adapterId = {}) const {
         std::string uid = resolveAlias(platform, uidRaw);
-        if (isMaster(platform, uid)) return kTrustMaster;
+        if (isMaster(platform, uid, adapterId)) return kTrustMaster;
         if (!selfId.empty() && (uid == selfId || uidRaw == selfId)) return kTrustSelf;
         return getTrust(platform, uid);
     }
     int trustOf(const Message& msg) const { return trustOf(msg.platform, msg.senderId, msg.selfId); }
+    int trustCommandLevel(const Message& msg) const {
+        // 与 .admin 一致，按当前机器人识别骰主。官机群聊不能用映射出的号码鉴权。
+        if (isMaster(msg)) return kTrustMaster;
+        if (msg.platform == "qq_official" && msg.type == MessageType::kGroup) return 0;
+        return trustOf(msg);
+    }
     /// C：发送者对本群的有效权限（对齐原版 getGroupTrust，DiceEvent.cpp:4695）：
     /// 个人信任 >0 直接用；否则 群管=0、普通成员=-1、非群上下文=-2。
     /// .group 选项等按门槛（原版 mChatConf：0=群管可设，2/3=信任层，4=管理员）门控。
@@ -2222,7 +2241,7 @@ private:
         if (sub.empty()) {   // show
             std::string subj = !at.empty() ? at : (!nums.empty() ? std::to_string(nums[0]) : self);
             int favor = getFavor(msg.platform, subj);
-            I18n::Args args{{"nick", displayName(msg)}, {"target", subj}, {"self", botSelfName(msg)},
+            I18n::Args args{{"nick", displayName(msg)}, {"target", personNameOf(msg, subj)}, {"self", botSelfName(msg)},
                  {"favor", std::to_string(favor)}};
             I18n::putFragment(args, "title", i18n_.trFragment(loc, favorTitleKey(favor)));
             return i18n_.tr(loc, subj == self ? "favor.show" : "favor.show_other", args);
@@ -2235,8 +2254,8 @@ private:
         if (sub == "grow") {
             std::string subj = !at.empty() ? at : (!nums.empty() ? std::to_string(nums[0]) : self);
             int g = favorGrow(msg.platform, subj);
-            if (g < 0) return i18n_.tr(loc, "favor.no_grow", {{"target", subj}});
-            return i18n_.tr(loc, "favor.grew", {{"target", subj}, {"add", std::to_string(g)},
+            if (g < 0) return i18n_.tr(loc, "favor.no_grow", {{"target", personNameOf(msg, subj)}});
+            return i18n_.tr(loc, "favor.grew", {{"target", personNameOf(msg, subj)}, {"add", std::to_string(g)},
                 {"favor", std::to_string(getFavor(msg.platform, subj))}});
         }
         if (sub == "add") {
@@ -2244,19 +2263,19 @@ private:
             std::string subj = !at.empty() ? at : (nums.size() >= 2 ? std::to_string(nums[1]) : self);
             int nf = getFavor(msg.platform, subj) + val;
             setFavorValue(msg.platform, subj, nf);
-            return i18n_.tr(loc, "favor.added", {{"target", subj}, {"add", std::to_string(val)}, {"favor", std::to_string(nf)}});
+            return i18n_.tr(loc, "favor.added", {{"target", personNameOf(msg, subj)}, {"add", std::to_string(val)}, {"favor", std::to_string(nf)}});
         }
         if (sub == "set") {
             if (nums.empty()) return i18n_.tr(loc, "favor.value_empty");
             int val = (int)nums[0];
             std::string subj = !at.empty() ? at : (nums.size() >= 2 ? std::to_string(nums[1]) : self);
             setFavorValue(msg.platform, subj, val);
-            return i18n_.tr(loc, "favor.set", {{"target", subj}, {"favor", std::to_string(val)}});
+            return i18n_.tr(loc, "favor.set", {{"target", personNameOf(msg, subj)}, {"favor", std::to_string(val)}});
         }
         if (sub == "clr") {
             std::string subj = !at.empty() ? at : (!nums.empty() ? std::to_string(nums[0]) : self);
             setFavorValue(msg.platform, subj, 0);
-            return i18n_.tr(loc, "favor.erased", {{"target", subj}});
+            return i18n_.tr(loc, "favor.erased", {{"target", personNameOf(msg, subj)}});
         }
         const int favor = getFavor(msg.platform, self);
         I18n::Args args{{"nick", displayName(msg)}, {"self", botSelfName(msg)}, {"favor", std::to_string(favor)}};
@@ -2302,7 +2321,7 @@ private:
         std::sort(scored.begin(), scored.end(), [](auto& x, auto& y) { return x.first > y.first; });
         std::string list; int i = 0;
         for (auto& [f, uid] : scored) { if (i >= 10) break; if (i) list += "\n";
-            list += std::to_string(++i) + ". " + uid + "：" + std::to_string(f); }
+            list += std::to_string(++i) + ". " + personNameOf(msg, uid) + "：" + std::to_string(f); }
         if (list.empty()) return i18n_.tr(loc, "favor.rank_empty");
         return i18n_.tr(loc, "favor.rank", {{"self", botSelfName(msg)}, {"list", list}});
     }
@@ -2374,7 +2393,7 @@ private:
     }
 
     std::string handleCheck(Locale loc, const Message& msg, const std::string& rest,
-                            bool hidden = false, bool glued = false) {
+                            const Message& origin, bool hidden, bool glued) {
         std::string s = trim(rest);
 
         // Multi-check (海豹): leading "N#" → roll the check N times. e.g. ".ra 3#侦查".
@@ -2467,7 +2486,7 @@ private:
                     std::string out2 = i18n_.tr(loc, "dice.roll.result",
                         {{"nick", displayName(msg)}, {"res", rr.formattedOutput}});
                     out2 += "\n" + formatCheck(loc, msg, lbl, eff2, reason2, rr.formattedOutput, rr.modifiedTotal);
-                    if (hidden) { sendPrivate(msg, out2); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
+                    if (hidden) { sendPrivate(origin, out2); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
                     return out2;
                 }
             }
@@ -2499,17 +2518,21 @@ private:
             out += formatCheck(loc, msg, label, effRate, reason, detail, val, !fixedRoll.has_value(),
                 bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix);
         }
-        if (hidden) { sendPrivate(msg, out); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
+        if (hidden) { sendPrivate(origin, out); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
         return out;
     }
 
     // ─── .rx 心理学暗骰 (COC) ─────────────────────────────────
+    static bool isRxCommand(const std::string& cmd) {
+        const auto lc = toLower(cmd);
+        return lc == "rx" || lc.starts_with("rx ") || lc.starts_with("rx@");
+    }
+
     // 守秘人对 @ 的调查员做一次隐藏的心理学检定：详细结果（含成功等级与
     // 自定义回执）私聊发给 KP，群里只出一句不剧透的回执。参考原版 rx.lua。
     std::optional<std::string> tryHandleRx(Locale loc, const Message& msg,
                                            const std::string& cmd) {
-        std::string lc = toLower(cmd);
-        if (lc != "rx" && lc.rfind("rx ", 0) != 0 && lc.rfind("rx@", 0) != 0) return std::nullopt;
+        if (!isRxCommand(cmd)) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.size() > 2 ? cmd.substr(2) : "");
 
@@ -2532,7 +2555,7 @@ private:
         int result = r.modifiedTotal;
         SuccessLevel lv = rollSuccessLevel(result, rate, getCocRule(msg));
 
-        std::string targetName = personNameOf(msg, target);
+        const auto targetName = personNameOf(msg, target);
         std::string kpName = personName(msg);
 
         // 私聊给 KP 的详细结果（含成功等级 + 自定义回执）。
@@ -5640,6 +5663,29 @@ public:
             && std::find(msg.atList.begin(), msg.atList.end(), msg.selfId) != msg.atList.end();
     }
 
+    std::string pluginMentionName(const Message& msg, const std::string& uid) const {
+        if (uid.empty() || uid == "all" || uid == msg.selfId) return {};
+        return personNameOf(msg, uid);
+    }
+
+    // 只在真实群聊里为需要显示玩家称呼的指令预查单个未知成员。
+    std::string unresolvedMentionTarget(const Message& msg) const {
+        if (msg.atList.empty() || msg.type != MessageType::kGroup ||
+            (msg.platform != "onebot_v11" && msg.platform != "milky")) return {};
+        const auto cmd = commandBody(msg.content);
+        if (!cmd || !consumesAtTarget(msg.content)) return {};
+        const auto word = splitCommand(toLower(*cmd)).first;
+        if (word == "admin" && !isMaster(msg)) return {};
+        if ((word == "trust" || word == "user") && trustCommandLevel(msg) < kTrustAdmin) return {};
+        if (word != "admin" && word != "trust" && word != "user" && !word.starts_with("pc")
+            && !isFavorCmd(word) && !groupFeatureEnabled(msg, "roll")) return {};
+        const auto uid = atTarget(msg);
+        if (!positiveQQId(uid) || !positiveQQId(msg.targetId) || uid == msg.senderId ||
+            mentionsOtherKnownDiceBot(msg) || isBlocked(msg) || isGroupDisabled(msg) ||
+            !knownMemberName(msg, uid).empty()) return {};
+        return uid;
+    }
+
     /// Anti-chaos gate for multi-bot groups: returns true if the message @s
     /// another bot but NOT this one (then this bot should stay silent).
     /// Mirrors the original DiceFilter's `isOtherCalled && !isCalled`.
@@ -5802,9 +5848,14 @@ public:
             for (const auto* word : {"reassure", "show", "status", "migrate"})
                 if (sub.rfind(word, 0) == 0) return true;
         }
+        const auto [word, rest] = splitCommand(cmd);
+        const auto sub = splitCommand(trim(rest)).first;
+        if (word == "trust" || isFavorCmd(cmd) ||
+            (word == "admin" && (sub == "add" || sub == "del")) ||
+            (word == "user" && sub == "trust")) return true;
         // Plain roll: 'r' followed by a roll-ish char (so ".r3d6 @p"/".rh @p" count,
         // but ".reply"/".ri" do not — their @ is treated as a bot selector).
-        if (!cmd.empty() && cmd[0] == 'r') {
+        if (!cmd.empty() && (cmd[0] == 'r' || cmd[0] == 'h')) {
             if (cmd.size() == 1) return true;
             char c = cmd[1];
             if (c == ' ' || c == '#' || c == '(' || c == '+' || c == '-' ||
@@ -7542,7 +7593,7 @@ public:
     // .trust <@/QQ> [level] —— 查看或设置某用户信任等级(0-255)。需管理员(≥4)；只能设
     // 低于自己等级、且目标当前等级也低于自己。对齐原版 DiceEvent.cpp 的 trust 门控。
     std::string handleTrust(Locale loc, const std::string& args, const Message& msg) {
-        int myLv = trustOf(msg);
+        const int myLv = trustCommandLevel(msg);
         if (myLv < kTrustAdmin) return i18n_.tr(loc, "gate.no_perm");
         std::string at = atTarget(msg), target; std::optional<int> level;
         {
@@ -7552,9 +7603,9 @@ public:
             else { if (!nums.empty()) target = nums[0]; if (nums.size() >= 2) level = parseIntOr(nums[1], 0); }
         }
         if (target.empty()) return i18n_.tr(loc, "trust.usage");
-        int cur = trustOf(msg.platform, target, msg.selfId);
+        const int cur = trustOf(msg.platform, target, msg.selfId, msg.adapterId);
         std::string name = personNameOf(msg, target);
-        if (!level) return i18n_.tr(loc, "trust.query", {{"user", name}, {"level", std::to_string(cur)}});
+        if (!level) return i18n_.tr(loc, "trust.query", {{"user", dice::notice::identity(name, target)}, {"level", std::to_string(cur)}});
         int nl = *level;
         if (nl < 0 || nl > 255) return i18n_.tr(loc, "trust.range");
         if (nl >= myLv) return i18n_.tr(loc, "trust.too_high");          // 不能授予 ≥ 自己
@@ -7564,7 +7615,7 @@ public:
         dice::notice::notify(cfg_, adapters_, dice::notice::kRoutine,
             "已将" + dice::notice::identity(name, target) + "的信任等级从 " + std::to_string(cur) + " 调整为 " + std::to_string(nl) + "。",
             msg.platform, origin, "trust", msg.adapterId);
-        return i18n_.tr(loc, "trust.set", {{"user", name}, {"level", std::to_string(nl)}});
+        return i18n_.tr(loc, "trust.set", {{"user", dice::notice::identity(name, target)}, {"level", std::to_string(nl)}});
     }
 
     std::optional<std::string> filterSensitiveCommand(Locale loc, const Message& msg,
@@ -7721,7 +7772,8 @@ public:
                 auto rows = st->get_all<PlayerProfileRow>(orm::where(
                     orm::c(&PlayerProfileRow::platform) == msg.platform
                         and orm::c(&PlayerProfileRow::trustLevel) >= kTrustAdmin));
-                for (auto& r : rows) out += (out.empty() ? "" : "\n") + r.userId + (r.nickname.empty() ? "" : "(" + r.nickname + ")");
+                for (const auto& r : rows)
+                    out += (out.empty() ? "" : "\n") + dice::notice::identity(personNameOf(msg, r.userId), r.userId);
             } catch (...) { DICE_LOG_EXCEPTION("listing player administrators"); }
             return i18n_.tr(loc, "admin.list", {{"list", out.empty() ? i18n_.tr(loc, "admin.none") : out}});
         }
@@ -7734,14 +7786,14 @@ public:
             dice::notice::notify(cfg_, adapters_, dice::notice::kCritical,
                 "已授予" + dice::notice::identity(name, target) + "骰娘管理权限。",
                 msg.platform, origin, "admin", msg.adapterId);
-            return i18n_.tr(loc, "admin.added", {{"user", name}});
+            return i18n_.tr(loc, "admin.added", {{"user", dice::notice::identity(name, target)}});
         }
         if (getTrust(msg.platform, target) < kTrustAdmin) return i18n_.tr(loc, "admin.not_admin");
         setTrust(msg.platform, target, kTrustNormal);
         dice::notice::notify(cfg_, adapters_, dice::notice::kCritical,
             "已收回" + dice::notice::identity(name, target) + "的骰娘管理权限。",
             msg.platform, origin, "admin", msg.adapterId);
-        return i18n_.tr(loc, "admin.removed", {{"user", name}});
+        return i18n_.tr(loc, "admin.removed", {{"user", dice::notice::identity(name, target)}});
     }
 
     std::string handleLegacyLuaClock(Locale loc, const std::string& args, const Message& msg) {
@@ -9618,7 +9670,7 @@ private:
                 return i18n_.tr(loc, "game.mastered", {{"nick", nick}});
             }
             std::string items;
-            for (auto& g : gms) { if (!items.empty()) items += "\n"; items += lookupNick(msg.platform, g) + "(" + g + ")"; }
+            for (auto& g : gms) { if (!items.empty()) items += "\n"; items += personNameOf(msg, g) + "(" + g + ")"; }
             return i18n_.tr(loc, "game.master_list", {{"items", items}});
         }
         // 以下子指令需团存在（原版 thisGame() 判空 → strGameVoidHere）
@@ -9629,9 +9681,9 @@ private:
             auto gms = gList(gGet(msg, "__gms")), pls = gList(gGet(msg, "__pls"));
             std::string s = i18n_.tr(loc, "game.state_head", {{"game_id", gname}});
             s += "\nGM(" + std::to_string(gms.size()) + ")";
-            for (auto& g : gms) s += " " + lookupNick(msg.platform, g);
+            for (auto& g : gms) s += " " + personNameOf(msg, g);
             s += "\nPL(" + std::to_string(pls.size()) + ")";
-            for (auto& p : pls) s += " " + lookupNick(msg.platform, p);
+            for (auto& p : pls) s += " " + personNameOf(msg, p);
             if (!gGet(msg, "__closed").empty()) s += "\n" + i18n_.tr(loc, "game.state_closed");
             if (std::string code = gGet(msg, "__code"); !code.empty())
                 s += "\n" + i18n_.tr(loc, "game.join_code", {{"code", code}});
@@ -12320,24 +12372,49 @@ private:
         } catch (...) {}
         return "";
     }
-    // 任意用户的称呼：自己→personName；他人→nn > 群内真实昵称 > userId（不取人物卡名/名片）。
-    std::string personNameOf(const Message& msg, const std::string& uid) {
-        if (uid.empty() || uid == msg.senderId) return personName(msg);
-        std::string nn = getUserSettingOf(uid, cardScope(msg), "nick");
-        if (!nn.empty()) return nn;
-        if (auto a = adapters_.getAdapter(msg.adapterId)) {
-            json members = a->getMembers(msg.targetId);
-            if (members.is_array()) for (auto& m : members) {
-                std::string mid;
-                if (m.contains("user_id")) { if (m["user_id"].is_string()) mid = m["user_id"].get<std::string>();
-                    else if (m["user_id"].is_number()) mid = std::to_string(m["user_id"].get<int64_t>()); }
-                if (mid != uid) continue;
-                std::string nick = m.value("nickname", std::string());   // 真实昵称，不用名片(可能被 .sn 污染)
-                if (!nick.empty()) return nick;
-                break;
+    // 只看目标本人的昵称和当前群的成员信息。
+    std::string knownMemberName(const Message& msg, const std::string& uid) const {
+        Message player;
+        player.type = msg.type;
+        player.targetId = msg.targetId;
+        player.senderId = uid;
+        if (auto nick = getUserSetting(player, "nick"); !nick.empty()) return nick;
+        if (uid == msg.senderId) return resolveNickDisplay(msg);
+
+        // 一些协议端直接在 @ 段带上当前群的显示名，另一些只给账号。
+        if (auto names = msg.extra.find("atNames"); names != msg.extra.end() && names->is_object()) {
+            if (auto it = names->find(uid); it != names->end() && it->is_string()) {
+                auto name = trim(it->get<std::string>());
+                if (name.starts_with('@')) name = trim(name.substr(1));
+                if (!name.empty() && name != uid) return name;
             }
         }
-        return uid;
+        if (auto adapter = adapters_.getAdapter(msg.adapterId)) {
+            auto name = adapter->cachedUserName(uid, cardScope(msg));
+            if (!name.empty() && name != uid) return name;
+        }
+        return {};
+    }
+
+    std::string personNameOf(const Message& msg, const std::string& uid) const {
+        if (uid.empty()) return personName(msg);
+        auto name = knownMemberName(msg, uid);
+        if (name.empty()) name = lookupNick(msg.platform, uid);
+        return session_deck::memberLabel(name);
+    }
+
+    // 保留群和适配器，去掉操作者的名片及身份。人物卡由 displayName 按目标账号读取。
+    Message playerView(const Message& msg, const std::string& uid) const {
+        Message player = msg;
+        player.senderId = uid;
+        player.senderName = personNameOf(msg, uid);
+        player.atList.clear();
+        if (player.extra.is_object()) {
+            for (const char* key : {"card", "role", "__identity_native_sender", "__identity_local_sender",
+                                    "__identity_qualified_sender", "__identity_native_mentions", "atNames"})
+                player.extra.erase(key);
+        }
+        return player;
     }
 
     std::string listMyCards(Locale loc, const Message& msg) {
