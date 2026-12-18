@@ -2548,16 +2548,19 @@ private:
         int explicitRate = -1;
         { std::istringstream iss(rest); std::string tok;
           while (iss >> tok) { if (isAllDigits(tok)) { explicitRate = parseIntOr(tok, -1); break; } } }
-        int rate = 10;
-        if (auto v = cards_.getAttr(target, cardScope(msg), PSY)) rate = *v;
-        if (explicitRate >= 0) rate = explicitRate;
+        // 只解析一次目标在本群的绑定，让检定值与两处回执使用同一张卡。
+        const auto targetCard = cards_.boundCard(target, cardScope(msg));
+        const int rate = explicitRate >= 0 ? explicitRate
+            : cards_.getAttrByName(target, targetCard, PSY).value_or(10);
 
         auto r = engine_.roll("1d100");
         if (!r.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", r.error}});
         int result = r.modifiedTotal;
         SuccessLevel lv = rollSuccessLevel(result, rate, getCocRule(msg));
 
-        const auto targetName = personNameOf(msg, target);
+        auto targetName = rollCardName(target, targetCard);
+        if (targetName.empty()) targetName = personNameOf(msg, target);
+        else targetName = session_deck::memberLabel(targetName);
         std::string kpName = personName(msg);
 
         // 私聊给 KP 的详细结果（含成功等级 + 自定义回执）。
@@ -5722,6 +5725,8 @@ public:
         if (!positiveQQId(uid) || !positiveQQId(msg.targetId) || uid == msg.senderId ||
             mentionsOtherKnownDiceBot(msg) || isBlocked(msg) || isGroupDisabled(msg) ||
             !knownMemberName(msg, uid).empty()) return {};
+        if (isRxCommand(*cmd) && !rollCardName(uid, cards_.boundCard(uid, cardScope(msg))).empty())
+            return {};
         return uid;
     }
 
@@ -13706,14 +13711,17 @@ private:
         return cfg_.get<std::string>("dice/nick_prefix", std::string("<")) + v
              + cfg_.get<std::string>("dice/nick_suffix", std::string(">"));
     }
-    /// 原始显示名（非占位人物卡名 > .nn 昵称 > 群名片/QQ）。用于设名片、先攻名等「存储/比较」场景。
-    std::string displayNameRaw(const Message& msg) const {
-        std::string card = cards_.boundCard(msg.senderId, cardScope(msg));
-        const auto cardDisplay = cards_.displayName(msg.senderId, card);
+    std::string rollCardName(const std::string& uid, const std::string& card) const {
         // Legacy idx_pc treats "角色卡" as an unnamed placeholder, not a name.
         // Imported default cards keep it in metadata even though their binding
         // key is empty; it must not hide .nn after import or after .pc untag.
-        if (!cardDisplay.empty() && cardDisplay != "角色卡") return cardDisplay;
+        auto name = cards_.displayName(uid, card);
+        if (name == "角色卡") name.clear();
+        return name;
+    }
+    /// 原始显示名（非占位人物卡名 > .nn 昵称 > 群名片/QQ）。用于设名片、先攻名等「存储/比较」场景。
+    std::string displayNameRaw(const Message& msg) const {
+        if (auto name = rollCardName(msg.senderId, pcNameOf(msg)); !name.empty()) return name;
         std::string nn = getUserSetting(msg, "nick");
         if (!nn.empty()) return nn;                     // .nn 设置的昵称（覆盖）
         return resolveNickDisplay(msg);                 // 群名片 > QQ昵称 > QQ号（用户规范）

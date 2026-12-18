@@ -350,6 +350,82 @@ TEST(OutcomeReplies, PsychologyUsesTheTargetsNamesWithoutLoadingTheMemberList) {
     ASSERT_EQ(f.run(".rx"), "南风");
 }
 
+TEST(OutcomeReplies, PsychologyFollowsTheMentionedPlayersCurrentCard) {
+    OutcomeFixture f;
+    auto adapter = std::make_shared<OutcomePrivateAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.set("dice.rx.receipt", "{nick} 为「{target}」进行了一次心理学暗骰。");
+    f.set("dice.rx.private", "{target}|{rate}");
+    f.msg.senderName = "幸久";
+    f.msg.atList = {"3000"};
+    f.msg.extra["atNames"]["3000"] = "@流淌型小行星";
+    Message player = f.msg;
+    player.senderId = "3000";
+    player.senderName = "流淌型小行星";
+    player.atList.clear();
+    player.extra = json::object();
+    auto play = [&](const std::string& command) {
+        player.content = command;
+        f.router.handleMessage(player, Locale::kZhHans);
+    };
+    auto check = [&](const std::string& name, int rate, const std::string& command = ".rx") {
+        adapter->sent.clear();
+        const auto receipt = f.run(command);
+        ASSERT_EQ(receipt, "幸久 为「" + name + "」进行了一次心理学暗骰。");
+        ASSERT_EQ(adapter->sent.size(), size_t(1));
+        ASSERT_EQ(adapter->sent.front().targetId, "1000");
+        ASSERT_EQ(adapter->sent.front().content, name + "|" + std::to_string(rate));
+    };
+
+    check("流淌型小行星", 10);
+    play(".nn Yuri");
+    check("Yuri", 10);
+    play(".pc new 星寻理");
+    check("星寻理", 10);
+    play(".pc untag");
+    check("Yuri", 10);
+    play(".pc tag 星寻理");
+    play(".st 心理学47");
+    ASSERT_EQ(f.cards.getAttrByName("3000", "星寻理", "心理学").value_or(-1), 47);
+    check("星寻理", 47);
+    play(".nn");
+    play(".pc tag 星寻理");
+    check("星寻理", 47);
+    play(".pc new 雾岛");
+    play(".st 心理学81");
+    ASSERT_EQ(f.cards.getAttrByName("3000", "雾岛", "心理学").value_or(-1), 81);
+    check("雾岛", 81);
+    check("雾岛", 60, ".rx 60");
+    play(".pc tag 星寻理");
+    check("星寻理", 47);
+    f.msg.targetId = "2001";
+    check("流淌型小行星", 10);
+    f.msg.targetId = "2000";
+    play(".pc untag");
+    check("流淌型小行星", 10);
+}
+
+TEST(OutcomeReplies, PsychologyUsesRealDefaultCardNamesAndIgnoresPlaceholders) {
+    OutcomeFixture f;
+    auto adapter = std::make_shared<OutcomePrivateAdapter>();
+    f.adapters.registerAdapter(adapter);
+    f.msg.atList = {"3000"};
+    f.set("dice.rx.receipt", "{target}");
+    f.set("dice.rx.private", "{target}|{rate}");
+    f.cards.setValueByName("3000", "", "__Name", "角色卡");
+    f.cards.setAttr("3000", f.msg.targetId, "心理学", 37);
+    f.msg.content = ".rx";
+    ASSERT_EQ(f.router.unresolvedMentionTarget(f.msg), "3000");
+    f.msg.extra["atNames"]["3000"] = "@雾岛";
+    ASSERT_EQ(f.run(".rx"), "雾岛");
+    f.msg.extra.erase("atNames");
+    f.cards.setValueByName("3000", "", "__Name", "星寻理[CQ:at,qq=all]{roll}");
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    ASSERT_EQ(f.run(".rx"), "星寻理［CQ:at,qq=all]{roll}");
+    ASSERT_EQ(adapter->sent.back().content, "星寻理［CQ:at,qq=all]{roll}|37");
+    ASSERT_EQ(f.router.pluginMentionName(f.msg, "3000"), "3000");
+}
+
 TEST(OutcomeReplies, OnlyUnknownMentionedPlayersNeedALookup) {
     OutcomeFixture f;
     auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
