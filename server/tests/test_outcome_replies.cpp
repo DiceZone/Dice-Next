@@ -41,6 +41,14 @@ struct OutcomeFixture {
         msg.content = command;
         return router.handleMessage(msg, Locale::kZhHans);
     }
+    std::string render(const std::string& command) {
+        msg.content = command;
+        CommandRouter::ReplyContext context{msg};
+        I18n::beginOutboundCapture(ContentFormat::kPlainText);
+        auto result = router.handleMessage(context, Locale::kZhHans);
+        const auto format = I18n::endOutboundCapture();
+        return router.finalizeReply(msg, context.subject(), std::move(result), format);
+    }
     void set(const std::string& key, const std::string& value) { i18n.setOverride(Locale::kZhHans, key, value); }
     void family(const std::string& name, const std::string& suffix = "") {
         for (const auto& f : check_reply::families()) if (f.name == name)
@@ -692,4 +700,171 @@ TEST(LegacyCheckText, SafeNestedMacrosReferencesEscapingAndNoUserCode) {
     ASSERT_EQ(f.i18n.tr(Locale::kZhHans, "dice.compat.growth.base"), "");
     const auto preview = outbound::templatePreview({{"text", "{grade:rank?2={strSuccess}&0=NO}"}, {"args", {{"rank", "2"}}}}, &f.i18n);
     ASSERT_EQ(preview["onebot"].get<std::string>(), "*literal*");
+}
+
+TEST(OutcomeReplies, SelfRollAndStatusShareRealCardNameAndFallbacks) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.msg.extra["card"] = "群名片";
+    f.set("dice.roll.result", "{nick}|{name}|{pc}|{pcname}|{pcnamew}");
+    f.cards.setAttr("1000", "2000", "理智", 51);
+    auto check = [&](const std::string& name, const std::string& card) {
+        const auto wrapped = "<" + name + ">";
+        ASSERT_EQ(f.render(".r 1d6"), wrapped + "|" + wrapped + "|" + name + "|" + card + "|" +
+                  (card.empty() ? std::string() : "<" + card + ">"));
+        ASSERT_TRUE(f.render(".pc status").find(name) != std::string::npos);
+    };
+    check("群名片", "");
+    f.run(".nn Yuri");
+    f.cards.setValueByName("1000", "", "__Name", "角色卡");
+    check("Yuri", "");
+    f.cards.setValueByName("1000", "", "__Name", "旧卡真名");
+    check("旧卡真名", "旧卡真名");
+    f.run(".pc new 星寻理");
+    f.cards.setAttr("1000", "2000", "理智", 48);
+    check("星寻理", "星寻理");
+    f.run(".pc untag");
+    check("旧卡真名", "旧卡真名");
+    f.cards.setValueByName("1000", "", "__Name", "角色卡");
+    f.run(".nn");
+    check("群名片", "");
+    f.msg.extra.erase("card");
+    check("玩家", "");
+    f.msg.senderName.clear();
+    check("1000", "");
+    f.msg.platform = "qq_official";
+    check("用户", "");
+}
+
+TEST(OutcomeReplies, DelegatedDndCheckUsesTargetsModifierWithAndWithoutThreshold) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.setting("dndMode", "1");
+    f.run(".pc new 幸久");
+    f.cards.setAttr("1000", "2000", "力量", 8);
+    f.cards.createCard("3000", "星寻理");
+    f.cards.bindCard("3000", "2000", "星寻理");
+    f.cards.setAttr("3000", "2000", "力量", 18);
+    f.set("dice.proxy_note", "{agent}|");
+    f.set("dnd.rdc.result", "{nick}|{pcname}|{detail}");
+    f.msg.addMention("3000", "流淌型小行星");
+    for (const auto* cmd : {".rdc 力量", ".rdc 力量 15", ".rdc 2# 力量 15"}) {
+        const auto answer = f.render(cmd);
+        ASSERT_FALSE(f.router.isForAnotherBot(f.msg));
+        ASSERT_TRUE(answer.starts_with("<幸久>|<星寻理>|星寻理|D20+4="));
+        ASSERT_TRUE(answer.find("D20-1") == std::string::npos);
+    }
+    f.family("dnd_check", "|{nick}|{mod}|{pcname}");
+    ASSERT_TRUE(f.render(".rdc 力量 15").ends_with("|<星寻理>|4|星寻理"));
+    f.msg.atList.clear();
+    ASSERT_TRUE(f.render(".rdc 力量").starts_with("<幸久>|幸久|D20-1="));
+}
+
+TEST(OutcomeReplies, CharacterVariablesAndBarsFollowRollSubjectWhileActorStaysReal) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.msg.extra["card"] = "发起人名片";
+    f.run(".nn 幸久");
+    f.run(".pc new KPCard");
+    f.cards.setAttr("1000", "2000", "力量", 8);
+    f.cards.setAttr("1000", "2000", "敏捷", 9);
+    f.cards.createCard("3000", "星寻理");
+    f.cards.bindCard("3000", "2000", "星寻理");
+    f.cards.setAttr("3000", "2000", "力量", 18);
+    f.cards.setAttr("3000", "2000", "侦查", 77);
+    f.cards.setAttr("3000", "2000", "心理学", 47);
+    f.msg.addMention("3000", "@流淌型小行星");
+    const std::string fields = "{name}|{pcname}|{pcnamew}|{pc}|{char.力量}|{user}|{uid}|{card}|{qqnick}|[[bar:力量|{力量}|20]]";
+    const std::string expected = "<星寻理>|星寻理|<星寻理>|星寻理|18|1000|1000|发起人名片|玩家|[[bar:力量|18|20]]";
+    f.set("dice.proxy_note", "{agent}|");
+    const std::string privateExpected = "<星寻理>|星寻理|<星寻理>|星寻理|18|1000|1000|发起人名片|玩家|力量 18/20";
+    f.set("dice.roll.result", "{nick}|" + fields);
+    f.set("dice.roll.hidden", "{nick}|" + fields);
+    f.set("dice.check.hidden", "{nick}|" + fields);
+    f.set("dice.pool.result", "{nick}|" + fields);
+    f.family("standard", "|{nick}|{rate}|" + fields);
+    f.family("sanity", "|{nick}|{rate}|" + fields);
+    f.family("growth", "|{nick}|{rate}|" + fields);
+    f.cards.setAttr("3000", "2000", "理智", 55);
+    for (auto cmd : {".r 1d6", ".ra 侦查", ".rc 侦查", ".rb 侦查", ".rp 侦查", ".ba 侦查",
+                     ".ra b 侦查", ".ra p 侦查", ".ww 3", ".dx 3", ".rdx 3", ".sc 0/0", ".en 侦查"}) {
+        auto reply = f.render(cmd);
+        ASSERT_TRUE(reply.starts_with("<KPCard>|"));
+        ASSERT_TRUE(reply.ends_with(expected));
+    }
+    for (auto cmd : {".rh 1d6", ".h 1d6", ".rsh 1d6", ".rah 侦查", ".rch 侦查"}) {
+        adapter->sent.clear();
+        const auto reply = f.render(cmd);
+        ASSERT_EQ(reply, "<KPCard>|<星寻理>|" + expected);
+        ASSERT_EQ(adapter->sent.size(), size_t(1));
+        ASSERT_EQ(adapter->sent.front().targetId, "1000");
+        ASSERT_TRUE(adapter->sent.front().content.ends_with(privateExpected));
+        ASSERT_TRUE(adapter->sent.front().content.find("{") == std::string::npos);
+    }
+    f.set("dice.rx.receipt", "{nick}|{target}|" + fields);
+    f.family("psychology", "|{target}|{rate}|" + fields);
+    ASSERT_EQ(f.render(".rx"), "幸久|星寻理|" + expected);
+    ASSERT_TRUE(adapter->sent.back().content.ends_with("|星寻理|47|" + privateExpected));
+    ASSERT_EQ(adapter->sent.back().targetId, "1000");
+    f.set("dice.roll.result", "[[bar:敏捷|{敏捷}|20]]");
+    ASSERT_EQ(f.render(".r 1d6"), "<KPCard>|[[bar:敏捷|{敏捷}|20]]");
+    f.msg.atList.clear();
+    ASSERT_EQ(f.render(".r 1d6"), "[[bar:敏捷|9|20]]");
+    f.msg.addMention("3000", "流淌型小行星");
+    f.cards.lockCard("3000", "2000", "r");
+    f.set("dice.roll.result", "[[bar:力量|{力量}|20]]");
+    ASSERT_EQ(f.render(".r 1d6"), "<KPCard>|[[bar:力量|{力量}|20]]");
+    ASSERT_EQ(f.render(".pc show"), f.i18n.tr(Locale::kZhHans, "card.locked_r"));
+}
+
+TEST(OutcomeReplies, NestedNpcHiddenRollStaysPrivateToTheActor) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    auto adapter = std::make_shared<OutcomePrivateAdapter>(); f.adapters.registerAdapter(adapter);
+    f.run(".pc new 主持人卡");
+    f.cards.setAttr("1000", "2000", "力量", 8);
+    f.run(".npc 守卫 st 力量18");
+    f.set("dice.roll.result", "{nick}|{name}|{user}|{char.力量}|[[bar:力量|{力量}|20]]");
+    const auto detail = "<守卫>|<守卫>|1000|18|[[bar:力量|18|20]]";
+    ASSERT_TRUE(f.render(".npc 守卫 r 1d6").ends_with(detail));
+    f.run(".alias 守卫出手 .npc 守卫 r 1d6");
+    ASSERT_TRUE(f.render(".&守卫出手").ends_with(detail));
+    const auto receipt = f.render(".npc 守卫 rh 1d6");
+    ASSERT_TRUE(receipt.find(detail) == std::string::npos);
+    ASSERT_EQ(adapter->sent.size(), size_t(1));
+    ASSERT_EQ(adapter->sent.front().targetId, "1000");
+    ASSERT_EQ(adapter->sent.front().content, "<守卫>|<守卫>|1000|18|力量 18/20");
+    ASSERT_EQ(f.render(".r 1d6"), "<主持人卡>|<主持人卡>|1000|8|[[bar:力量|8|20]]");
+}
+
+TEST(OutcomeReplies, OpposedAndSingleRollsDoNotShareTheLastSelectedPlayer) {
+    OutcomeFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.run(".pc new 主动方");
+    f.cards.setAttr("1000", "2000", "侦查", 23);
+    f.cards.createCard("3000", "被动方");
+    f.cards.bindCard("3000", "2000", "被动方");
+    f.cards.setAttr("3000", "2000", "侦查", 77);
+    f.msg.addMention("3000", "昵称");
+    f.family("opposed", "|{pcname}|{va}|{vb}|{la}|{lb}");
+    f.family("resist", "|{pcname}|{va}|{vb}|{la}|{lb}");
+    for (auto cmd : {".rav 侦查", ".rcv 侦查", ".bav 侦查"}) {
+        const auto result = f.render(cmd);
+        ASSERT_TRUE(result.ends_with("|主动方|23|77|<主动方> 侦查|<被动方> 侦查"));
+    }
+    f.set("dice.roll.result", "{name}|{pcname}|{char.侦查}");
+    f.set("dice.proxy_note", "{agent}|");
+    f.msg.content = ".r 1d6";
+    ASSERT_TRUE(f.router.unresolvedMentionTarget(f.msg).empty());
+    CommandRouter::ReplyContext context{f.msg};
+    ASSERT_EQ(f.router.handleMessage(context, Locale::kZhHans), "<主动方>|<被动方>|被动方|77");
+    f.msg.atList.clear();
+    ASSERT_EQ(f.router.handleMessage(context, Locale::kZhHans), "<主动方>|主动方|23");
+    f.msg.atList = {"3000"};
+    f.set("pc.show", "{owner}|{name}|{pcname}|{char.侦查}|{user}");
+    ASSERT_EQ(f.render(".pc show"), "昵称|被动方|被动方|77|1000");
+    f.msg.targetId = "2001";
+    f.cards.setAttr("3000", "2001", "侦查", 42);
+    ASSERT_EQ(f.render(".r 1d6"), "<玩家>|<昵称>||42");
 }

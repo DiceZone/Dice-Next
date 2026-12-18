@@ -167,6 +167,9 @@ public:
         ContentFormat preferredOutput = ContentFormat::kMarkdown,
         PresentationStyle style = PresentationStyle::kStandard);
     static ContentFormat endOutboundCapture();
+    static ContentFormat capturedFormat() {
+        return outboundCaptureActive_ && outboundCaptureMarkdown_ ? ContentFormat::kMarkdown : ContentFormat::kPlainText;
+    }
     /// Measure one fragment without resetting the caller's preferred format,
     /// presentation style or accumulated format. Supports nested composition.
     static ReplyContent captureFragment(const std::function<std::string()>& render);

@@ -320,10 +320,33 @@ public:
             ? it->get<std::string>() : "> {sn}";
     }
 
+    // One invocation owns its role selection, including nested shortcuts and NPC commands.
+    // Never change the real sender for permissions, platform identity or private delivery.
+    struct ReplyContext {
+        const Message& actor;
+        std::optional<Message> character{};
+        const Message& subject() const { return character ? *character : actor; }
+        void select(const Message& player) {
+            if (player.senderId == actor.senderId) character.reset();
+            else character = player;
+        }
+    };
+
     /// Process an incoming message and return the response (or empty string if no match).
     /// Called by adapter message callbacks.
     std::string handleMessage(const Message& msg,
                               std::optional<Locale> forcedLocale = std::nullopt) {
+        ReplyContext reply{msg};
+        return handleMessage(reply, forcedLocale);
+    }
+
+    std::string handleMessage(ReplyContext& reply, std::optional<Locale> forcedLocale = std::nullopt) {
+        reply.character.reset();
+        return dispatchMessage(reply.actor, forcedLocale, reply);
+    }
+
+private:
+    std::string dispatchMessage(const Message& msg, std::optional<Locale> forcedLocale, ReplyContext& context) {
         auto messageContext = activeProcessingContext;
         messageContext.origin = dice::notice::messageOrigin(msg, adapters_);
         if (messageContext.trigger.empty()) messageContext.trigger = msg.content;
@@ -346,8 +369,16 @@ public:
             personaMgr_ ? activePersonaFor(msg, true) : i18n_.getActivePersonaId();
         auto personaScope = i18n_.scopedPersona(messagePersona);
         I18n::TemplateContextScope templateScope(
-            [&](const std::string& key) { return templateContextValue(msg, key); },
-            [&](const std::string& key) { return templateContextLength(msg, key); });
+            [&](const std::string& key) {
+                // Explicit arguments (including .rx's KP nick) still take precedence.
+                if (key == "name") return std::optional<std::string>{displayName(context.subject())};
+                if (key == "pcname") return std::optional<std::string>{pcNameOf(context.subject())};
+                if (key == "pcnamew") return std::optional<std::string>{nickWrap(pcNameOf(context.subject()))};
+                if (key == "pc" || key == "nick" || key.starts_with("char."))
+                    return templateContextValue(context.subject(), key);
+                return templateContextValue(context.actor, key);
+            },
+            [&](const std::string& key) { return templateContextLength(context.actor, key); });
         shortcutPersona_ = messagePersona;
         detectDiceBot(msg);       // 被动识别其他骰子的 .bot 横幅回执（须紧跟探测）
         recordBotProbe(msg);      // 记录本群 .bot 探测时间，作为识别的时间窗
@@ -525,7 +556,7 @@ public:
         // exact built-in command names reserved. Returning empty here continues
         // into main.cpp's normal plugin fallback chain and does not execute plugin
         // code twice.
-        if (auto invocation = shortcut::invocation(cmd)) return handleShortcut(loc, *invocation, msg, forcedLocale);
+        if (auto invocation = shortcut::invocation(cmd)) return handleShortcut(loc, *invocation, msg, forcedLocale, context);
         if (groupFeatureEnabled(msg, "plugin") && pluginCommandClaim_ && pluginCommandClaim_(msg, cmd)) {
             pluginFallbackEligible_ = true;
             if (shortcutDepth_ > 0) shortcutPluginBody_ = cmd;
@@ -539,48 +570,57 @@ public:
         // crediting the代骰者. Non-roll commands keep the real sender (`msg`).
         const auto tgt = atTarget(msg);
         const bool proxied = !tgt.empty() && tgt != msg.senderId;
-        auto pmsg = proxied ? playerView(msg, tgt) : msg;
-        if (!tgt.empty()) pmsg.atList.clear();
-        const auto proxyNote = proxied
-            ? i18n_.tr(loc, "dice.proxy_note", {{"agent", displayName(msg)}}) : std::string();
-        auto PX = [&](std::optional<std::string> r) -> std::optional<std::string> {
-            if (r && proxied && !r->empty()) *r = proxyNote + *r;
-            return r;
-        };
-
-        // These commands let their argument attach directly (".r3d6", ".ra侦查60",
-        // ".coc5"), so they're parsed before the space-splitting path.
-        // CAT()/RM() 给回复打「类别」标签（AI 润色/翻译按覆盖范围过滤，
-        // 不动 help/错误/配置回复）。RM=掷骰/检定类；CAT 用于牌堆/娱乐。
+        std::optional<Message> mentioned;
+        if (proxied) mentioned = playerView(msg, tgt);
+        else if (!tgt.empty()) {
+            mentioned = msg;
+            mentioned->atList.clear();
+        }
+        const Message& pmsg = mentioned ? *mentioned : msg;
         auto CAT = [](const char* c, std::optional<std::string> r) { if (r) s_replyCat = c; return r; };
         auto RM = [&CAT](std::optional<std::string> r) { return CAT("roll", std::move(r)); };
-        if (auto r = RM(tryHandleRdc(loc, msg, cmd)))         return *r;  // DND .rdc must precede generic .r
-        if (auto r = RM(PX(tryHandleRdx(loc, pmsg, cmd))))    return *r;  // .rdx is the legacy alias of .dx; must precede generic .r
-        if (auto r = RM(PX(tryHandleRoll(loc, pmsg, cmd, msg))))  return *r;  // .r / .rh / .rs (含 NdF 命运骰)
-        if (auto r = RM(tryHandleRAV(loc, msg, cmd, pmsg)))   return *r;  // .rav / .rcv 对抗 (须在 .ra 前)
-        // .rx 用原始 msg（@ 的是被检定的调查员，KP 自己是掷骰者，不走代骰透视）。
-        if (auto r = RM(tryHandleRx(loc, msg, cmd)))         return *r;  // .rx 心理学暗骰 (须在 .ra 前)
-        if (auto r = RM(tryHandleBrp(loc, msg, cmd, pmsg, proxyNote)))   return *r;  // .ba / .bav  BRP 检定/对抗
-        if (auto r = RM(PX(tryHandleCheck(loc, pmsg, cmd, msg)))) return *r;  // .ra / .rc 检定
-        if (auto r = RM(PX(tryHandleBP(loc, pmsg, cmd))))    return *r;  // .rb / .rp 奖励/惩罚骰
+
+        // Opposed rolls have two sides. Their main template describes the initiator.
+        if (auto r = RM(tryHandleRAV(loc, msg, cmd, pmsg))) return *r;
+        if (auto r = RM(tryHandleBrpResist(loc, msg, cmd, pmsg))) return *r;
+
+        // All single-character rolls share one subject for checks, template reads, bars
+        // and hidden results. Select it before the handler renders even nested templates.
+        auto singleRoll = [&]() -> std::optional<std::string> {
+            if (auto r = tryHandleRdc(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleRdx(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleRoll(loc, pmsg, cmd, context.actor)) return r;
+            if (auto r = tryHandleRx(loc, msg, cmd, pmsg, context.actor)) return r;
+            if (auto r = tryHandleBrpCheck(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleCheck(loc, pmsg, cmd, context.actor)) return r;
+            if (auto r = tryHandleBP(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleSC(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleWW(loc, pmsg, cmd)) return r;
+            if (auto r = tryHandleDX(loc, pmsg, cmd)) return r;
+            return tryHandleEn(loc, pmsg, cmd);
+        };
+        const auto proxyNote = proxied && !isRxCommand(cmd)
+            ? i18n_.tr(loc, "dice.proxy_note", {{"agent", displayName(msg)}}) : std::string();
+        if (proxied) context.select(pmsg);
+        if (auto r = RM(singleRoll())) {
+            if (!proxyNote.empty() && !r->empty()) *r = proxyNote + *r;
+            return *r;
+        }
+        if (proxied) context.select(msg);
         if (auto r = tryHandlePersona(loc, msg, cmd))    return *r;  // .rpmode 人格切换
-        if (auto r = tryHandleDnd(loc, pmsg, cmd))  return *r;  // .ss/.cast/.longrest/.ds (仅实际死亡豁免掷骰进入 roll)
+        if (auto r = tryHandleDnd(loc, msg, cmd))  return *r;  // .ss/.cast/.longrest/.ds (仅实际死亡豁免掷骰进入 roll)
         if (auto r = tryHandleGame(loc, msg, cmd))  return *r;  // .game 团务（须在 .ga 类之前独立匹配）
-        if (auto r = tryHandleCoc7r(loc, msg, cmd)) return *r;
+        if (auto r = tryHandleCoc7r(loc, msg, cmd, context)) return *r;
         if (auto r = tryHandleGen(loc, msg, cmd))   return *r;  // .coc / .dnd 车卡生成（不润色）
         if (auto r = tryHandleMaster(loc, msg, cmd))return *r;  // boton/botoff/blackqq/whitegroup… (须在 .bot 前)
         if (auto r = tryHandleBot(loc, msg, cmd))   return *r;  // .bot / .bot on/off (+账号定向)
         if (auto r = tryHandleSelfText(loc, msg, cmd)) return *r;  // .strSelfName/.strSelfCall (须在 .st 前)
         if (auto r = tryHandleLegacyStr(loc, msg, cmd)) return *r; // .strXXX → 统一 i18n 覆盖层
         if (auto r = tryHandleST(loc, msg, cmd))    return *r;  // .st 人物卡 (改自己的卡，不代骰)
-        if (auto r = RM(PX(tryHandleSC(loc, pmsg, cmd))))    return *r;  // .sc 理智检定
-        if (auto r = RM(PX(tryHandleWW(loc, pmsg, cmd))))    return *r;  // .ww 骰池
-        if (auto r = RM(PX(tryHandleDX(loc, pmsg, cmd))))    return *r;  // .dx 双十字
         if (auto r = CAT("fun", tryHandleFavor(loc, msg, cmd))) return *r;  // .favor / 好感（好感度系统）
         if (auto r = CAT("fun", tryHandleJrrp(loc, msg, cmd)))  return *r;  // .jrrp 今日人品
         if (auto r = CAT("fun", tryHandleInsane(loc, msg, cmd)))return *r;  // .ti / .li 疯狂症状
         if (auto r = CAT("fun", tryHandleName(loc, msg, cmd)))  return *r;  // .name / .gn 随机名
-        if (auto r = RM(PX(tryHandleEn(loc, pmsg, cmd))))    return *r;  // .en 技能成长
         if (auto r = CAT("fun", tryHandleMe(loc, msg, cmd))) return *r;  // .me 第三人称动作
         if (auto r = CAT("fun", tryHandleAk(loc, msg, cmd))) return *r;  // .ak 抉择分歧
         if (auto r = CAT("fun", tryHandleNNN(loc, msg, cmd))) return *r; // .nnn 随机改名 (须在 .nn 前)
@@ -659,8 +699,8 @@ public:
         if (cmdLower == "sn")      return handleSn(loc, args, msg);
         if (cmdLower == "welcome") return handleWelcome(loc, args, msg);
         if (cmdLower == "reply")   return handleReply(loc, args, msg);
-        if (cmdLower == "pc")      return handlePC(loc, args, msg);
-        if (cmdLower == "npc")     return handleNpc(loc, args, msg);   // NPC 卡+代骰
+        if (cmdLower == "pc")      return handlePC(loc, args, msg, context);
+        if (cmdLower == "npc")     return handleNpc(loc, args, msg, context);   // NPC 卡+代骰
         if (cmdLower == "mod")     return handleMod(loc, args, msg);
         if (cmdLower == "lang")    return handleLang(loc, args, msg);
 
@@ -1166,7 +1206,7 @@ private:
         const bool compact = j < cmd.size() &&
             !std::isspace(static_cast<unsigned char>(cmd[j]));
         std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact);
-        if (hidden) { s_cmdInfo = nullptr; sendPrivate(origin, out); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
+        if (hidden) { s_cmdInfo = nullptr; sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
         return out;
     }
 
@@ -1735,23 +1775,19 @@ private:
         }
     }
 
-    // 派发：.ba（检定）/ .bav（对抗：BRP 抵抗表）。须在通用回退之前。
-    std::optional<std::string> tryHandleBrp(Locale loc, const Message& msg, const std::string& cmd,
-                                             const Message& player, const std::string& proxyNote) {
-        std::string lc = toLower(cmd);
-        if (lc.rfind("bav", 0) == 0) {                 // .bav 对抗（抵抗表）
-            if (lc.size() > 3 && std::isalpha(static_cast<unsigned char>(lc[3]))) return std::nullopt;
-            if (!groupFeatureEnabled(msg, "roll")) return std::string();
-            return handleBrpResist(loc, msg, player, trim(cmd.substr(3)));
-        }
-        if (lc.rfind("ba", 0) == 0) {                  // .ba 检定
-            if (lc.size() > 2 && std::isalpha(static_cast<unsigned char>(lc[2]))) return std::nullopt;
-            if (!groupFeatureEnabled(msg, "roll")) return std::string();
-            auto out = handleBrpCheck(loc, player, trim(cmd.substr(2)));
-            if (out && !out->empty()) *out = proxyNote + *out;
-            return out;
-        }
-        return std::nullopt;
+    std::optional<std::string> tryHandleBrpResist(Locale loc, const Message& msg, const std::string& cmd,
+                                                  const Message& opponent) {
+        if (!toLower(cmd).starts_with("bav") || (cmd.size() > 3 && std::isalpha(static_cast<unsigned char>(cmd[3]))))
+            return std::nullopt;
+        if (!groupFeatureEnabled(msg, "roll")) return std::string();
+        return handleBrpResist(loc, msg, opponent, trim(cmd.substr(3)));
+    }
+
+    std::optional<std::string> tryHandleBrpCheck(Locale loc, const Message& msg, const std::string& cmd) {
+        if (!toLower(cmd).starts_with("ba") || (cmd.size() > 2 && std::isalpha(static_cast<unsigned char>(cmd[2]))))
+            return std::nullopt;
+        if (!groupFeatureEnabled(msg, "roll")) return std::string();
+        return handleBrpCheck(loc, msg, trim(cmd.substr(2)));
     }
 
     // .ba <技能|属性> [成功率] [原因]，支持 @某人 代骰、内联成功率、连掷 N#。
@@ -1837,7 +1873,7 @@ private:
             auto out = handleDndCheck(loc, msg, trim(cmd.substr(j)));
             if (hidden) {
                 s_cmdInfo = nullptr;
-                sendPrivate(origin, out);
+                sendPrivate(origin, out, msg);
                 return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", trim(cmd.substr(j))}});
             }
             return out;
@@ -2488,7 +2524,7 @@ private:
                     std::string out2 = i18n_.tr(loc, "dice.roll.result",
                         {{"nick", displayName(msg)}, {"res", rr.formattedOutput}});
                     out2 += "\n" + formatCheck(loc, msg, lbl, eff2, reason2, rr.formattedOutput, rr.modifiedTotal);
-                    if (hidden) { sendPrivate(origin, out2); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
+                    if (hidden) { sendPrivate(origin, out2, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
                     return out2;
                 }
             }
@@ -2520,7 +2556,7 @@ private:
             out += formatCheck(loc, msg, label, effRate, reason, detail, val, !fixedRoll.has_value(),
                 bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix);
         }
-        if (hidden) { sendPrivate(origin, out); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
+        if (hidden) { sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
         return out;
     }
 
@@ -2533,7 +2569,7 @@ private:
     // 守秘人对 @ 的调查员做一次隐藏的心理学检定：详细结果（含成功等级与
     // 自定义回执）私聊发给 KP，群里只出一句不剧透的回执。参考原版 rx.lua。
     std::optional<std::string> tryHandleRx(Locale loc, const Message& msg,
-                                           const std::string& cmd) {
+                                           const std::string& cmd, const Message& player, const Message& actor) {
         if (!isRxCommand(cmd)) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.size() > 2 ? cmd.substr(2) : "");
@@ -2558,9 +2594,7 @@ private:
         int result = r.modifiedTotal;
         SuccessLevel lv = rollSuccessLevel(result, rate, getCocRule(msg));
 
-        auto targetName = rollCardName(target, targetCard);
-        if (targetName.empty()) targetName = personNameOf(msg, target);
-        else targetName = session_deck::memberLabel(targetName);
+        const auto targetName = displayNameRaw(player, targetCard);
         std::string kpName = personName(msg);
 
         // 私聊给 KP 的详细结果（含成功等级 + 自定义回执）。
@@ -2568,7 +2602,7 @@ private:
             i18n_.trFragment(loc, levelKey(lv)));
         args.insert({{"target", targetName}, {"gid", msg.targetId}});
         I18n::putFragment(args, "receipt", i18n_.trFragment(loc, rxReceiptKey(lv)));
-        sendPrivate(msg, outcomeReply(loc, "psychology", replyGrade(lv), "dice.rx.private", args));
+        sendPrivate(actor, outcomeReply(loc, "psychology", replyGrade(lv), "dice.rx.private", args), player);
 
         // 群里只出一句不剧透的回执。
         return i18n_.tr(loc, "dice.rx.receipt", {{"nick", kpName}, {"target", targetName}});
@@ -3939,7 +3973,7 @@ private:
     qq_rich::Card characterStatus(Locale loc, const Message& msg) const {
         qq_rich::Card card;
         const auto bound = cards_.boundCard(msg.senderId, cardScope(msg));
-        card.title = i18n_.tr(loc, "qq_rich.title", {{"name", bound.empty() ? personName(msg) : bound}});
+        card.title = i18n_.tr(loc, "qq_rich.title", {{"name", displayNameRaw(msg, bound)}});
         card.footer = i18n_.tr(loc, bound.empty() ? "qq_rich.unbound" : "qq_rich.bound");
         card.changeLabel = i18n_.tr(loc, "qq_rich.changes");
         for (const auto& [label, attr] : std::vector<std::pair<std::string, std::string>>{
@@ -5725,8 +5759,9 @@ public:
         if (!positiveQQId(uid) || !positiveQQId(msg.targetId) || uid == msg.senderId ||
             mentionsOtherKnownDiceBot(msg) || isBlocked(msg) || isGroupDisabled(msg) ||
             !knownMemberName(msg, uid).empty()) return {};
-        if (isRxCommand(*cmd) && !rollCardName(uid, cards_.boundCard(uid, cardScope(msg))).empty())
-            return {};
+        const bool characterOnly = word.starts_with("r") || word.starts_with("h") || word.starts_with("ba")
+            || word.starts_with("sc") || word.starts_with("ww") || word.starts_with("dx") || word.starts_with("en");
+        if (characterOnly && !rollCardName(uid, cards_.boundCard(uid, cardScope(msg))).empty()) return {};
         return uid;
     }
 
@@ -8401,7 +8436,7 @@ public:
         return toLower(shortcut::split(*body).first) != "bind";
     }
     std::string handleShortcut(Locale loc, const std::string& args, const Message& msg,
-                                std::optional<Locale> forcedLocale) {
+                                std::optional<Locale> forcedLocale, ReplyContext& context) {
         shortcutHandled_ = true;
         if (shortcutDepth_ > 0) return i18n_.tr(loc, "shortcut.recursion");
         auto [name, tail] = shortcut::split(args);
@@ -8431,7 +8466,7 @@ public:
             // Preserve the one persona selected for this invocation, but do not
             // force it onto unrelated messages emitted by the target plugin.
             shortcutNextPersona_ = shortcutPersona_;
-            std::string reply = handleMessage(expanded, forcedLocale);
+            std::string reply = dispatchMessage(expanded, forcedLocale, context);
             const std::string body = shortcutPluginBody_;
             if (reply.empty() && pluginFallbackEligible_) {
                 std::optional<std::string> result;
@@ -8638,21 +8673,31 @@ private:
         return i18n_.tr(loc, titleKey, {{"list", out.empty() ? i18n_.tr(loc, "master.list_empty") : out}});
     }
 
-    /// Push a message to an arbitrary target via the originating adapter (or any
-    /// connected one as fallback). Used by .send and the web group-management API.
-    /// Send text privately to the message sender (for 暗骰/暗检定 .rh/.rah).
-    void sendPrivate(const Message& origin, const std::string& text) {
+    /// Hidden results belong to the real caller. Never try a different bot or
+    /// platform if the original adapter disappeared while processing the roll.
+    void sendPrivate(const Message& origin, const std::string& text, const Message& subject) {
         auto a = adapters_.getAdapter(origin.adapterId);
-        if (!a) for (auto& x : adapters_.allAdapters()) { if (x->isConnected()) { a = x; break; } }
         if (!a) return;
         Message m;
         m.platform = origin.platform.empty() ? a->platform() : origin.platform;
         m.type = MessageType::kPrivate;
         m.targetId = origin.senderId;
-        m.content = text;
-        a->sendMessage(m);
+        auto format = I18n::capturedFormat();
+        const auto preferred = I18n::outboundPreferredOutput() == ContentFormat::kPlainText
+            ? ContentFormat::kPlainText : a->preferredReplyFormat(m);
+        auto expanded = presentation::expandComponents(finalizeReply(origin, subject, text, format),
+            I18n::outboundPresentationStyle(), preferred, m.platform == "qq_official");
+        if (expanded.usedMarkdown) format = ContentFormat::kMarkdown;
+        m.presentationActions = std::move(expanded.actions);
+        m.content = std::move(expanded.text);
+        if (format == ContentFormat::kMarkdown && preferred == ContentFormat::kMarkdown)
+            a->sendReplyFormatted(m, m.content, format);
+        else
+            a->sendMessage(m);
     }
 
+    /// Push a message to an arbitrary target via the originating adapter (or any
+    /// connected one as fallback). Used by .send and the web group-management API.
     void pushMessage(const Message& origin, MessageType type,
                      const std::string& target, const std::string& text) {
         auto a = adapters_.getAdapter(origin.adapterId);
@@ -12390,7 +12435,7 @@ private:
     /// Render one user's bound card in @p scope as "owner【name】: attrs".
     std::string renderCard(Locale loc, const std::string& user, const std::string& scope,
                            const std::string& owner, const Message* viewer = nullptr) {
-        std::string name = cards_.boundCard(user, scope);
+        const auto name = rollCardName(user, cards_.boundCard(user, scope));
         auto attrs = cards_.getAttrs(user, scope);
         if (attrs.empty())
             return i18n_.tr(loc, "pc.show_empty",
@@ -12490,7 +12535,7 @@ private:
             {{"nick", nick}, {"count", std::to_string(names.size())}, {"list", list.str()}});
     }
 
-    std::string handlePC(Locale loc, const std::string& args, const Message& msg) {
+    std::string handlePC(Locale loc, const std::string& args, const Message& msg, ReplyContext& context) {
         const std::string user = msg.senderId;
         const std::string scope = cardScope(msg);
         const std::string nick = personName(msg);   // 「人」的称呼，非人物卡名
@@ -12509,10 +12554,15 @@ private:
             return cloudAccountCommand(loc, name, msg);
         }
 
+        auto showTarget = [&] {
+            if (cards_.cardLocked(target, scope, "r")) return i18n_.tr(loc, "card.locked_r");
+            context.select(playerView(msg, target));
+            return renderCard(loc, target, scope, session_deck::memberLabel(personName(context.subject())));
+        };
         // Bare ".pc": view the @'d user's card; otherwise show usage (use .pc list
         // to list your cards) — per user feedback, bare .pc returning help is clearer.
         if (sub.empty()) {
-            if (!target.empty()) return renderCard(loc, target, scope, personNameOf(msg, target));
+            if (!target.empty()) return showTarget();
             return i18n_.tr(loc, "pc.usage");
         }
 
@@ -12581,7 +12631,7 @@ private:
 
         if (sub == "show") {
             // ".pc show" / ".pc show @某人" → view current (or target) card.
-            if (!target.empty()) return renderCard(loc, target, scope, personNameOf(msg, target));
+            if (!target.empty()) return showTarget();
             if (cards_.cardLocked(user, scope, "r")) return i18n_.tr(loc, "card.locked_r");
             return withOfficialCard(loc, msg, renderCard(loc, user, scope, nick, &msg));
         }
@@ -12694,7 +12744,7 @@ private:
         auto v = npcRoster(msg); v.push_back(name); npcRosterSave(msg, v);
     }
 
-    std::string handleNpc(Locale loc, const std::string& args, const Message& msg) {
+    std::string handleNpc(Locale loc, const std::string& args, const Message& msg, ReplyContext& context) {
         if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "npc.group_only");
         const std::string g = msg.targetId;
         const std::string nick = personName(msg);
@@ -12752,12 +12802,12 @@ private:
         if (toLower(splitCommand(body).first) == "npc") return i18n_.tr(loc, "npc.no_nest");
         // 首次以属性/指令引用即自动登记入名册（.npc 哥布林 st 力量50 直接可用）。
         npcRosterAdd(msg, name);
-        return npcProxy(loc, msg, name, body);
+        return npcProxy(loc, msg, name, body, context);
     }
 
     /// 以 NPC 身份执行一条子指令（代骰）：构造透视消息（发送者=NPC 伪用户，卡作用域=本群），
     /// 重新走命令分发，从而复用 .st/.ra/.rc/.rdc/.r 等全部处理器读写该 NPC 的卡。
-    std::string npcProxy(Locale loc, const Message& msg, const std::string& name, const std::string& sub) {
+    std::string npcProxy(Locale loc, const Message& msg, const std::string& name, const std::string& sub, ReplyContext& context) {
         const std::string g = msg.targetId;
         Message pmsg = msg;
         pmsg.senderId = npcUser(g, name);
@@ -12769,7 +12819,8 @@ private:
         pmsg.atList.clear();
         std::string prefix = commandPrefixes().empty() ? "." : commandPrefixes().front();
         pmsg.content = prefix + sub;
-        std::string out = handleMessage(pmsg, loc);
+        context.select(pmsg);
+        std::string out = dispatchMessage(pmsg, loc, context);
         if (out.empty()) return i18n_.tr(loc, "npc.sub_empty", {{"name", name}, {"sub", sub}});
         // 冠以「（NPC:名）」前缀，明确这是代 NPC 掷的
         return i18n_.tr(loc, "npc.proxy_note", {{"name", name}}) + out;
@@ -13053,7 +13104,7 @@ private:
             std::string out = i18n_.tr(loc, "deck.result",
                 {{"nick", displayName(msg)}, {"name", deckName}, {"res", value}});
             if (!hidden) return out;
-            sendPrivate(msg, out);
+            sendPrivate(msg, out, msg);
             return i18n_.tr(loc, "deck.hidden", {{"nick", displayName(msg)}});
         };
         // optional leading count: ".draw3 牌堆" or ".draw 牌堆"
@@ -13445,9 +13496,6 @@ private:
         } catch (...) {}
     }
 
-    /// Display name: bound character-card name → .nn override → platform
-    /// nickname → id. Once a card is bound via .pc, the card's name is what
-    /// shows on every roll (overriding QQ nickname / group card / .nn).
     /// Best-known display name for a user id (used for 代骰 perspective): the
     /// cached player-profile nickname, else the id itself. QQ Official never
     /// exposes a private OpenID/virtual QQ number as a display name.
@@ -13598,10 +13646,10 @@ public:
     void setForwardNodes(std::vector<std::string> nodes) { forwardNodes_ = std::move(nodes); }
     std::vector<std::string> takeForwardNodes() { auto v = std::move(forwardNodes_); forwardNodes_.clear(); return v; }
 
-    // [[bar:HP|{hp}|{hpmax}]] reads the sender's card. Maxima use the same cap as
+    // [[bar:HP|{hp}|{hpmax}]] reads the selected character's card. Maxima use the same cap as
     // the character sheet (explicit max, saved max, or the derived formula).
     std::string resolveBarAttributes(const Message& msg, const std::string& text) const {
-        if (text.find("[[bar:") == std::string::npos) return text;
+        if (text.find("[[bar:") == std::string::npos || cards_.cardLocked(msg.senderId, cardScope(msg), "r")) return text;
         return presentation::resolveBarPlaceholders(text, [&](std::string_view raw) -> std::optional<int> {
             const std::string name(raw);
             std::string key = name;
@@ -13630,33 +13678,46 @@ public:
         });
     }
 
+    std::string finalizeReply(const Message& actor, const Message& subject, std::string text, ContentFormat format) const {
+        text = applySelf(actor, std::move(text), format, &subject);
+        if (text.find("[[bar:") != std::string::npos) return resolveBarAttributes(subject, text);
+        return text;
+    }
+
     std::string applySelf(const Message& msg, std::string text,
-                          ContentFormat format = ContentFormat::kPlainText) const {
+                          ContentFormat format = ContentFormat::kPlainText, const Message* subject = nullptr) const {
+        const auto& player = subject ? *subject : msg;
         if (text.find('{') == std::string::npos) return text;
         std::string call = resolveSelfCall(msg), name = resolveSelfName(msg);
         auto rep = [&](const char* tok, const std::string& val) {
             const std::string safe = format == ContentFormat::kMarkdown ? markdown::escapeLiteral(val) : val;
-            std::string t = tok; size_t p;
-            while ((p = text.find(t)) != std::string::npos) text.replace(p, t.size(), safe);
+            const std::string_view t = tok;
+            for (size_t p = 0; (p = text.find(t, p)) != std::string::npos; p += safe.size())
+                text.replace(p, t.size(), safe);
         };
         rep("{self}", call);
         rep("{strSelfCall}", call);
         rep("{strSelfName}", name);
         rep("{strSelfNick}", name);
         // Other global vars (only fill any that a handler/renderReply left behind).
-        rep("{name}", displayName(msg));
+        if (text.find("{name}") != std::string::npos) rep("{name}", displayName(player));
         rep("{user}", msg.senderId);
         if (!msg.targetId.empty()) rep("{group}", msg.targetId);
         bool hasCard = msg.extra.is_object() && msg.extra.contains("card")
                        && msg.extra["card"].is_string() && !msg.extra["card"].get_ref<const std::string&>().empty();
-        if (!msg.senderName.empty() || hasCard)
+        if (subject && text.find("{nick}") != std::string::npos && player.senderId != msg.senderId)
+            rep("{nick}", displayNameRaw(player));
+        else if (!msg.senderName.empty() || hasCard)
             rep("{nick}", resolveNickDisplay(msg));
         rep("{qqnick}",  qqNickOf(msg));
         rep("{card}",    groupCardOf(msg));
-        rep("{pcname}",  pcNameOf(msg));
+        if (text.find("{pcname") != std::string::npos) {
+            const auto cardName = pcNameOf(player);
+            rep("{pcname}", cardName);
+            rep("{pcnamew}", nickWrap(cardName));
+        }
         rep("{qqnickw}", nickWrap(qqNickOf(msg)));
         rep("{cardw}",   nickWrap(groupCardOf(msg)));
-        rep("{pcnamew}", nickWrap(pcNameOf(msg)));
         if (text.find("{date}") != std::string::npos || text.find("{time}") != std::string::npos) {
             const std::time_t tt = std::time(nullptr);
             rep("{date}", utils::formatTimeInTimezone(tt, "%Y-%m-%d"));
@@ -13703,7 +13764,7 @@ private:
         return "";
     }
     std::string pcNameOf(const Message& msg) const {
-        return cards_.boundCard(msg.senderId, cardScope(msg));
+        return session_deck::memberLabel(rollCardName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg))));
     }
     // 包裹符号（dice/nick_prefix|suffix，默认 <>）；空值不加包裹避免留下孤零零的 <>。
     std::string nickWrap(const std::string& v) const {
@@ -13721,30 +13782,24 @@ private:
     }
     /// 原始显示名（非占位人物卡名 > .nn 昵称 > 群名片/QQ）。用于设名片、先攻名等「存储/比较」场景。
     std::string displayNameRaw(const Message& msg) const {
-        if (auto name = rollCardName(msg.senderId, pcNameOf(msg)); !name.empty()) return name;
+        return displayNameRaw(msg, cards_.boundCard(msg.senderId, cardScope(msg)));
+    }
+    std::string displayNameRaw(const Message& msg, const std::string& bound) const {
+        if (auto name = rollCardName(msg.senderId, bound); !name.empty()) return session_deck::memberLabel(name);
         std::string nn = getUserSetting(msg, "nick");
-        if (!nn.empty()) return nn;                     // .nn 设置的昵称（覆盖）
-        return resolveNickDisplay(msg);                 // 群名片 > QQ昵称 > QQ号（用户规范）
+        if (!nn.empty()) return session_deck::memberLabel(nn);
+        return session_deck::memberLabel(resolveNickDisplay(msg));
     }
     /// {nick} 变量专用：群名片 > QQ昵称 > senderId（不含人物卡名）。
     std::string resolveNickDisplay(const Message& msg) const {
         // 群名片优先（仅群内有效）
-        if (msg.extra.is_object()) {
-            auto it = msg.extra.find("card");
-            if (it != msg.extra.end() && it->is_string() && !it->get_ref<const std::string&>().empty())
-                return it->get_ref<const std::string&>();
-        }
-        // QQ 昵称
-        if (!msg.senderName.empty()) return msg.senderName;
-        // 官方事件的 username 可能为空；无缓存时不把内部虚拟号当作名字。
-        return msg.platform == "qq_official" ? std::string("用户") : msg.senderId;
+        if (auto card = groupCardOf(msg); !card.empty()) return card;
+        return qqNickOf(msg);
     }
     /// 回复中使用的显示名：用可配置前后缀包裹（默认 <>，如 <希亚>）。骰主可改
     /// dice.nick_prefix/nick_suffix（留空=不包裹）。设名片/先攻名等用 displayNameRaw。
     std::string displayName(const Message& msg) const {
-        std::string pre = cfg_.get<std::string>("dice/nick_prefix", std::string("<"));
-        std::string suf = cfg_.get<std::string>("dice/nick_suffix", std::string(">"));
-        return pre + displayNameRaw(msg) + suf;
+        return nickWrap(displayNameRaw(msg));
     }
 
     // ─── .jrrp 今日人品 (deterministic per user per day) ──────

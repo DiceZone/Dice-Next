@@ -243,11 +243,11 @@ std::string coc7rMigrate(Locale loc, const Message& msg, const std::string& targ
     std::string changes; for (const auto& line:lines) changes+=(changes.empty()?"":"\n")+line;
     return coc7rText(loc,"migrate_done",{{"changes",changes}})+smg;
 }
-std::optional<std::string> tryHandleCoc7r(Locale loc, const Message& msg, const std::string& command) {
-    try { return handleCoc7rCommand(loc,msg,command); }
+std::optional<std::string> tryHandleCoc7r(Locale loc, const Message& msg, const std::string& command, ReplyContext& context) {
+    try { return handleCoc7rCommand(loc,msg,command,context); }
     catch (const Coc7rRollError& e) { return i18n_.tr(loc,"dice.error.roll",{{"error",e.what()}}); }
 }
-std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, const std::string& command) {
+std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, const std::string& command, ReplyContext& context) {
     auto [raw,rest]=splitCommand(command);
     if (toLower(raw)!="coc7r" && toLower(raw)!="c7r") return std::nullopt;
     auto [action,param]=splitCommand(trim(rest)); action=toLower(action); param=trim(param);
@@ -321,6 +321,7 @@ std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, co
         const auto subject = target == msg.senderId ? msg : playerView(msg, target);
         auto card=cards_.snapshot(target,cards_.boundCard(target,cardScope(msg)));
         if (!card) return coc7rText(loc,"need_stats");
+        context.select(subject);
         return coc7rStatus(loc,subject,coc7r::sanityState(coc7rStateFrom(subject,card->data)));
     }
     if (action=="reassure") {
@@ -337,6 +338,7 @@ std::optional<std::string> handleCoc7rCommand(Locale loc, const Message& msg, co
         if (!card || !san || *san<=0 || *san>99 || !pow || *pow<=0 || !intel || *intel<0 || !skill || *skill<0)
             return coc7rText(loc,"need_stats");
         if (cards_.cardLocked(target,cardScope(msg),"w")) return i18n_.tr(loc,"card.locked_w");
+        context.select(recipient);
         auto state=coc7r::sanityState(coc7rStateFrom(recipient,card->data));
         int r=coc7rRoll("1d100"); auto grade=rollSuccessLevel(r,*skill,0);
         std::string lead=coc7rText(loc,"reassure_check",withLevel(loc,grade,{{"target",displayNameRaw(recipient)},{"roll",std::to_string(r)},

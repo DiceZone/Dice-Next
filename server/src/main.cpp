@@ -1720,7 +1720,9 @@ static int realMain(int argc, char* argv[]) {
                 if (f0 != '.' && f0 != '!' && f0 != 0xE3 && f0 != 0xEF) cmd = "." + cmd;  // 补默认前缀（. 。 ! ！）
                 dice::Message cm = m;
                 cm.content = cmd; cm.rawContent = cmd; cm.displayContent = cmd;
-                std::string rep = cmdRouter.handleMessage(cm);
+                dice::CommandRouter::ReplyContext toolContext{cm};
+                std::string rep = cmdRouter.handleMessage(toolContext);
+                rep = cmdRouter.finalizeReply(cm, toolContext.subject(), std::move(rep), dice::ContentFormat::kPlainText);
                 return rep.empty()
                     ? std::string("(\xe8\xaf\xa5\xe6\x8c\x87\xe4\xbb\xa4\xe6\x97\xa0\xe8\xbe\x93\xe5\x87\xba)")  // (该指令无输出)
                     : rep;
@@ -1796,10 +1798,11 @@ static int realMain(int argc, char* argv[]) {
         if (forcePlainText) preferredReplyFormat = dice::ContentFormat::kPlainText;
         dice::I18n::beginOutboundCapture(preferredReplyFormat, replyStyle);
         std::string reply;
+        dice::CommandRouter::ReplyContext replyContext{msg};
         nlohmann::json commandInfo;   // 掷骰类指令的结构化结果，随骰娘回复写进跑团日志
         {
             dice::ProcessingScope builtinScope(dice::ProcessingSource{"内置指令", msg.content.substr(0, msg.content.find_first_of(" \t")), "", ""});
-            reply = cmdRouter.handleMessage(msg);
+            reply = cmdRouter.handleMessage(replyContext);
             // 紧跟 handleMessage 取走：后面的插件钩子也可能执行指令，会覆盖它。
             commandInfo = cmdRouter.takeCommandInfo();
             if (reply.empty()) commandInfo = nullptr;
@@ -1829,9 +1832,14 @@ static int realMain(int argc, char* argv[]) {
             reply = replyFallback(msg, replySrc, &replySources, &processingPartial);
             replyFormat = dice::ContentFormat::kPlainText;
         }
+        // Resolve each source before joining. A plugin hook belongs to the actor even
+        // when the adjacent built-in command rolls for somebody else's character.
+        if (!reply.empty())
+            reply = cmdRouter.finalizeReply(msg, didCommand ? replyContext.subject() : msg, std::move(reply), replyFormat);
         // onMessageReceived is observational: it must not suppress a built-in or
         // extension command. Preserve both replies in SealDice hook-before-command order.
         if (!receivedHook.reply.empty()) {
+            receivedHook.reply = cmdRouter.finalizeReply(msg, msg, std::move(receivedHook.reply), dice::ContentFormat::kPlainText);
             for (const auto& source : receivedHook.sources) dice::addProcessingSource(replySources, source);
             if (reply.empty()) {
                 reply = receivedHook.reply; replySrc = "plugin";
@@ -1842,6 +1850,7 @@ static int realMain(int argc, char* argv[]) {
             }
         }
         if (!commandHook.reply.empty()) {
+            commandHook.reply = cmdRouter.finalizeReply(msg, msg, std::move(commandHook.reply), dice::ContentFormat::kPlainText);
             for (const auto& source : commandHook.sources) dice::addProcessingSource(replySources, source);
             if (reply.empty()) {
                 reply = commandHook.reply; replySrc = "plugin";
@@ -1894,7 +1903,7 @@ static int realMain(int argc, char* argv[]) {
         // aiwork::Worker 后台执行；不需要 AI 时原地执行，行为与旧版完全一致。
         auto finishReply = [&adapterMgr, &cmdRouter, &configMgr, &db, &jsMod, officialCard, snAcknowledgment, commandInfo,
                             forcePlainText, preferredReplyFormat, replyStyle, replySources, processingPartial,
-                            processingTrigger = dice::activeProcessingContext.trigger](
+                            replyPrepared = !reply.empty(), processingTrigger = dice::activeProcessingContext.trigger](
             const dice::Message& msg, std::string reply, std::string broadcast,
             const std::string& aiCat, const std::string& quoteId,
             std::vector<std::string> fwdNodes, bool linkReplyOk,
@@ -1910,14 +1919,12 @@ static int realMain(int argc, char* argv[]) {
                 DICE_LOG_INFO_M("AI 对话", "{} 回复进入发送流程，发送关联 msgID:{}", dice::ai::traceContext(), replyPlan->id);
             const bool officialCardMatched = officialCard && reply == officialCard->original;
             std::vector<dice::presentation::Action> replyActions;
-            // Resolve self tokens ({self}/{strSelfName}/{strSelfCall}) in the final
-            // text — works for both command replies and custom replies.
-            if (!reply.empty())     reply = cmdRouter.applySelf(msg, reply, replyFormat);
-            if (!broadcast.empty()) broadcast = cmdRouter.applySelf(msg, broadcast);
-            // Card values inside [[bar:{current}|{max}]] are not ordinary template
-            // arguments. Fill them before the bar is drawn.
-            if (!reply.empty()) reply = cmdRouter.resolveBarAttributes(msg, reply);
-            if (!broadcast.empty()) broadcast = cmdRouter.resolveBarAttributes(msg, broadcast);
+            // AI replies can arrive later, on a different thread. Never fill missing
+            // attributes of a delegated command from the sender's card a second time.
+            if (!replyPrepared && !reply.empty())
+                reply = cmdRouter.finalizeReply(msg, msg, std::move(reply), replyFormat);
+            if (!broadcast.empty())
+                broadcast = cmdRouter.finalizeReply(msg, msg, std::move(broadcast), dice::ContentFormat::kPlainText);
             // Resolve semantic presentation components after all ordinary
             // template variables, but before AI and logging. The same advanced
             // reply therefore renders appropriately on every adapter.
@@ -3290,13 +3297,18 @@ static int realMain(int argc, char* argv[]) {
             dice::I18n::beginOutboundCapture(preferred, style);
             std::string reply;
             bool snAcknowledgment = false;
+            dice::CommandRouter::ReplyContext pokeContext{pm};
             if (pick.rule) {
                 const auto command = definition.value("command", std::string());
                 if (!command.empty()) {
                     pm.content = command; pm.rawContent = command; pm.displayContent = command;
-                    reply = cmdRouter.handleMessage(pm);
+                    reply = cmdRouter.handleMessage(pokeContext);
                     snAcknowledgment = cmdRouter.lastReplyIsSnAcknowledgment();
-                    if (reply.empty()) { std::string source; reply = replyFallback(pm, source); }
+                    if (reply.empty()) {
+                        pokeContext.character.reset();
+                        std::string source;
+                        reply = replyFallback(pm, source);
+                    }
                 } else {
                     auto text = replyManager.pickResult(*pick.rule);
                     size_t pos = 0;
@@ -3311,8 +3323,7 @@ static int realMain(int argc, char* argv[]) {
             }
             auto format = dice::I18n::endOutboundCapture();
             if (reply.empty()) return;
-            reply = cmdRouter.applySelf(pm, reply, format);
-            reply = cmdRouter.resolveBarAttributes(pm, reply);
+            reply = cmdRouter.finalizeReply(pm, pokeContext.subject(), std::move(reply), format);
             auto expanded = dice::presentation::expandComponents(reply, style, preferred, pm.platform == "qq_official");
             reply = std::move(expanded.text);
             if (expanded.usedMarkdown) format = dice::ContentFormat::kMarkdown;
@@ -4571,17 +4582,19 @@ static int realMain(int argc, char* argv[]) {
                         && dice::CommandRouter::isAtSelf(msg) && !cmdRouter.isGroupLocked(msg);
                     bool replyOff = msg.type == dice::MessageType::kGroup && !msg.targetId.empty()
                                     && cmdRouter.isReplyDisabledFor(msg.platform, msg.targetId, msg.adapterId);
+                    dice::CommandRouter::ReplyContext testContext{msg};
                     nlohmann::json testCommandInfo;
                     {
                         // 抛异常时也要结束捕获：线程局部状态会残留到这个 HTTP 线程的下一个请求。
                         struct CaptureEnd { bool open = true; ~CaptureEnd() { if (open) dice::I18n::endOutboundCapture(); } } capture;
                         dice::I18n::beginOutboundCapture(preferredReplyFormat, replyStyle);
-                        reply = cmdRouter.handleMessage(msg, forced);
+                        reply = cmdRouter.handleMessage(testContext, forced);
                         testCommandInfo = reply.empty() ? nlohmann::json() : cmdRouter.takeCommandInfo();
                         capture.open = false;
                         replyFormat = dice::I18n::endOutboundCapture();
                     }
                     bool didCommand = !reply.empty();
+                    if (!didCommand) testContext.character.reset();
                     std::string replySrc = "builtin";   // 来源分类（同 live 管线）
                     if (reply.empty() && (!disabled || forcedByAt)) {
                         reply = replyFallback(msg, replySrc);   // 与 live 完全同链（含因果规则）
@@ -4656,8 +4669,8 @@ static int realMain(int argc, char* argv[]) {
                     // shouldn't consume a real broadcast push; it only fires on live
                     // group messages (see adapterMgr.onMessage above).
                     if (!reply.empty()) {
-                        reply = cmdRouter.applySelf(msg, reply, replyFormat);
-                        reply = cmdRouter.resolveBarAttributes(msg, reply);
+                        reply = cmdRouter.finalizeReply(msg, replySrc == "builtin" ? testContext.subject() : msg,
+                                                        std::move(reply), replyFormat);
                         auto expanded = dice::presentation::expandComponents(reply, replyStyle, preferredReplyFormat, msg.platform == "qq_official");
                         reply = std::move(expanded.text);
                         if (expanded.usedMarkdown) replyFormat = dice::ContentFormat::kMarkdown;

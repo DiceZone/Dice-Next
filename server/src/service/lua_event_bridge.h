@@ -45,7 +45,8 @@ void dispatchLegacyLuaEvent(AdapterManager& adapters, CommandRouter& router, con
     message.type = pv ? MessageType::kPrivate : MessageType::kGroup;
     message.targetId = target; message.content = text; message.rawContent = text; message.displayContent = text;
     if (!pv && (router.isBlocked(message) || router.isGroupDisabled(message) || !router.groupFeatureEnabled(message, "plugin"))) return;
-    std::string reply = router.handleMessage(message);
+    CommandRouter::ReplyContext context{message};
+    std::string reply = router.handleMessage(context);
     auto sources = router.lastProcessingSources();
     if (!reply.empty() && sources.empty()) sources = {{"内置指令", text.substr(0, text.find_first_of(" \t")), "", ""}};
     if (reply.empty() && !router.isGroupDisabled(message)) { std::string source; reply = fallback(message, source, &sources); }
@@ -53,7 +54,7 @@ void dispatchLegacyLuaEvent(AdapterManager& adapters, CommandRouter& router, con
     // Original Dice! executes virtual private self-calls without sending a receipt.
     // Do not set fromSelf or grant administrative rights to their other commands.
     if (selfCall) { DICE_LOG_DEBUG("Lua 虚拟私聊自调用已处理，回执不向平台发送：{}", reply); return; }
-    reply = router.applySelf(message, reply);
+    reply = router.finalizeReply(message, context.subject(), std::move(reply), ContentFormat::kPlainText);
     ProcessingScope processing(ProcessingContext{sources, activeProcessingContext.label() + "调用 eventMsg：" + text, "虚拟指令处理完成"});
     if (pv) {
         if (uid.empty() || uid == "0" || ((platform == "onebot_v11" || platform == "milky") && !positiveQQId(uid))) {
