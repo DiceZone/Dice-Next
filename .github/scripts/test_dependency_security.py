@@ -56,7 +56,7 @@ class DependencySecurityTests(unittest.TestCase):
         self.assertIn("unofficial::brotli::brotlidec", test_cmake)
 
     def test_ci_follows_the_latest_node_major_line_but_has_a_security_floor(self):
-        self.assertEqual((ROOT / ".node-version").read_text(encoding="utf-8").strip(), "26.12.1")
+        self.assertEqual((ROOT / ".node-version").read_text(encoding="utf-8").strip(), "26.15.1")
         for filename in ["release.yml", "update-checks.yml"]:
             workflow = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertRegex(workflow, r"(?m)^  NODE_VERSION: '26\.x'$",

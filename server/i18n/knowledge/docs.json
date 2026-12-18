@@ -523,7 +523,7 @@
 {
 "title": "从源码构建 > 前端与文档",
 "url": "/develop/build",
-"text": "前端管理面板与文档站是独立仓库，各自用 npm 构建：\n\n使用 Node.js 26.12.1 或更新的 26.x 安全版本。CI 跟随 26.x 并开启\ncheck-latest: true，构建前检查最低安全版本、记录实际版本；不会自动跨到 27。\n文档站另外接受 Node.js 24.18.0 或更新的 24.x，以便在只提供 Node 24 的托管平台上部署。\n\n# 管理面板（Dice-Next-WebUI 仓；构建产物 dist/ 由后端托管、被打包脚本收集）\ncd Dice-Next-WebUI && npm install && npm run build   # 或 npm run dev 本地开发\n\n# 文档站（Dice-Next-Doc 仓；启用死链检查，改动后建议本地过一遍 build）\ncd Dice-Next-Doc && npm install\nnpm run docs:dev      # 本地预览\nnpm run docs:build    # 构建（含死链检查）\n\n前端改动还应执行 npm test 与 npm run lint，不要只根据开发服务器能打开判断成功。安装为应用使用相对地址的清单、图标，以及只处理页面导航、不缓存任何内容的 public/sw.js（仅在 HTTPS / localhost 的生产构建中注册）；不要在其中加入 API 或资源缓存。",
+"text": "前端管理面板与文档站是独立仓库，各自用 npm 构建：\n\n使用 Node.js 26.15.1 或更新的 26.x 安全版本。CI 跟随 26.x 并开启\ncheck-latest: true，构建前检查最低安全版本、记录实际版本；不会自动跨到 27。\n文档站另外接受 Node.js 24.18.0 或更新的 24.x，以便在只提供 Node 24 的托管平台上部署。\n\n# 管理面板（Dice-Next-WebUI 仓；构建产物 dist/ 由后端托管、被打包脚本收集）\ncd Dice-Next-WebUI && npm install && npm run build   # 或 npm run dev 本地开发\n\n# 文档站（Dice-Next-Doc 仓；启用死链检查，改动后建议本地过一遍 build）\ncd Dice-Next-Doc && npm install\nnpm run docs:dev      # 本地预览\nnpm run docs:build    # 构建（含死链检查）\n\n前端改动还应执行 npm test 与 npm run lint，不要只根据开发服务器能打开判断成功。安装为应用使用相对地址的清单、图标，以及只处理页面导航、不缓存任何内容的 public/sw.js（仅在 HTTPS / localhost 的生产构建中注册）；不要在其中加入 API 或资源缓存。",
 "section": "开发",
 "id": "doc75"
 },

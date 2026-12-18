@@ -1,5 +1,5 @@
 // CI follows the latest Node 26 release, but must never accept an old cached
-// runtime below the October 2026 security release. Keep this dependency-free.
+// runtime below the December 2026 security release. Keep this dependency-free.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
