@@ -63,6 +63,9 @@ public:
         adapter->onEvent([this](const BotEvent& ev) {
             routeEvent(ev);
         });
+        adapter->onOutgoing([this](const Message& msg) {
+            routeOutgoing(msg);
+        });
         DICE_LOG_INFO("已注册适配器「{}」（{}）。", adapter->name(), adapter->id());
     }
 
@@ -233,6 +236,20 @@ public:
     /// Register a message handler (called for every incoming message)
     void onMessage(IAdapter::MessageCallback handler) {
         messageHandlers_.push_back(std::move(handler));
+    }
+
+    /// Confirmed outgoing messages, with the same public ids as inbound ones.
+    void onOutgoing(IAdapter::MessageCallback handler) {
+        outgoingHandlers_.push_back(std::move(handler));
+    }
+
+    void routeOutgoing(const Message& msg) {
+        Message routed = msg;
+        normalizeIdentity(routed);
+        for (auto& handler : outgoingHandlers_) {
+            try { handler(routed); }
+            catch (...) { DICE_LOG_EXCEPTION("出站消息记录未完成；适配器 " + routed.adapterId); }
+        }
     }
 
     /// Route an incoming non-message event to all event handlers.
@@ -504,6 +521,7 @@ private:
     Database& db_;
     std::map<std::string, AdapterPtr> adapters_;
     std::vector<IAdapter::MessageCallback> messageHandlers_;
+    std::vector<IAdapter::MessageCallback> outgoingHandlers_;
     std::vector<IAdapter::EventCallback> eventHandlers_;
     RequestEventDedupe requestDedupe_;
     mutable std::mutex mutex_;

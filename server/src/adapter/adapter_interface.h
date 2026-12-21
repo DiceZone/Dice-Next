@@ -291,6 +291,12 @@ public:
     using EventCallback = std::function<void(const BotEvent&)>;
     virtual void onEvent(EventCallback /*cb*/) {}
 
+    /// Messages this program sent that the platform has confirmed, for the
+    /// chat window (fromSelf = true). Only adapters whose recordsOutgoing() is
+    /// true report them; for the others the callers record what they send.
+    virtual void onOutgoing(MessageCallback /*cb*/) {}
+    virtual bool recordsOutgoing() const { return false; }
+
     /// Approve/deny a pending friend request (by its flag). Default no-op.
     virtual void setFriendRequest(const std::string& /*flag*/, bool /*approve*/,
                                   const std::string& /*remark*/ = "") {}

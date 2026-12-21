@@ -6663,10 +6663,17 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             });
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Post});
+    // One panel send, reported once, or twice when the platform is slow: first
+    // pending, then the outcome.  recorded = the adapter writes the chat window
+    // itself once the platform confirms (OneBot), so the route must not.
+    struct PanelOutcome {
+        std::string displayed, messageId, error;
+        bool pending = false, unconfirmed = false, recorded = false;
+    };
     auto sendPanelMessage = [](const AdapterPtr& adapter, const std::string& target,
                                MessageType type, const std::string& text,
                                const std::string& replyTo,
-                               std::function<void(std::string, std::string, std::string)> complete) {
+                               std::function<void(const PanelOutcome&)> complete) {
         if (!replyTo.empty() && !adapter->supportsMessageReply()) throw std::invalid_argument("adapter does not support message replies");
         if (replyTo.size() > 256 || replyTo.find_first_of("[]&, \t\r\n") != std::string::npos)
             throw std::invalid_argument("invalid reply message ID");
@@ -6680,30 +6687,101 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         original.extra = {{"__identity_native_target", target}, {"__panel_reply_to", replyTo}};
         auto displayed = replyTo.empty() ? text : "[CQ:reply,id=" + replyTo + "]" + text;
         if (auto onebot = std::dynamic_pointer_cast<OneBotV11Adapter>(adapter)) {
+            const bool recorded = onebot->recordsOutgoing();
             onebot->sendPanelMessage(std::move(original), text,
-                [complete = std::move(complete), displayed = std::move(displayed)](std::string id, std::string error) mutable {
-                    complete(std::move(displayed), std::move(id), std::move(error));
+                [complete = std::move(complete), displayed = std::move(displayed), recorded](
+                        const OneBotV11Adapter::PanelSendResult& result) {
+                    PanelOutcome outcome;
+                    outcome.displayed = displayed;
+                    outcome.messageId = result.messageId;
+                    outcome.error = result.error;
+                    outcome.pending = result.pending;
+                    outcome.unconfirmed = result.unconfirmed;
+                    outcome.recorded = recorded;
+                    complete(outcome);
                 });
             return;
         }
         if (auto official = std::dynamic_pointer_cast<QQOfficialAdapter>(adapter)) {
             if (official->sendPanelGroupText(original, text, [complete, displayed](J result) mutable {
+                PanelOutcome outcome;
                 if (!result.value("ok", false)) {
-                    complete({}, {}, result.value("message", std::string("QQ Official send failed")));
-                    return;
+                    outcome.error = result.value("message", std::string("QQ Official send failed"));
+                } else {
+                    outcome.displayed = displayed;
+                    outcome.messageId = qqprotocol::text(result["data"], "id");
                 }
-                complete(std::move(displayed), qqprotocol::text(result["data"], "id"), {});
+                complete(outcome);
             })) return;
         }
         if (!replyTo.empty()) adapter->sendReply(original, text);
         else if (type == MessageType::kGroup) adapter->sendGroupMessage(target, text);
         else adapter->sendPrivateMessage(target, text);
-        complete(std::move(displayed), {}, {});
+        PanelOutcome outcome;
+        outcome.displayed = std::move(displayed);
+        complete(outcome);
     };
+
+    // Panel sends still awaiting confirmation when the route answered. The
+    // panel asks GET /api/chat/outgoing/{ref} until there is an outcome.
+    struct PanelSendStatus { std::string state, messageId, error; int64_t at = 0; };
+    static std::mutex panelSendMutex;
+    static std::map<std::string, PanelSendStatus> panelSends;
+    auto setPanelSend = [](const std::string& ref, PanelSendStatus status) {
+        status.at = static_cast<int64_t>(std::time(nullptr));
+        std::lock_guard lock(panelSendMutex);
+        for (auto it = panelSends.begin(); it != panelSends.end();)
+            it = status.at - it->second.at > 900 ? panelSends.erase(it) : std::next(it);
+        panelSends[ref] = std::move(status);
+    };
+    // Wraps a send route's reply: answers the request once, and records the
+    // outcome of a send it answered as pending.
+    struct PanelReply { std::mutex mutex; bool answered = false; std::string ref; CB cb; };
+    auto answerPanel = [setPanelSend](const std::shared_ptr<PanelReply>& reply, const PanelOutcome& outcome,
+                                      const std::function<void()>& record) {
+        std::unique_lock lock(reply->mutex);
+        if (reply->answered) {
+            if (reply->ref.empty()) return;
+            const auto ref = reply->ref;
+            lock.unlock();
+            setPanelSend(ref, {outcome.error.empty() ? "sent" : (outcome.unconfirmed ? "unconfirmed" : "failed"),
+                               outcome.messageId, outcome.error});
+            if (outcome.error.empty() && !outcome.recorded) record();
+            return;
+        }
+        reply->answered = true;
+        auto cb = std::move(reply->cb);
+        if (!outcome.error.empty()) {
+            lock.unlock();
+            jsonReply(fail(outcome.error), std::move(cb));
+            return;
+        }
+        if (outcome.pending) {
+            reply->ref = drogon::utils::getUuid();
+            const auto ref = reply->ref;
+            lock.unlock();
+            setPanelSend(ref, {"pending", {}, {}});
+            jsonReply(ok(J{{"pending", true}, {"ref", ref}}), std::move(cb));
+            return;
+        }
+        lock.unlock();
+        if (!outcome.recorded) record();
+        jsonReply(ok(J{{"msgId", outcome.messageId}}), std::move(cb));
+    };
+    app.registerHandler("/api/chat/outgoing/{1}",
+        [](Req, CB&& cb, const std::string& ref) {
+        PanelSendStatus status{"unknown", {}, {}, 0};
+        {
+            std::lock_guard lock(panelSendMutex);
+            const auto found = panelSends.find(ref);
+            if (found != panelSends.end()) status = found->second;
+        }
+        jsonReply(ok(J{{"state", status.state}, {"msgId", status.messageId}, {"error", status.error}}), std::move(cb));
+    }, {drogon::Get});
 
     // GET/POST /api/groups/{platform}/{groupId}/messages — simulated chat window.
     app.registerHandler("/api/groups/{1}/{2}/messages",
-        [&adapterMgr, &db, &cfg, &cmdRouter, sendPanelMessage](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
+        [&adapterMgr, &db, &cfg, &cmdRouter, sendPanelMessage, answerPanel](Req req, CB&& cb, const std::string& plat, const std::string& gid) {
         try {
             std::string key = plat + ":" + gid;
             if (req->method() == drogon::Post) {
@@ -6728,21 +6806,23 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     jsonReply(fail("selected adapter is not bound to this group"), std::move(cb));
                     return;
                 }
+                auto reply = std::make_shared<PanelReply>();
+                reply->cb = std::move(cb);
                 sendPanelMessage(a, targetId, MessageType::kGroup, text, j.value("replyTo", std::string()),
-                    [cb, a, key, plat, gid, &db, &cfg, &cmdRouter](std::string displayed, std::string id, std::string error) mutable {
-                        if (!error.empty()) { jsonReply(fail(error), std::move(cb)); return; }
-                        const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
-                        GroupChatLog::instance().add(key, me, a->getLoginId(), displayed, true, id, a->id());
-                        if (auto* cst = chat_persistence::enabledFor(cfg, cmdRouter, plat, a->id(), gid)
-                                ? db.getChatStorage() : nullptr) {
-                            try {
-                                ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = gid;
-                                r.msgId = id; r.userId = a->getLoginId(); r.sender = me; r.content = displayed;
-                                r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
-                                cst->insert(r);
-                            } catch (...) {}
-                        }
-                        jsonReply(ok(nullptr), std::move(cb));
+                    [reply, answerPanel, a, key, plat, gid, &db, &cfg, &cmdRouter](const PanelOutcome& outcome) {
+                        answerPanel(reply, outcome, [&] {
+                            const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
+                            GroupChatLog::instance().add(key, me, a->getLoginId(), outcome.displayed, true, outcome.messageId, a->id());
+                            if (auto* cst = chat_persistence::enabledFor(cfg, cmdRouter, plat, a->id(), gid)
+                                    ? db.getChatStorage() : nullptr) {
+                                try {
+                                    ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = gid;
+                                    r.msgId = outcome.messageId; r.userId = a->getLoginId(); r.sender = me; r.content = outcome.displayed;
+                                    r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
+                                    cst->insert(r);
+                                } catch (...) {}
+                            }
+                        });
                     });
             } else {
                 jsonReply(ok(chat_history::read(db, plat, gid,
@@ -6755,7 +6835,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     // 玩家详情里的私聊模拟聊天。复用群聊的 chat.db 行格式，但用
     // private:<用户号> 作用域区分每一位玩家；发送走适配器的私聊接口。
     app.registerHandler("/api/players/{1}/{2}/messages",
-        [&adapterMgr, &db, &cfg, sendPanelMessage](Req req, CB&& cb, const std::string& plat, const std::string& uid) {
+        [&adapterMgr, &db, &cfg, sendPanelMessage, answerPanel](Req req, CB&& cb, const std::string& plat, const std::string& uid) {
         try {
             const std::string scope = "private:" + uid;
             if (req->method() == drogon::Post) {
@@ -6777,21 +6857,23 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     jsonReply(fail("selected adapter is not bound to this user"), std::move(cb));
                     return;
                 }
+                auto reply = std::make_shared<PanelReply>();
+                reply->cb = std::move(cb);
                 sendPanelMessage(a, targetId, MessageType::kPrivate, text, j.value("replyTo", std::string()),
-                    [cb, a, plat, scope, &db, &cfg](std::string displayed, std::string id, std::string error) mutable {
-                        if (!error.empty()) { jsonReply(fail(error), std::move(cb)); return; }
-                        const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
-                        GroupChatLog::instance().add(plat + ":" + scope, me, a->getLoginId(), displayed, true, id, a->id());
-                        if (auto* cst = chat_persistence::configured(cfg, plat, a->id()) ? db.getChatStorage() : nullptr) {
-                            try {
-                                ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = scope;
-                                r.userId = a->getLoginId();
-                                r.sender = me;
-                                r.content = displayed; r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
-                                cst->insert(r);
-                            } catch (...) {}
-                        }
-                        jsonReply(ok(nullptr), std::move(cb));
+                    [reply, answerPanel, a, plat, scope, &db, &cfg](const PanelOutcome& outcome) {
+                        answerPanel(reply, outcome, [&] {
+                            const auto me = a->getLoginName().empty() ? std::string("\xe9\xaa\xb0\xe5\xa8\x98") : a->getLoginName();
+                            GroupChatLog::instance().add(plat + ":" + scope, me, a->getLoginId(), outcome.displayed, true, outcome.messageId, a->id());
+                            if (auto* cst = chat_persistence::configured(cfg, plat, a->id()) ? db.getChatStorage() : nullptr) {
+                                try {
+                                    ChatMsgRow r; r.platform = plat; r.adapterId = a->id(); r.groupId = scope;
+                                    r.msgId = outcome.messageId; r.userId = a->getLoginId();
+                                    r.sender = me;
+                                    r.content = outcome.displayed; r.self = 1; r.time = static_cast<int64_t>(std::time(nullptr));
+                                    cst->insert(r);
+                                } catch (...) {}
+                            }
+                        });
                     });
             } else {
                 jsonReply(ok(chat_history::read(db, plat, scope,

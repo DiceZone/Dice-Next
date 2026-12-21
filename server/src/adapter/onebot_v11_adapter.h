@@ -20,7 +20,8 @@
 #include "../common/logger.h"
 #include "../common/markdown.h"
 #include "../service/image_send.h"   // 发送期图片码解析
-#include "self_echo_filter.h"        // 自回声去重 + 跨骰防环护栏
+#include "self_echo_filter.h"        // 跨骰防环护栏 + 回声文字归一化
+#include "outgoing_tracker.h"         // 出站确认 + 本号副本识别
 
 #include <drogon/WebSocketClient.h>
 #include <drogon/HttpAppFramework.h>  // for drogon::app()
@@ -143,14 +144,13 @@ public:
 
     // ─── Send Messages ───────────────────────────────────────
 
-    // 跨骰：出站预处理——跨骰护栏（开头是指令→插零宽空格）+ 登记自回声去重。
-    std::string prepOutgoing(const std::string& target, const std::string& text,
+    // 跨骰：出站预处理——跨骰护栏（开头是指令→插零宽空格）。本号副本由
+    // sendOneBotAction 提交时登记到 tracker_，按平台确认识别。
+    std::string prepOutgoing(const std::string& /*target*/, const std::string& text,
                              ContentFormat format = ContentFormat::kPlainText) {
         // Never guess from user text. Only explicitly-marked Markdown is
         // downgraded; legacy plugin/custom text remains byte-for-byte literal.
-        std::string out = guardCrossBot(format == ContentFormat::kMarkdown ? markdown::toPlainText(text) : text);
-        SelfEchoFilter::instance().mark(platform() + ":" + target, normalizeEcho(out));
-        return out;
+        return guardCrossBot(format == ContentFormat::kMarkdown ? markdown::toPlainText(text) : text);
     }
 
     void sendMessage(const Message& msg) override {
@@ -189,8 +189,16 @@ public:
         submitReply(original, replyText, format);
     }
 
-    // Panel sends wait for the message ID so their history entry can also be quoted.
-    using PanelSendCallback = std::function<void(std::string, std::string)>;
+    // Panel sends wait for the platform's confirmation and its message ID. When
+    // it is slow, the callback first reports pending = true, then once more with
+    // the outcome (sent, refused, or still unconfirmed after two minutes).
+    struct PanelSendResult {
+        std::string messageId;
+        std::string error;
+        bool pending = false;
+        bool unconfirmed = false;
+    };
+    using PanelSendCallback = std::function<void(const PanelSendResult&)>;
     void sendPanelMessage(Message original, std::string text, PanelSendCallback done) {
         if (original.id.empty()) {
             submitPanelMessage(original, text, false, std::move(done));
@@ -207,10 +215,10 @@ public:
              done = std::move(done)](const json& data, bool accepted) mutable {
                 auto self = weak.lock();
                 if (!self || self->stopping_ || !self->isConnected()) {
-                    done({}, "OneBot is disconnected");
+                    done({{}, "OneBot is disconnected"});
                 } else if (!accepted || !data.is_object() || !data.contains("message") ||
                            !matchesReplyTarget(original, data)) {
-                    done({}, "OneBot could not resolve the original message in this conversation");
+                    done({{}, "OneBot could not resolve the original message in this conversation"});
                 } else {
                     self->submitPanelMessage(original, text, data["message"].is_string(), std::move(done));
                 }
@@ -253,30 +261,44 @@ private:
             const bool group = original.type == MessageType::kGroup;
             params[group ? "group_id" : "user_id"] = parseId(original.targetId);
         } catch (const std::exception& error) {
-            done({}, error.what());
+            done({{}, error.what()});
             return;
         }
-        // The panel client gives up after 15 s for text and 60 s with images, so
-        // answer before that. A send that is merely slow to be acknowledged
-        // (managed openopq signs and uploads first) has nearly always gone out:
-        // record it without a message ID instead of reporting a failure the
-        // user would "fix" by sending it twice.
-        const bool withImage = params.dump().find("\"image\"") != std::string::npos ||
-                               params.dump().find("[CQ:image") != std::string::npos;
-        const double wait = withImage ? 50.0 : 12.0;
-        const auto target = original.targetId;
-        requestPanelAction(original.type == MessageType::kGroup ? "send_group_msg" : "send_private_msg",
-            params, [done = std::move(done), wait, target, name = this->name()](const json& data, bool accepted) {
-                if (accepted) { done(data.is_object() ? jsonField(data, "message_id") : "", {}); return; }
-                if (data.is_object() && data.value("__panel_timeout", false)) {
-                    DICE_LOG_WARN("OneBotV11「{}」发往 {} 的面板消息 {} 秒内未收到确认，按已送出记录", name, target, wait);
-                    done({}, {});
-                    return;
-                }
-                if (data.is_object() && data.contains("__panel_rejected") && data["__panel_rejected"].is_string())
-                    done({}, data["__panel_rejected"].get<std::string>());
-                else done({}, "OneBot is disconnected");
-            }, wait);
+        // Answer the panel before its own request timeout (15 s for text, 60 s
+        // with images): a managed openopq signs and uploads before the platform
+        // acknowledges. Past that the panel shows "confirming" and asks again;
+        // the tracker still takes the late answer or the platform's copy.
+        const auto dumped = params.dump();
+        const bool withImage = dumped.find("\"image\"") != std::string::npos ||
+                               dumped.find("[CQ:image") != std::string::npos;
+        struct Wait { std::mutex mutex; bool answered = false; PanelSendCallback done; };
+        auto wait = std::make_shared<Wait>();
+        wait->done = std::move(done);
+        auto notify = [wait](OutgoingTracker::Outcome outcome, const std::string& id, const std::string& error) {
+            PanelSendResult result;
+            result.messageId = id;
+            if (outcome == OutgoingTracker::Outcome::kFailed) result.error = error.empty() ? "平台拒绝发送" : error;
+            if (outcome == OutgoingTracker::Outcome::kUnconfirmed) {
+                result.unconfirmed = true;
+                result.error = "平台两分钟内没有确认这条消息，无法确定是否已送达";
+            }
+            { std::lock_guard lock(wait->mutex); wait->answered = true; }
+            wait->done(result);
+        };
+        const auto action = original.type == MessageType::kGroup ? "send_group_msg" : "send_private_msg";
+        bool submitted = false;
+        try { submitted = sendOneBotAction(action, params, "", std::move(notify)); }
+        catch (const std::exception& error) { wait->done({{}, error.what()}); return; }
+        if (!submitted) { wait->done({{}, "OneBot is disconnected"}); return; }
+        drogon::app().getLoop()->runAfter(withImage ? 50.0 : 12.0, [wait] {
+            {
+                std::lock_guard lock(wait->mutex);
+                if (wait->answered) return;
+            }
+            PanelSendResult result;
+            result.pending = true;
+            wait->done(result);
+        });
     }
 
     static bool matchesReplyTarget(const Message& original, const json& data) {
@@ -341,6 +363,12 @@ public:
     void onEvent(EventCallback cb) override {
         eventCallbacks_.push_back(std::move(cb));
     }
+
+    void onOutgoing(MessageCallback cb) override {
+        std::lock_guard lock(outgoingCallbackMutex_);
+        outgoingCallbacks_.push_back(std::move(cb));
+    }
+    bool recordsOutgoing() const override { return true; }
 
     void setFriendRequest(const std::string& flag, bool approve,
                           const std::string& remark = "") override {
@@ -995,8 +1023,167 @@ private:
 
     // ─── OneBot v11 Protocol ─────────────────────────────────
 
+    static int64_t nowSeconds() { return static_cast<int64_t>(std::time(nullptr)); }
+
+    // 回声比对用的文字：只取文本段（CQ 码、@、图片都不算），去掉跨骰护栏的零宽空格。
+    // 发出与收到两侧都用它，避免 CQ 转义（&amp;）或协议端对文本的处理不同造成认不出。
+    static std::string echoText(const json& message) {
+        std::string text;
+        if (message.is_array()) {
+            for (const auto& segment : message)
+                if (segment.is_object() && segment.value("type", std::string()) == "text" &&
+                    segment.contains("data") && segment["data"].is_object() &&
+                    segment["data"].contains("text") && segment["data"]["text"].is_string())
+                    text += segment["data"]["text"].get<std::string>();
+        } else if (message.is_string()) {
+            const auto& cq = message.get_ref<const std::string&>();
+            std::string plain;
+            for (size_t i = 0; i < cq.size();) {
+                if (cq.compare(i, 4, "[CQ:") == 0) {
+                    const auto end = cq.find(']', i);
+                    if (end != std::string::npos) { i = end + 1; continue; }
+                }
+                plain += cq[i++];
+            }
+            text = cqUnescape(plain);
+        }
+        std::string out;
+        out.reserve(text.size());
+        for (size_t i = 0; i < text.size();) {
+            if (text.compare(i, 3, "\xE2\x80\x8B") == 0) { i += 3; continue; }
+            out += text[i++];
+        }
+        return normalizeEcho(out);
+    }
+
+    static int imageCount(const json& message) {
+        int count = 0;
+        if (message.is_array()) {
+            for (const auto& segment : message)
+                if (segment.is_object() && segment.value("type", std::string()) == "image") ++count;
+        } else if (message.is_string()) {
+            const auto& cq = message.get_ref<const std::string&>();
+            for (auto at = cq.find("[CQ:image"); at != std::string::npos; at = cq.find("[CQ:image", at + 1)) ++count;
+        }
+        return count;
+    }
+
+    // 聊天窗口里显示的原文：CQ 码形式，去掉跨骰护栏插的零宽空格。
+    static std::string recordedContent(const json& message) {
+        std::string cq;
+        if (message.is_string()) {
+            cq = message.get<std::string>();
+        } else if (message.is_array()) {
+            for (const auto& segment : message) {
+                if (!segment.is_object()) continue;
+                const auto type = segment.value("type", std::string());
+                const json data = segment.contains("data") && segment["data"].is_object() ? segment["data"] : json::object();
+                if (type == "text") {
+                    if (data.contains("text") && data["text"].is_string()) cq += cqEscape(data["text"].get<std::string>(), false);
+                    continue;
+                }
+                cq += "[CQ:" + type;
+                for (const auto& [key, value] : data.items())
+                    cq += "," + key + "=" + cqEscape(value.is_string() ? value.get<std::string>() : value.dump(), true);
+                cq += ']';
+            }
+        }
+        static const std::string kGuard = "\xE2\x80\x8B";
+        for (auto at = cq.find(kGuard); at != std::string::npos; at = cq.find(kGuard, at)) {
+            const auto next = cq.substr(at + kGuard.size(), 3);
+            const bool guardsPrefix = !next.empty() && (next[0] == '.' || next[0] == '!' || next[0] == '/'
+                || next == "\xE3\x80\x82" || next == "\xEF\xBC\x81" || next == "\xEF\xBC\x8F");
+            if (guardsPrefix) cq.erase(at, kGuard.size());
+            else at += kGuard.size();
+        }
+        return cq;
+    }
+
+    bool trackSend(const std::string& requestId, const std::string& action, const json& params,
+                   OutgoingTracker::Notify notify) {
+        if (action != "send_group_msg" && action != "send_private_msg" && action != "send_msg") return false;
+        if (!params.is_object() || !params.contains("message")) return false;
+        const auto type = params.value("message_type", std::string());
+        const bool group = action == "send_group_msg" || type == "group" ||
+            (action == "send_msg" && type.empty() && params.contains("group_id"));
+        const auto target = jsonField(params, group ? "group_id" : "user_id");
+        if (target.empty() || target == "0") return false;
+        const auto& message = params["message"];
+        OutgoingTracker::Send send;
+        send.scope = (group ? "g:" : "p:") + target;
+        send.text = echoText(message);
+        send.images = imageCount(message);
+        send.notify = std::move(notify);
+        auto& record = send.record;
+        record.type = group ? MessageType::kGroup : MessageType::kPrivate;
+        record.platform = platform();
+        record.adapterId = id_;
+        record.fromSelf = true;
+        record.selfId = getLoginId();
+        record.senderId = record.selfId;
+        record.senderName = getLoginName();
+        if (record.senderName.empty()) record.senderName = "\xe9\xaa\xb0\xe5\xa8\x98";  // 骰娘
+        record.targetId = target;
+        record.rawContent = recordedContent(message);
+        record.content = record.rawContent;
+        record.timestamp = nowSeconds();
+        tracker_.submit(requestId, std::move(send), nowSeconds());
+        startTrackerSweep();
+        return true;
+    }
+
+    void startTrackerSweep() {
+        bool expected = false;
+        if (!trackerSweepStarted_.compare_exchange_strong(expected, true)) return;
+        drogon::app().getLoop()->runEvery(10.0, [weak = weak_from_this()] {
+            if (auto self = weak.lock()) self->dispatchTracked(self->tracker_.sweep(nowSeconds()));
+        });
+    }
+
+    void dispatchTracked(std::vector<OutgoingTracker::Event> events) {
+        for (auto& event : events) {
+            if (event.outcome == OutgoingTracker::Outcome::kUnconfirmed)
+                DICE_LOG_WARN("OneBotV11「{}」发往 {} 的消息两分钟内没有收到平台确认，可能没有送达。",
+                              this->name(), event.record.targetId);
+            if (event.recordIt) {
+                std::vector<MessageCallback> callbacks;
+                { std::lock_guard lock(outgoingCallbackMutex_); callbacks = outgoingCallbacks_; }
+                for (auto& callback : callbacks) {
+                    try { callback(event.record); }
+                    catch (...) { DICE_LOG_EXCEPTION("OneBotV11 outgoing message record"); }
+                }
+            }
+            if (event.notify) {
+                try { event.notify(event.outcome, event.messageId, event.error); }
+                catch (...) { DICE_LOG_EXCEPTION("OneBotV11 panel send notification"); }
+            }
+        }
+    }
+
+    // 协议端读不到本地图片时改用 base64 重发，沿用原登记；重发提交不了就按原失败处理。
+    bool retryLocalImageSend(const std::string& echo) {
+        PendingImageSend pending;
+        {
+            std::lock_guard<std::mutex> lk(dataMutex_);
+            auto it = pendingImageSends_.find(echo);
+            if (it == pendingImageSends_.end()) return false;
+            pending = it->second;
+            pendingImageSends_.erase(it);
+        }
+        if (!pending.params.contains("message") || !imgsend::rewriteLocalImagesToBase64(pending.params["message"]))
+            return false;
+        DICE_LOG_INFO("OneBotV11 '{}': local image send failed, retrying via base64", this->name());
+        const auto retry = "imgb64:" + std::to_string(++echoSeq_);
+        tracker_.retried(echo, retry);
+        bool submitted = false;
+        try { submitted = sendOneBotAction(pending.action, pending.params, retry, {}, false); } catch (...) {}
+        if (!submitted) tracker_.retried(retry, echo);
+        return submitted;
+    }
+
     bool sendOneBotAction(const std::string& action, const json& params,
-                          const std::string& echo = "") {
+                          const std::string& echo = "", OutgoingTracker::Notify notify = {},
+                          bool track = true) {
         if ((action == "send_private_msg" && (!params.contains("user_id") || !OneBotAccountIdentity::validId(params["user_id"])))
             || (action == "send_group_msg" && (!params.contains("group_id") || !OneBotAccountIdentity::validId(params["group_id"])))) {
             DICE_LOG_WARN("OneBotV11「{}」发送目标无效，未提交平台请求 {}。", this->name(), action);
@@ -1020,6 +1207,8 @@ private:
         }
         req["echo"] = requestEcho.empty() ? std::to_string(++echoSeq_) : requestEcho;
         const auto requestId = req["echo"].get<std::string>();
+        const bool tracked = track && trackSend(requestId, action, params, std::move(notify));
+        auto untrack = [&] { if (tracked) tracker_.cancel(requestId); };
         if (outgoing) {
             std::lock_guard lock(outboundLogMutex_);
             // No unbounded map when a protocol peer omits send responses.
@@ -1029,6 +1218,7 @@ private:
         try {
             if (mode_ == "reverse_ws") {
                 if (!sendRevWsFrame(dumpJsonUtf8Safe(req))) {
+                    untrack();
                     if (outgoing) outgoing->failed("反向 WS 客户端已断开，没有提交发送");
                     std::lock_guard lock(outboundLogMutex_); pendingOutboundLogs_.erase(requestId);
                     std::lock_guard lk(dataMutex_); pendingImageSends_.erase(requestId);
@@ -1037,6 +1227,7 @@ private:
             } else if (auto conn = wsClient_ ? wsClient_->getConnection() : nullptr; conn && conn->connected()) {
                 conn->send(dumpJsonUtf8Safe(req));
             } else {
+                untrack();
                 if (outgoing) outgoing->failed("平台连接不可用，没有提交发送");
                 std::lock_guard lock(outboundLogMutex_); pendingOutboundLogs_.erase(requestId);
                 std::lock_guard lk(dataMutex_); pendingImageSends_.erase(requestId);
@@ -1045,6 +1236,7 @@ private:
             if (outgoing) outgoing->submitted();
             return true;
         } catch (...) {
+            untrack();
             if (outgoing) outgoing->failed(describeException(std::current_exception()));
             std::lock_guard lock(outboundLogMutex_); pendingOutboundLogs_.erase(requestId);
             std::lock_guard lk(dataMutex_); pendingImageSends_.erase(requestId);
@@ -1260,12 +1452,17 @@ private:
                 msg.extra["raw"] = j;
                 // AdapterManager logs one normalized, readable inbound record.
 
-                // 自回声去重：若这是骰娘账号自身发出的消息（message_sent），且能在
-                // 近期「本程序主动发送」登记里匹配到 → 判为骰娘自己的回复的回声，直接丢弃，
-                // 不进管线（否则会无限自触发）；匹配不到才是操作者手打的自控指令，正常处理。
-                if (isSelf && SelfEchoFilter::instance().consume(
-                        platform() + ":" + msg.targetId, normalizeEcho(msg.content))) {
-                    return;
+                // 本号副本：骰娘账号自身的消息若是本程序发出、平台推回的那条 → 它也是
+                // 这条发送的确认；丢弃副本，不重复记录、不进管线（否则会无限自触发）。
+                // 认不出来的才是操作者在其他客户端手打的，照常记录或处理。
+                if (isSelf && (msg.type == MessageType::kGroup || msg.type == MessageType::kPrivate)) {
+                    std::vector<OutgoingTracker::Event> confirmed;
+                    const auto scope = (msg.type == MessageType::kGroup ? "g:" : "p:") + msg.targetId;
+                    if (tracker_.echo(scope, echoText(j["message"]), imageCount(j["message"]), msg.id,
+                                      nowSeconds(), confirmed)) {
+                        dispatchTracked(std::move(confirmed));
+                        return;
+                    }
                 }
                 // Notify registered callbacks (→ CommandRouter)
                 for (auto& cb : messageCallbacks_) {
@@ -1295,6 +1492,15 @@ private:
                         j.value("retcode", -1), j.value("message", j.value("wording", std::string("平台未提供具体原因")))));
                     else outgoing->accepted(d.is_object() ? jsonField(d, "message_id") : "");
                 }
+                if (tracker_.tracks(echo)) {
+                    // A local image the protocol peer could not read is sent again
+                    // as base64 under the same registration.
+                    if (!(failed && echo.starts_with("imglocal:") && retryLocalImageSend(echo)))
+                        dispatchTracked(tracker_.answered(echo, !failed, d.is_object() ? jsonField(d, "message_id") : "",
+                            fmt::format("平台拒绝发送（错误码 {}）：{}", j.value("retcode", -1),
+                                j.value("message", j.value("wording", std::string("平台未提供具体原因")))),
+                            nowSeconds()));
+                }
                 if (echo.starts_with("panel-chat:")) {
                     if (failed) {
                         // Keep the platform's reason so the panel can show why it was refused.
@@ -1322,17 +1528,9 @@ private:
                     return;  // handled (success → nothing more to do)
                 }
                 if (echo.rfind("imglocal:", 0) == 0) {
-                    PendingImageSend pending; bool have = false;
-                    {
-                        std::lock_guard<std::mutex> lk(dataMutex_);
-                        auto it = pendingImageSends_.find(echo);
-                        if (it != pendingImageSends_.end()) { pending = it->second; have = true; pendingImageSends_.erase(it); }
-                    }
-                    if (failed && have && pending.params.contains("message")
-                        && imgsend::rewriteLocalImagesToBase64(pending.params["message"])) {
-                        DICE_LOG_INFO("OneBotV11 '{}': local image send failed, retrying via base64", this->name());
-                        sendOneBotAction(pending.action, pending.params, "imgb64:" + std::to_string(++echoSeq_));
-                    }
+                    // Retried above when it failed; a stale entry is all that is left.
+                    std::lock_guard<std::mutex> lk(dataMutex_);
+                    pendingImageSends_.erase(echo);
                     return;
                 }
                 // 同步调用（invokeAction）的响应 → 兑现等待中的 promise。
@@ -2055,6 +2253,10 @@ private:
     std::string revFrag_;   // reassembled payload across fragmented (FIN=0) frames
     std::vector<MessageCallback> messageCallbacks_;
     std::vector<EventCallback> eventCallbacks_;
+    std::mutex outgoingCallbackMutex_;
+    std::vector<MessageCallback> outgoingCallbacks_;
+    OutgoingTracker tracker_;
+    std::atomic<bool> trackerSweepStarted_{false};
     std::map<std::string, std::string> groupNames_;
     std::mutex groupLeaveMutex_;
     uint64_t groupLeaveGeneration_ = 0;

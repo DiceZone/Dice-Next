@@ -2030,8 +2030,11 @@ static int realMain(int argc, char* argv[]) {
             if (!reply.empty()) cmdRouter.recordBotReply(msg, reply, wholeRoom ? nlohmann::json() : commandInfo);
             // 模拟聊天窗 + chat.db 持久化（骰娘侧）。私聊使用稳定的
             // private:<用户号> 作用域，避免不同私聊混在旧的空 groupId 中。
-            if ((msg.type == dice::MessageType::kGroup && !msg.targetId.empty())
-                || (msg.type == dice::MessageType::kPrivate && !msg.senderId.empty())) {
+            // 会自己记录出站消息的适配器（OneBot）等平台确认后逐条记，这里不再写一份。
+            const auto replyAdapter = adapterMgr.getAdapter(msg.adapterId);
+            const bool adapterRecords = replyAdapter && replyAdapter->recordsOutgoing();
+            if (!adapterRecords && ((msg.type == dice::MessageType::kGroup && !msg.targetId.empty())
+                || (msg.type == dice::MessageType::kPrivate && !msg.senderId.empty()))) {
                 std::string chatScope = msg.type == dice::MessageType::kPrivate
                     ? "private:" + msg.senderId : msg.targetId;
                 std::string key = msg.platform + ":" + chatScope;
@@ -2603,6 +2606,11 @@ static int realMain(int argc, char* argv[]) {
     // OneBot 在接收线程投递查询响应。首次遇到只有账号的玩家时，让后台线程
     // 查询单个成员，再走同一条消息处理路径。超时、查询失败或队列满仍照常处理。
     auto memberLookups = std::make_shared<dice::BoundedExecutor>(8);
+    // 平台确认送达的出站消息（定时任务、欢迎词、插件、指令回复、面板发送……）记入聊天窗口。
+    adapterMgr.onOutgoing([recordChatWindow](const dice::Message& msg) {
+        if ((msg.type == dice::MessageType::kGroup || msg.type == dice::MessageType::kPrivate) && !msg.targetId.empty())
+            recordChatWindow(msg);
+    });
     adapterMgr.onMessage([memberLookups, processMessage, recordChatWindow, &adapterMgr, &cmdRouter](const dice::Message& msg) {
         // 自响应关闭时骰娘账号在其他客户端发的消息：只进聊天窗口，不当指令处理。
         if (msg.recordOnly) {

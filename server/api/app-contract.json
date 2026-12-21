@@ -55,6 +55,7 @@
     {"path": "/api/causal/rules/{}", "methods": ["PUT", "DELETE"]},
     {"path": "/api/causal/rules/{}/toggle", "methods": ["POST"]},
     {"path": "/api/chat/images/{}", "methods": ["GET"]},
+    {"path": "/api/chat/outgoing/{}", "methods": ["GET"]},
     {"path": "/api/chat/recent", "methods": ["GET"]},
     {"path": "/api/commands", "methods": ["GET"]},
     {"path": "/api/counters", "methods": ["GET"]},
