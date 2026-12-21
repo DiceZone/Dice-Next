@@ -1739,7 +1739,64 @@ static int realMain(int argc, char* argv[]) {
     dice::aichat::ConversationTurns turns([](auto due, auto work) {
         return dice::aiwork::Worker::instance().postAt(due, std::move(work));
     });
-    auto processMessage = [&turns, &adapterMgr, &cmdRouter, &jsMod, &luaMod, &db, &configMgr, &engine, &cardDeck, &makeAiTool, &i18n, &deferredReplies, replyFallback, kbSearch](const dice::Message& msg) {
+    // 模拟聊天窗口：内存实时窗口 + chat.db（带 msgId，供撤回标注与保留期管理）。
+    // 普通入站消息和「只记录」的骰娘自身消息（在其他客户端发的）共用。
+    auto recordChatWindow = [&db, &configMgr, &cmdRouter](const dice::Message& msg) {
+        // 骰娘账号自己发的私聊，对话对象在 targetId（senderId 是骰娘自己）。
+        std::string chatScope = msg.type == dice::MessageType::kPrivate
+            ? "private:" + (msg.fromSelf ? msg.targetId : msg.senderId) : msg.targetId;
+        std::string key = msg.platform + ":" + chatScope;
+        // 喂 CQ 原文(msg.rawContent，含 [CQ:image,file=URL])给模拟聊天，前端据此渲染真图片；
+        // content 是去掉 CQ 的纯指令文本(无图)，rawContent 才保留图片链接。带 userId 作头像/标识。
+        std::string chatContent = !msg.rawContent.empty() ? msg.rawContent
+            : (msg.displayContent.empty() ? msg.content : msg.displayContent);
+        if (msg.extra.is_object()) {
+            const auto quote = msg.extra.find("quoted_message_id");
+            if (quote != msg.extra.end() && quote->is_string()) {
+                const auto& id = quote->get_ref<const std::string&>();
+                if (!id.empty() && id.find_first_of("[]&, \t\r\n") == std::string::npos &&
+                    dice::chat_history::replyId(chatContent).empty())
+                    chatContent.insert(0, "[CQ:reply,id=" + id + "]");
+            }
+        }
+        dice::GroupChatLog::instance().add(key,
+            msg.senderName.empty() ? msg.senderId : msg.senderName, msg.senderId,
+            chatContent, msg.fromSelf, msg.id, msg.adapterId);
+        // 骰娘回复/广播的模拟聊天与 chat.db 写入移到 finishReply（定稿后）。
+        // 保存聊天记录时同步持久化到 chat.db（带 msgId，供撤回标注与保留期管理）。
+        auto* chatStore = dice::chat_persistence::enabledFor(
+            configMgr, cmdRouter, msg.platform, msg.adapterId, chatScope) ? db.getChatStorage() : nullptr;
+        if (auto* cst = chatStore) {
+            try {
+                int64_t now = static_cast<int64_t>(std::time(nullptr));
+                dice::ChatMsgRow rin;
+                rin.platform = msg.platform; rin.adapterId = msg.adapterId; rin.groupId = chatScope; rin.msgId = msg.id;
+                rin.userId = msg.senderId;
+                // 群员显示群名片(群昵称)优先，其次 QQ 昵称，最后 QQ 号。
+                std::string sndCard = (msg.extra.contains("card") && msg.extra["card"].is_string())
+                                    ? msg.extra["card"].get<std::string>() : std::string();
+                rin.sender = !sndCard.empty() ? sndCard
+                           : (msg.senderName.empty() ? msg.senderId : msg.senderName);
+                rin.content = chatContent; rin.self = msg.fromSelf ? 1 : 0; rin.time = now;
+                int64_t inId = cst->insert(rin);
+                // 入站消息若含远端(NTQQ)图片，趁 rkey 新鲜后台下载到本地并
+                // 回写行内容为 /api/chat/images/<名>（避免网页直连 QQ 图床 400 裂开）。
+                if (inId > 0 && dice::chatimg::hasRemoteImage(chatContent)) {
+                    std::string cap = chatContent;
+                    std::thread([&db, inId, cap]() {
+                        try {
+                            std::string local = dice::chatimg::localize(cap);
+                            if (local == cap) return;
+                            if (auto* c = db.getChatStorage()) {
+                                auto row = c->get<dice::ChatMsgRow>(inId); row.content = local; c->update(row);
+                            }
+                        } catch (...) { DICE_LOG_EXCEPTION("chat image localization or database update"); }
+                    }).detach();
+                }
+            } catch (...) { DICE_LOG_EXCEPTION("incoming chat message database write"); }
+        }
+    };
+    auto processMessage = [&turns, &adapterMgr, &cmdRouter, &jsMod, &luaMod, &db, &configMgr, &engine, &cardDeck, &makeAiTool, &i18n, &deferredReplies, replyFallback, kbSearch, recordChatWindow](const dice::Message& msg) {
         dice::safe_template::Delay requestedDelay;
         dice::safe_template::DelayScope delayScope(&requestedDelay);
         dice::I18n::TemplateContextScope templateScope(
@@ -2462,58 +2519,7 @@ static int realMain(int argc, char* argv[]) {
         // Feed the web "模拟聊天" live window (incoming line + bot reply + broadcast).
         if ((msg.type == dice::MessageType::kGroup && !msg.targetId.empty())
             || (msg.type == dice::MessageType::kPrivate && !msg.senderId.empty())) {
-            std::string chatScope = msg.type == dice::MessageType::kPrivate
-                ? "private:" + msg.senderId : msg.targetId;
-            std::string key = msg.platform + ":" + chatScope;
-            // 喂 CQ 原文(msg.rawContent，含 [CQ:image,file=URL])给模拟聊天，前端据此渲染真图片；
-            // content 是去掉 CQ 的纯指令文本(无图)，rawContent 才保留图片链接。带 userId 作头像/标识。
-            std::string chatContent = !msg.rawContent.empty() ? msg.rawContent
-                : (msg.displayContent.empty() ? msg.content : msg.displayContent);
-            if (msg.extra.is_object()) {
-                const auto quote = msg.extra.find("quoted_message_id");
-                if (quote != msg.extra.end() && quote->is_string()) {
-                    const auto& id = quote->get_ref<const std::string&>();
-                    if (!id.empty() && id.find_first_of("[]&, \t\r\n") == std::string::npos &&
-                        dice::chat_history::replyId(chatContent).empty())
-                        chatContent.insert(0, "[CQ:reply,id=" + id + "]");
-                }
-            }
-            dice::GroupChatLog::instance().add(key,
-                msg.senderName.empty() ? msg.senderId : msg.senderName, msg.senderId,
-                chatContent, false, msg.id, msg.adapterId);
-            // 骰娘回复/广播的模拟聊天与 chat.db 写入移到 finishReply（定稿后）。
-            // 保存聊天记录时同步持久化到 chat.db（带 msgId，供撤回标注与保留期管理）。
-            auto* chatStore = dice::chat_persistence::enabledFor(
-                configMgr, cmdRouter, msg.platform, msg.adapterId, chatScope) ? db.getChatStorage() : nullptr;
-            if (auto* cst = chatStore) {
-                try {
-                    int64_t now = static_cast<int64_t>(std::time(nullptr));
-                    dice::ChatMsgRow rin;
-                    rin.platform = msg.platform; rin.adapterId = msg.adapterId; rin.groupId = chatScope; rin.msgId = msg.id;
-                    rin.userId = msg.senderId;
-                    // 群员显示群名片(群昵称)优先，其次 QQ 昵称，最后 QQ 号。
-                    std::string sndCard = (msg.extra.contains("card") && msg.extra["card"].is_string())
-                                        ? msg.extra["card"].get<std::string>() : std::string();
-                    rin.sender = !sndCard.empty() ? sndCard
-                               : (msg.senderName.empty() ? msg.senderId : msg.senderName);
-                    rin.content = chatContent; rin.self = 0; rin.time = now;
-                    int64_t inId = cst->insert(rin);
-                    // 入站消息若含远端(NTQQ)图片，趁 rkey 新鲜后台下载到本地并
-                    // 回写行内容为 /api/chat/images/<名>（避免网页直连 QQ 图床 400 裂开）。
-                    if (inId > 0 && dice::chatimg::hasRemoteImage(chatContent)) {
-                        std::string cap = chatContent;
-                        std::thread([&db, inId, cap]() {
-                            try {
-                                std::string local = dice::chatimg::localize(cap);
-                                if (local == cap) return;
-                                if (auto* c = db.getChatStorage()) {
-                                    auto row = c->get<dice::ChatMsgRow>(inId); row.content = local; c->update(row);
-                                }
-                            } catch (...) { DICE_LOG_EXCEPTION("chat image localization or database update"); }
-                        }).detach();
-                    }
-                } catch (...) { DICE_LOG_EXCEPTION("incoming chat message database write"); }
-            }
+            recordChatWindow(msg);
             // 阶段B/C：后台折叠 —— 存完消息后异步更新本群记忆（滚动摘要 + 抽取持久事实，
             // 攒够一批才真正调模型，天然限频）。放后台线程避免阻塞消息处理。默认全关。
             if ((dice::aimemory::shortEnabled(configMgr) || dice::aimemory::longEnabled(configMgr))
@@ -2597,7 +2603,14 @@ static int realMain(int argc, char* argv[]) {
     // OneBot 在接收线程投递查询响应。首次遇到只有账号的玩家时，让后台线程
     // 查询单个成员，再走同一条消息处理路径。超时、查询失败或队列满仍照常处理。
     auto memberLookups = std::make_shared<dice::BoundedExecutor>(8);
-    adapterMgr.onMessage([memberLookups, processMessage, &adapterMgr, &cmdRouter](const dice::Message& msg) {
+    adapterMgr.onMessage([memberLookups, processMessage, recordChatWindow, &adapterMgr, &cmdRouter](const dice::Message& msg) {
+        // 自响应关闭时骰娘账号在其他客户端发的消息：只进聊天窗口，不当指令处理。
+        if (msg.recordOnly) {
+            if ((msg.type == dice::MessageType::kGroup && !msg.targetId.empty())
+                || (msg.type == dice::MessageType::kPrivate && !msg.targetId.empty()))
+                recordChatWindow(msg);
+            return;
+        }
         const auto target = cmdRouter.unresolvedMentionTarget(msg);
         if (!target.empty()) {
             const auto adapter = adapterMgr.getAdapter(msg.adapterId);

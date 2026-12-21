@@ -220,7 +220,9 @@ public:
 private:
     using PanelActionCallback = std::function<void(const json&, bool)>;
 
-    void requestPanelAction(const std::string& action, const json& params, PanelActionCallback finish) {
+    // A reply that never arrives resolves with {"__panel_timeout": true}.
+    void requestPanelAction(const std::string& action, const json& params, PanelActionCallback finish,
+                            double timeoutSeconds = 5.0) {
         const auto echo = "panel-chat:" + std::to_string(++echoSeq_);
         {
             std::lock_guard lock(panelReplyMutex_);
@@ -235,8 +237,8 @@ private:
             resolvePanelReply(echo, nullptr, false);
             return;
         }
-        drogon::app().getLoop()->runAfter(5.0, [weak = weak_from_this(), echo] {
-            if (auto self = weak.lock()) self->resolvePanelReply(echo, nullptr, false);
+        drogon::app().getLoop()->runAfter(timeoutSeconds, [weak = weak_from_this(), echo] {
+            if (auto self = weak.lock()) self->resolvePanelReply(echo, json{{"__panel_timeout", true}}, false);
         });
     }
 
@@ -254,11 +256,27 @@ private:
             done({}, error.what());
             return;
         }
+        // The panel client gives up after 15 s for text and 60 s with images, so
+        // answer before that. A send that is merely slow to be acknowledged
+        // (managed openopq signs and uploads first) has nearly always gone out:
+        // record it without a message ID instead of reporting a failure the
+        // user would "fix" by sending it twice.
+        const bool withImage = params.dump().find("\"image\"") != std::string::npos ||
+                               params.dump().find("[CQ:image") != std::string::npos;
+        const double wait = withImage ? 50.0 : 12.0;
+        const auto target = original.targetId;
         requestPanelAction(original.type == MessageType::kGroup ? "send_group_msg" : "send_private_msg",
-            params, [done = std::move(done)](const json& data, bool accepted) {
-                if (accepted) done(data.is_object() ? jsonField(data, "message_id") : "", {});
-                else done({}, "OneBot did not confirm the message");
-            });
+            params, [done = std::move(done), wait, target, name = this->name()](const json& data, bool accepted) {
+                if (accepted) { done(data.is_object() ? jsonField(data, "message_id") : "", {}); return; }
+                if (data.is_object() && data.value("__panel_timeout", false)) {
+                    DICE_LOG_WARN("OneBotV11「{}」发往 {} 的面板消息 {} 秒内未收到确认，按已送出记录", name, target, wait);
+                    done({}, {});
+                    return;
+                }
+                if (data.is_object() && data.contains("__panel_rejected") && data["__panel_rejected"].is_string())
+                    done({}, data["__panel_rejected"].get<std::string>());
+                else done({}, "OneBot is disconnected");
+            }, wait);
     }
 
     static bool matchesReplyTarget(const Message& original, const json& data) {
@@ -1065,16 +1083,19 @@ private:
             std::string mUserId = jsonField(j, "user_id");
             bool isSelf = (postType == "message_sent")
                         || (postType == "message" && !mSelfId.empty() && mUserId == mSelfId);
-            if (isSelf && !s_respondSelf.load()
-                && (postType == "message" || postType == "message_sent")) {
-                // 自响应未开启 → 忽略自身消息（保持默认不自触发）。首次收到时打一条提示，
-                // 帮助区分「NapCat 未转发自身消息」（无此日志）与「开关未开」（有此日志）。
+            // 自响应未开启时，骰娘账号自身的消息不进指令管线（保持默认不自触发），
+            // 但操作者在手机等其他客户端发的消息仍要进聊天窗口，所以照常解析、只做记录。
+            const bool recordOnly = isSelf && !s_respondSelf.load();
+            if (recordOnly && (postType == "message" || postType == "message_sent")) {
+                // 首次收到时打一条提示，帮助区分「NapCat 未转发自身消息」（无此日志）与「开关未开」（有此日志）。
                 static std::atomic<bool> s_selfHintShown{false};
                 if (!s_selfHintShown.exchange(true))
-                    DICE_LOG_INFO("检测到骰娘账号自身消息——如需用骰娘账号自控，请在系统设置开启「自响应消息」");
-            } else if (postType == "message" || (isSelf && s_respondSelf.load())) {
+                    DICE_LOG_INFO("检测到骰娘账号自身消息——只记入聊天窗口；如需用骰娘账号自控，请在系统设置开启「自响应消息」");
+            }
+            if (postType == "message" || (isSelf && postType == "message_sent")) {
                 Message msg;
                 msg.fromSelf = isSelf;
+                msg.recordOnly = recordOnly;
                 // message_id / message_seq may arrive as an integer (NapCat) or a
                 // string depending on the OneBot implementation — handle both.
                 msg.id = jsonField(j, "message_id");
@@ -1275,7 +1296,13 @@ private:
                     else outgoing->accepted(d.is_object() ? jsonField(d, "message_id") : "");
                 }
                 if (echo.starts_with("panel-chat:")) {
-                    resolvePanelReply(echo, d, !failed);
+                    if (failed) {
+                        // Keep the platform's reason so the panel can show why it was refused.
+                        resolvePanelReply(echo, json{{"__panel_rejected", fmt::format("平台拒绝发送（错误码 {}）：{}",
+                            j.value("retcode", -1), j.value("message", j.value("wording", std::string("平台未提供具体原因"))))}}, false);
+                    } else {
+                        resolvePanelReply(echo, d, true);
+                    }
                     return;
                 }
                 // Group-file upload fallback: a local-path attempt (echo "ufup:*")

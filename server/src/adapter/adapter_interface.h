@@ -55,6 +55,7 @@ struct Message {
     MessageType type = MessageType::kGroup;
     int64_t timestamp = 0;
     bool fromSelf = false;    // 本消息由骰娘账号自身发出（post_type=message_sent，自控开关开启时才进管线）
+    bool recordOnly = false;  // 只记入聊天窗口、不进指令管线：自响应关闭时骰娘账号在其他客户端发的消息
     json extra;               // 平台特定附加数据（CQ码、附件等）
 
     void addMention(const std::string& user, const std::string& name) {
