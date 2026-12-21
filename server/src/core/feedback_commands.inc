@@ -23,6 +23,12 @@ static std::string feedbackLiteral(std::string text) {
     }
     return safe;
 }
+// 开发团队的修复通知按收件人的语言重写；其余消息原样（转成纯文字）显示。
+std::string feedbackMessageText(const Locale& loc, const json& ticket, const json& message) {
+    if (message.value("event", "") == "released" && !ticket.value("version", "").empty())
+        return i18n_.tr(loc, "feedback.released", {{"version", ticket.value("version", "")}});
+    return feedbackLiteral(message.value("text", ""));
+}
 std::optional<std::string> liveFeedback(const Message& msg, bool enabled) {
     const auto body = commandBody(msg.content);
     if (!body)
@@ -64,9 +70,11 @@ std::optional<std::string> liveFeedback(const Message& msg, bool enabled) {
     if (result.contains("confirm"))
         return tr("confirm", {{"code", result.at("confirm").get<std::string>()}});
     auto label = [&](const json& item) {
-        auto key = item.value("sync", "") == "failed"   ? "failed"
-                   : item.value("sync", "") == "queued" ? "queued"
-                                                        : item.value("status", "open");
+        const auto sync = item.value("sync", "");
+        if (sync == "rejected")
+            return "#" + item.value("id", "") + " · " +
+                   tr("rejected", {{"reason", tr(item.value("retryError", "unavailable"))}});
+        auto key = sync == "failed" ? "failed" : sync == "queued" ? "queued" : item.value("status", "open");
         return "#" + item.value("id", "") + " · " + tr(key);
     };
     if (result.contains("items")) {
@@ -79,7 +87,7 @@ std::optional<std::string> liveFeedback(const Message& msg, bool enabled) {
         std::string out = label(result);
         const auto& items = result["messages"];
         for (size_t i = items.size() > 6 ? items.size() - 6 : 0; i < items.size(); ++i)
-            out += "\n" + tr(items[i].value("role", "user")) + " · " + feedbackLiteral(items[i].value("text", ""));
+            out += "\n" + tr(items[i].value("role", "user")) + " · " + feedbackMessageText(loc, result, items[i]);
         return out;
     }
     return tr(result.value("sync", "") == "queued" ? "saved" : "done", {{"id", result.value("id", "")}});
@@ -107,7 +115,7 @@ void feedbackNotification(const json& d, bool owner) {
                                {"origin", info},
                                {"body", d.value("status", "") == "closed" && last.value("event", "") != "released"
                                             ? i18n_.tr(loc, "feedback.closed")
-                                            : feedbackLiteral(last.value("text", ""))}});
+                                            : feedbackMessageText(loc, d, last)}});
         pm.senderId = adapter->getLoginId();
         adapter->sendMessage(pm);
     };

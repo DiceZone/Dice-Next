@@ -669,7 +669,9 @@
     "missing": "Report not found",
     "unavailable": "Feedback is unavailable",
     "limit": "Thread limit reached",
-    "pending": "Wait for the last message to sync"
+    "pending": "Wait for the last message to sync",
+    "rejected": "Not delivered: {reason}",
+    "released": "Fixed in Dice!Next v{version}. Thank you for the report."
   },
   "send": {
     "empty": "What should I pass to the Master? Usage: .send <message>",

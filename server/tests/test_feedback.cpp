@@ -174,3 +174,76 @@ TEST(Feedback, RejectFloodingAndForeignOwners) {
                        {"attachments", J::array({{{"name", "a"}, {"type", "file"}, {"data", "AAAA"}}})}})["error"],
               J("invalid"));
 }
+
+TEST(Feedback, ServerRejectionStopsRetryingUntilManualRetry) {
+    using J = nlohmann::json;
+    dice::feedback::Center c;
+    int requests = 0;
+    c.open(":memory:", {}, [&](const auto&, const auto&, const J& form) -> J {
+        if (++requests == 1)
+            return {{"error", "size"}};
+        return {{"id", form.at("id")}, {"status", "open"}, {"messages", J::array({{{"role", "user"}, {"text", "body"}}})}};
+    });
+    auto id = c.panel({{"action", "submit"}, {"text", "body"}}).at("id").get<std::string>();
+    ASSERT_TRUE(c.syncOne());
+    auto detail = c.panel({{"action", "detail"}, {"id", id}});
+    ASSERT_EQ(detail.at("sync"), J("rejected"));
+    ASSERT_EQ(detail.at("retryError"), J("size"));
+    ASSERT_FALSE(c.syncOne()); // no automatic retry after a final answer
+    ASSERT_EQ(c.panel({{"action", "reply"}, {"id", id}, {"text", "more"}}).at("error"), J("size"));
+    c.panel({{"action", "retry"}, {"id", id}});
+    ASSERT_TRUE(c.syncOne());
+    ASSERT_EQ(c.panel({{"action", "detail"}, {"id", id}}).at("sync"), J("sent"));
+    ASSERT_EQ(requests, 2);
+}
+
+TEST(Feedback, RejectedReplyIsDroppedSoTheThreadStaysUsable) {
+    using J = nlohmann::json;
+    dice::feedback::Center c;
+    int requests = 0;
+    c.open(":memory:", {}, [&](const auto&, const auto&, const J& form) -> J {
+        ++requests;
+        if (form.value("action", "") == "reply")
+            return {{"error", "invalid"}};
+        return {{"id", form.value("id", std::string())}, {"status", "open"},
+                {"messages", J::array({{{"role", "user"}, {"text", "body"}}})}};
+    });
+    auto id = c.panel({{"action", "submit"}, {"text", "body"}}).at("id").get<std::string>();
+    ASSERT_TRUE(c.syncOne());
+    ASSERT_TRUE(c.panel({{"action", "reply"}, {"id", id}, {"text", "more"}}).contains("id"));
+    ASSERT_TRUE(c.syncOne());
+    auto detail = c.panel({{"action", "detail"}, {"id", id}});
+    ASSERT_EQ(detail.at("sync"), J("rejected"));
+    ASSERT_FALSE(c.syncOne());
+    ASSERT_TRUE(c.panel({{"action", "reply"}, {"id", id}, {"text", "again"}}).contains("id"));
+}
+
+TEST(Feedback, AttachmentLimitCountsDecodedBytesLikeTheServer) {
+    using J = nlohmann::json;
+    dice::feedback::Center c;
+    c.open(":memory:");
+    auto submit = [&](size_t encoded) {
+        return c.panel({{"action", "submit"},
+                        {"text", "body " + std::to_string(encoded)},
+                        {"attachments", J::array({{{"name", "a.txt"}, {"type", "text/plain"},
+                                                   {"data", std::string(encoded, 'A')}}})}});
+    };
+    ASSERT_TRUE(submit(4u * 1024 * 1024).contains("id"));          // exactly 3 MiB decoded
+    ASSERT_EQ(submit(4u * 1024 * 1024 + 4).at("error"), J("size")); // 3 bytes over
+}
+
+TEST(Feedback, RelayedFixNoticeKeepsTheVersionForTheLocalThread) {
+    using J = nlohmann::json;
+    dice::feedback::Center c;
+    c.open(":memory:", {}, [&](const auto&, const auto&, const J& form) -> J {
+        return {{"id", form.at("id")}, {"status", "closed"}, {"version", "3.2.0"},
+                {"messages", J::array({{{"role", "user"}, {"text", "x"}},
+                                       {{"role", "team"}, {"text", "已修复"}, {"event", "released"}}})}};
+    });
+    auto local = c.command(player(), "report").at("id").get<std::string>();
+    c.panel({{"action", "forward"}, {"id", local}, {"text", "edited"}});
+    ASSERT_TRUE(c.syncOne());
+    auto detail = c.panel({{"action", "detail"}, {"id", local}});
+    ASSERT_EQ(detail.at("version"), J("3.2.0"));
+    ASSERT_EQ(detail.at("messages").back().at("event"), J("released"));
+}

@@ -97,6 +97,13 @@ J request(const S& path, const S& token, const J& body) {
         const auto code = str(reason, "error");
         if (response.http == 409 && (code == "closed" || code == "duplicate" || code == "limit"))
             return error(code);
+        // 服务器明确拒收（格式、大小、编号或凭证不对）时，重试不会有不同结果。
+        if (response.http == 400 || response.http == 401 || response.http == 415)
+            return error("invalid");
+        if (response.http == 413)
+            return error("size");
+        if (response.http == 404)
+            return error("missing");
         return error(response.http == 429 ? "rate" : "unavailable");
     }
     return J::parse(response.body, nullptr, false);
@@ -155,6 +162,17 @@ J view(const J& doc, bool detail = false) {
     if (detail)
         result["messages"] = doc["messages"];
     return result;
+}
+// 服务器的最终拒收：停止自动重试，等使用者看过原因后手动重试或删除。
+bool finalRejection(const S& reason) {
+    return reason == "invalid" || reason == "size" || reason == "missing";
+}
+// 附件以 Base64 计，解码后的总大小与服务器同为 3 MiB。
+size_t decodedSize(const S& data) {
+    size_t padding = 0;
+    for (auto it = data.rbegin(); it != data.rend() && *it == '=' && padding < 2; ++it)
+        ++padding;
+    return data.size() / 4 * 3 - padding;
 }
 bool isTicket(const S& id) {
     return id.size() >= 7 && (id[0] == 'D' || id[0] == 'M') &&
@@ -239,7 +257,7 @@ struct Center::Impl {
             if (auto files = options.find("attachments"); files != options.end()) {
                 if (!files->is_array() || files->size() > 5)
                     return error("size");
-                size_t encoded = 0;
+                size_t decoded = 0;
                 for (auto& file : *files) {
                     if (!file.is_object() || file.size() != 3 || str(file, "name").empty() ||
                         str(file, "name").size() > 160)
@@ -251,9 +269,9 @@ struct Center::Impl {
                     const auto contents = str(file, "data");
                     if (contents.empty() || contents.size() % 4)
                         return error("invalid");
-                    encoded += contents.size();
+                    decoded += decodedSize(contents);
                 }
-                if (encoded > 4 * 1024 * 1024 + 12)
+                if (decoded > 3 * 1024 * 1024)
                     return error("size");
             }
         }
@@ -321,6 +339,9 @@ struct Center::Impl {
         const bool dev = str(doc, "id")[0] == 'D';
         if (dev && !enabled)
             return error("disabled");
+        // 首次提交被拒时，先把原因告诉使用者，而不是「等待上一条消息同步」。
+        if (dev && doc.contains("pending") && str(doc, "sync") == "rejected" && doc["pending"].contains("id"))
+            return error(str(doc, "retryError"));
         if (dev && doc.contains("pending"))
             return error("pending");
         const auto state = str(doc, "status");
@@ -627,14 +648,24 @@ bool Center::syncOne() {
         return true;
     // A remote close or duplicate while we were offline cannot be fixed by replay.
     // Fetch the authoritative thread once instead of retrying the mutation forever.
-    if (payload.value("action", "") == "reply" || payload.value("action", "") == "close") {
-        const auto reason = str(result, "error");
-        if (reason == "closed" || reason == "duplicate" || reason == "limit") {
+    const auto reason = str(result, "error");
+    const bool mutation = payload.value("action", "") == "reply" || payload.value("action", "") == "close";
+    if (mutation && (reason == "closed" || reason == "duplicate" || reason == "limit")) {
+        d.erase("pending");
+        d["sync"] = "queued";
+        p.save(d, now());
+        return true;
+    }
+    if (finalRejection(reason)) {
+        // 被拒的回复或关闭不再保留，否则这张反馈会一直卡在「等待上一条消息同步」。
+        // 首次提交保留原内容，手动重试时原样再送一次。
+        if (mutation)
             d.erase("pending");
-            d["sync"] = "queued";
-            p.save(d, now());
-            return true;
-        }
+        d.erase("retries");
+        d["sync"] = "rejected";
+        d["retryError"] = reason;
+        p.save(d, 0);
+        return true;
     }
     if (str(result, "id") != id || !result.contains("messages") || !result["messages"].is_array() ||
         result["messages"].empty() || !result.contains("status")) {
@@ -657,14 +688,20 @@ bool Center::syncOne() {
     d["sync"] = "sent";
     if (reply)
         d["unread"] = true;
-    p.save(d,
-           str(d["messages"].back(), "event") == "released" ? 0 : now() + (d["status"] == "closed" ? 86400 : 300));
+    // 未结的每 15 分钟查一次（按编号错开），已关闭的每天查一次，关闭 30 天后不再查。
+    const bool finished = d["status"] == "closed" || d["status"] == "ignored";
+    Epoch due = now() + (finished ? 86400 : 900 + static_cast<Epoch>(std::hash<S>{}(id) % 120));
+    if (str(d["messages"].back(), "event") == "released" ||
+        (finished && d.value("updated", now()) < now() - 30 * 86400))
+        due = 0;
+    p.save(d, due);
     J linked;
     if (reply && d.contains("source") && str(d["messages"].back(), "event") == "released") {
         linked = p.get(str(d, "source"));
         if (!linked.is_null() && linked["linked"] == id && linked["status"] != "ignored" &&
             linked["status"] != "closed") {
             linked["messages"].push_back(d["messages"].back());
+            linked["version"] = d.value("version", "");
             linked["status"] = "closed";
             linked["updated"] = now();
             linked["unread"] = true;

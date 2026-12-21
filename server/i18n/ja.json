@@ -670,7 +670,9 @@
     "missing": "報告が見つかりません",
     "unavailable": "現在は利用できません",
     "limit": "返信上限に達しました",
-    "pending": "同期をお待ちください"
+    "pending": "同期をお待ちください",
+    "rejected": "未送信：{reason}",
+    "released": "この問題は Dice!Next v{version} で修正されました。ご報告ありがとうございます。"
   },
   "send": {
     "empty": "マスターへ何を伝えますか？ 使い方: .send <メッセージ>",

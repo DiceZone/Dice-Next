@@ -145,6 +145,7 @@ struct Example {
              {"attr", word("侦查", "Spot Hidden")},
              {"reason", word("寻找线索", "Looking for clues")},
              {"target", word("另一位调查员", "Another investigator")},
+             {"origin", word("测试玩家 (10001) 100000", "TestPlayer (10001) 100000")},
              {"agent", word("代掷玩家", "ProxyPlayer")},
              {"old", word("旧称呼", "OldName")},
              {"new", word("新称呼", "NewName")},

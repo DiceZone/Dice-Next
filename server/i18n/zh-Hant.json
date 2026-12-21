@@ -675,7 +675,9 @@
     "missing": "未找到可存取的回饋",
     "unavailable": "回饋服務暫不可用",
     "limit": "已達訊息上限",
-    "pending": "請等待上一條訊息同步"
+    "pending": "請等待上一條訊息同步",
+    "rejected": "未送達：{reason}",
+    "released": "此問題已在 Dice!Next v{version} 中修復，感謝回饋。"
   },
   "send": {
     "empty": "要轉交什麼給 Master 呢？用法：.send <留言>",

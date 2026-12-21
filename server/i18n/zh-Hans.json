@@ -676,7 +676,9 @@
     "missing": "未找到可访问的反馈",
     "unavailable": "反馈服务暂不可用",
     "limit": "已达到消息上限",
-    "pending": "请等待上一条消息同步"
+    "pending": "请等待上一条消息同步",
+    "rejected": "未送达：{reason}",
+    "released": "此问题已在 Dice!Next v{version} 中修复，感谢反馈。"
   },
   "send": {
     "empty": "要转交什么给 Master 呢？用法：.send <留言>",
