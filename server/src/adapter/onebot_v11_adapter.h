@@ -22,6 +22,7 @@
 #include "../service/image_send.h"   // 发送期图片码解析
 #include "self_echo_filter.h"        // 跨骰防环护栏 + 回声文字归一化
 #include "outgoing_tracker.h"         // 出站确认 + 本号副本识别
+#include "../common/traffic_ring.h"    // 诊断包：最近的原始收发
 
 #include <drogon/WebSocketClient.h>
 #include <drogon/HttpAppFramework.h>  // for drogon::app()
@@ -1196,6 +1197,7 @@ private:
             return false;
         }
         json req{{"action", action}, {"params", params}};
+        const bool remember = !action.starts_with("get_") || action == "get_msg";
         std::string requestEcho = echo;
         if (requestEcho.empty() && managedPeer_
             && (action == "send_group_msg" || action == "send_private_msg")
@@ -1208,6 +1210,7 @@ private:
         req["echo"] = requestEcho.empty() ? std::to_string(++echoSeq_) : requestEcho;
         const auto requestId = req["echo"].get<std::string>();
         const bool tracked = track && trackSend(requestId, action, params, std::move(notify));
+        if (remember) diag::TrafficRing::instance().add(id_, "out", dumpJsonUtf8Safe(req));
         auto untrack = [&] { if (tracked) tracker_.cancel(requestId); };
         if (outgoing) {
             std::lock_guard lock(outboundLogMutex_);
@@ -1259,6 +1262,16 @@ private:
         try {
             auto j = json::parse(raw);
             identity_.observeEvent(j); // self_id is available even before login-info responses.
+            // 诊断包：事件全留（心跳除外）；接口回应只留发送类与失败的，轮询结果会把环形缓冲挤满。
+            if (j.contains("post_type")) {
+                if (j.value("meta_event_type", std::string()) != "heartbeat")
+                    diag::TrafficRing::instance().add(id_, "in", raw);
+            } else if (j.contains("echo")) {
+                const auto echo = j["echo"].is_string() ? j["echo"].get<std::string>() : std::string();
+                const bool failedReply = j.value("status", std::string("ok")) == "failed";
+                if (failedReply || echo.starts_with("panel-chat:") || tracker_.tracks(echo))
+                    diag::TrafficRing::instance().add(id_, "in", raw);
+            }
             // 详细模式：每个事件输出一条「完整可读解释」（取代原来截断到 200 字节
             // 的原始 JSON 转储——那个既不完整又不知所谓，尤其图片/复杂消息）。简洁模式下
             // 仍由后面的 收↩/事件 行处理（且静音心跳与接口成功响应）。

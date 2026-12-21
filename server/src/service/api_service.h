@@ -43,6 +43,7 @@
 #include "../core/identity/identity_binding.h"
 #include "../platform/system_info.h"
 #include "sysinfo_json.h"
+#include "diagnostics_bundle.h"
 #include "statistics_range.h"
 #include "dashboard_log_stream.h"
 #include "../i18n/i18n.h"
@@ -2835,6 +2836,85 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         out["history"] = sysinfo::historyJson(samples, first, performance);
         jsonReply(ok(out), std::move(cb));
     }, {drogon::Get});
+
+    // 诊断包。GET：面板确认核心支持；POST：生成 zip（App 可在请求里附上自己的
+    // 版本、最近请求与错误日志）。打包可能要几秒，放到后台线程，不占请求循环。
+    app.registerHandler("/api/system/diagnostics", [&db, &cfg, &adapterMgr](Req req, CB&& cb) {
+        if (req->method() == drogon::Get) {
+            jsonReply(ok(J{{"maxHours", 168}}), std::move(cb));
+            return;
+        }
+        J body = req->body().empty() ? J::object() : J::parse(req->body(), nullptr, false);
+        if (!body.is_object()) { jsonReply(fail("invalid JSON request"), std::move(cb)); return; }
+        diag::BundleOptions options;
+        if (body.contains("hours") && body["hours"].is_number_integer())
+            options.hours = std::clamp(body["hours"].get<int>(), 1, 168);
+        if (body.contains("mask") && body["mask"].is_boolean()) options.mask = body["mask"].get<bool>();
+
+        diag::BundleInput input;
+        std::string bn = std::to_string(buildNumber());
+        while (bn.size() < 3) bn = "0" + bn;
+        input.summary = {{"version", versionString()}, {"prerelease", isPrerelease()}, {"buildNumber", bn},
+                         {"buildTime", buildTime()}, {"apiLevel", kApiLevel},
+                         {"uptimeSeconds", static_cast<int64_t>(std::time(nullptr) - utils::getStartupEpoch())}};
+        try { input.summary["system"] = sysInfoJson(db.path()); } catch (...) {}
+        // 适配器状态：文字只留短的、键名不像密钥的。
+        std::function<J(const J&, const std::string&)> safeStatus = [&](const J& value, const std::string& key) -> J {
+            std::string lower = key;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+            for (const char* secret : {"token", "secret", "password", "passwd", "key", "cookie", "sign", "auth", "credential", "ticket"})
+                if (lower.find(secret) != std::string::npos) return value.is_null() ? J() : J("<hidden>");
+            if (value.is_object()) {
+                J out = J::object();
+                for (auto it = value.begin(); it != value.end(); ++it) out[it.key()] = safeStatus(it.value(), it.key());
+                return out;
+            }
+            if (value.is_array()) {
+                J out = J::array();
+                for (const auto& item : value) out.push_back(safeStatus(item, key));
+                return out;
+            }
+            if (value.is_string() && value.get_ref<const std::string&>().size() > 160) return J("<long text>");
+            return value;
+        };
+        for (const auto& a : adapterMgr.allAdapters()) {
+            if (!a) continue;
+            J row{{"id", a->id()}, {"name", a->name()}, {"platform", a->platform()}, {"version", a->version()},
+                  {"connected", a->isConnected()}, {"connectionStatus", a->connectionStatus()},
+                  {"lastError", a->lastError()}, {"loginId", a->getLoginId()}};
+            try { row["status"] = safeStatus(a->getStatus(), {}); } catch (...) {}
+            try { row["capabilities"] = a->capabilities(); } catch (...) {}
+            input.adapters.push_back(std::move(row));
+        }
+        try { input.settings = cfg.getAll(); } catch (...) {}
+        input.logDir = std::filesystem::path("data") / "logs" / "app";
+        input.crashDir = std::filesystem::path("data") / "logs";
+        if (body.contains("client") && body["client"].is_object()) input.client = body["client"];
+        if (body.contains("clientLogs") && body["clientLogs"].is_array()) {
+            size_t budget = 8u * 1024 * 1024;
+            for (const auto& log : body["clientLogs"]) {
+                if (!log.is_object() || !log.contains("name") || !log["name"].is_string() ||
+                    !log.contains("content") || !log["content"].is_string()) continue;
+                const auto& content = log["content"].get_ref<const std::string&>();
+                if (content.size() > budget) continue;
+                budget -= content.size();
+                input.clientLogs.emplace_back(log["name"].get<std::string>(), content);
+            }
+        }
+        std::thread([input = std::move(input), options, cb = std::move(cb)]() mutable {
+            try {
+                auto zip = diag::buildBundle(input, options);
+                auto resp = drogon::HttpResponse::newHttpResponse();
+                resp->setStatusCode(drogon::k200OK);
+                resp->setContentTypeString("application/zip");
+                resp->addHeader("Content-Disposition", "attachment; filename=\"dicenext-diagnostics.zip\"");
+                resp->setBody(std::move(zip));
+                cb(resp);
+            } catch (const std::exception& e) {
+                jsonReply(fail(std::string("诊断包生成失败：") + e.what()), std::move(cb));
+            }
+        }).detach();
+    }, {drogon::Get, drogon::Post});
 
     // 平台能力位：{platform: {kick,ban,poke,friends,...}}。前端按能力显示/隐藏
     // 群管按钮等，禁止按 platform 字符串硬编码猜功能。

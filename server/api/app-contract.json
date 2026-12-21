@@ -172,6 +172,7 @@
     {"path": "/api/system/censor", "methods": ["GET", "POST"]},
     {"path": "/api/system/cloudban", "methods": ["GET", "PUT"]},
     {"path": "/api/system/cloudban/sync", "methods": ["POST"]},
+    {"path": "/api/system/diagnostics", "methods": ["GET", "POST"]},
     {"path": "/api/system/events", "methods": ["GET", "PUT"]},
     {"path": "/api/system/expression-engine", "methods": ["GET"]},
     {"path": "/api/system/external-webui", "methods": ["PUT"], "response": "ServerConfig"},

@@ -35,6 +35,7 @@ set(TEST_SOURCES
     test_chat_persistence.cpp
     test_chat_recent.cpp
     test_outgoing_tracker.cpp
+    test_diagnostics_bundle.cpp
     test_causal_rule_manager.cpp
     test_help_entry_filter.cpp
     test_help_catalog.cpp
