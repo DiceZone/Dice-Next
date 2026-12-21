@@ -25,7 +25,7 @@ inline bool isReservedCoreCommand(std::string word) {
         "ak", "nnn", "nn", "setcoc", "plugin", "system", "setsn", "setdnd",
         "set", "sleep", "draw", "drawh", "deck", "gacha", "helpdoc", "welcome", "dismiss",
         "ruleset", "notice", "alias", "a", "&", "trust", "admin", "master", "rules", "group", "reply",
-        "cloud", "user", "bind", "info", "buff", "send", "help", "text", "link",
+        "cloud", "user", "bind", "info", "buff", "send", "feedback", "fb", "help", "text", "link",
         "init", "lang", "rule", "npc", "log", "hiy", "mod", "ai", "ob", "ri",
         "sn", "pc",
         "长休", "死亡豁免", "好感", "群内好感", "强制好感"

@@ -2,6 +2,7 @@
 #include "legacy_import_test_support.h"
 #include "core/help_catalog.h"
 #include "core/command_router.h"
+#include "core/plugin_command_priority.h"
 #include "storage/legacy_import_v2.h"
 
 namespace {
@@ -40,6 +41,21 @@ const I18n::HelpTemplate* findHelpTemplate(const std::vector<I18n::HelpTemplate>
     for (const auto& entry : entries) if (entry.key == key) return &entry;
     return nullptr;
 }
+}
+
+TEST(HelpLibrary, FeedbackUsesOnlyEnglishCommandNames) {
+    HelpLibraryFixture f;
+    for (const std::string name : {"feedback", "fb"}) {
+        f.message.content = "." + name;
+        ASSERT_TRUE(f.router.liveFeedback(f.message, true).has_value());
+        ASSERT_TRUE(dice::plugin_command_priority::isReservedCoreCommand(name));
+        ASSERT_TRUE(f.run("." + name).find(".fb dev") != std::string::npos);
+    }
+    for (const std::string name : {"反馈", "反饋"}) {
+        f.message.content = "." + name + " test";
+        ASSERT_FALSE(f.router.liveFeedback(f.message, true).has_value());
+        ASSERT_FALSE(dice::plugin_command_priority::isReservedCoreCommand(name));
+    }
 }
 
 TEST(HelpLibrary, LegacyCustomTopicsAreDiscoverableCallableAndSurviveReload) {

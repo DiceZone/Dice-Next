@@ -1,4 +1,5 @@
 #pragma once
+#include "../service/feedback_service.h"
 #include "common/auto_cleanup.h"
 #include "common/log_reply.h"
 #include "help_similarity.h"
@@ -114,6 +115,8 @@ inline std::string u8str(const std::filesystem::path& p) {
 
 class CommandRouter {
 public:
+    feedback::Center& feedbackCenter() { return feedback_; }
+    #include "feedback_commands.inc"
     void setLiveLogService(LiveLogService* service) { liveLogs_ = service; }
     CommandRouter(Database& db, ConfigManager& cfg, DiceEngine& engine,
                   I18n& i18n, LocaleResolver& resolver, CharacterCardStore& cards,
@@ -685,6 +688,7 @@ private:
         if (cmdLower == "text")    return handleText(loc, args, msg);
         if (cmdLower == "hiy")     return handleHiy(loc, args, msg);
         if (cmdLower == "buff")    return handleBuff(loc, args, msg);
+        if (isFeedbackWord(cmdLower)) return i18n_.tr(loc, "feedback.help"); // synthetic messages cannot submit
         if (cmdLower == "send")    return handleSend(loc, args, msg);
         if (cmdLower == "dismiss") return handleDismiss(loc, args, msg, false);
         if (cmdLower == "game")    return handleGame(loc, args, msg);
@@ -14132,6 +14136,7 @@ private:
 
     LiveLogService* liveLogs_ = nullptr;
     Database& db_;
+    feedback::Center feedback_;
     ConfigManager& cfg_;
     DiceEngine& engine_;
     I18n& i18n_;

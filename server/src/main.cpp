@@ -729,6 +729,11 @@ static int realMain(int argc, char* argv[]) {
         cardDeck.deckCount(), deckCount);
     dice::CommandRouter cmdRouter(db, configMgr, engine, i18n, localeResolver,
         cardStore, cardDeck, adapterMgr);
+    try {
+        cmdRouter.feedbackCenter().open(db.path()+".feedback.db", [&cmdRouter](const auto& ticket, bool owner) {
+            cmdRouter.feedbackNotification(ticket, owner);
+        });
+    } catch (...) { DICE_LOG_WARN("无法打开反馈数据库，意见反馈不可用"); }
     std::unique_ptr<dice::LiveLogService> liveLogs;
     try {
         liveLogs = std::make_unique<dice::LiveLogService>(db.logPath(), configMgr);
@@ -1841,6 +1846,12 @@ static int realMain(int argc, char* argv[]) {
         // normal fallback path when no built-in command matched.
         bool forcedByAt = cmdRouter.listenAtWhenOff(msg)
             && dice::CommandRouter::isAtSelf(msg) && !cmdRouter.isGroupLocked(msg);
+        // Only real incoming messages can submit tickets. Avoid sending reports to plugins or AI.
+        if (auto feedback = cmdRouter.liveFeedback(msg, !disabled || forcedByAt)) {
+            if (!feedback->empty()) if (auto adapter=adapterMgr.getAdapter(msg.adapterId))
+                adapter->sendReply(msg,*feedback);
+            return;
+        }
         dice::JsPluginManager::Result receivedHook;
         if (jsMod.ready() && (!disabled || forcedByAt))
             receivedHook = jsMod.handleMessageReceived(msg, cmdRouter.jsPrivilegeLevel(msg));
@@ -6038,7 +6049,9 @@ static int realMain(int argc, char* argv[]) {
     DICE_LOG_SUCCESS_M("系统", "初始化完成，开始提供服务；控制台按 Ctrl+C 可正常退出。");
     imageResources->startMigration();
     dice::crashdiag::setPhase("running");
+    cmdRouter.feedbackCenter().start();
     app.run();
+    cmdRouter.feedbackCenter().stop();
     mcpTransport.reset(); // Join read-only MCP workers before their stores close.
 
     // ── 10. Graceful shutdown ────────────────────────────────

@@ -572,6 +572,14 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     auto* lst = db.getLogStorage();   // game_logs / game_log_messages live in logs.db
 
     // ── System ────────────────────────────────────────────────
+    app.registerHandler("/api/feedback", [&cmdRouter](Req req, CB&& cb) {
+        auto request = req->method()==drogon::Get ? J{{"action","list"}} :
+            (req->body().size() <= 5*1024*1024 ? J::parse(req->body(),nullptr,false) : J{});
+        if (!request.is_object()) { jsonReply(fail("invalid"),std::move(cb)); return; }
+        auto result = cmdRouter.feedbackCenter().panel(request);
+        jsonReply(result.contains("error") ? fail(result["error"].get<std::string>()) : ok(result),std::move(cb));
+    }, {drogon::Get, drogon::Post});
+
     app.registerHandler("/api/system/status", [](Req, CB&& cb) {
         std::string bn = std::to_string(buildNumber());
         while (bn.size() < 3) bn = "0" + bn;

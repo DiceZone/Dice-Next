@@ -1338,6 +1338,17 @@ jobs:
             artifacts/app-release-selection/app-release-manifest.json
             update-manifest.json
             release-sources.json
+      - name: Notify resolved feedback on stable releases
+        if: needs.version.outputs.prerelease == 'false'
+        continue-on-error: true
+        env:
+          FEEDBACK_KEY: ${{ secrets.FEEDBACK_RELEASE_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          [ -n "$FEEDBACK_KEY" ] || exit 0
+          curl --fail --silent --show-error --max-time 15 --retry 2 \
+            -H "Authorization: Bearer $FEEDBACK_KEY" -H 'Content-Type: application/json' \
+            --data "$(jq -nc --arg v "$VERSION" '{version:$v}')" https://feedback.dice.zone/v1/release
       - name: Refresh documentation release feed
         continue-on-error: true
         env:

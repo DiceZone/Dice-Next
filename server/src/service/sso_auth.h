@@ -152,7 +152,7 @@ inline bool blockedForRestrictedAdmin(const std::string& method, const std::stri
     };
     if (method == "GET" || method == "HEAD") {
         for (const char* prefix : {"/api/plugins/js", "/api/mod/lua", "/api/rules/file",
-                                   "/api/backup/download", "/api/backup/export", "/api/system/mcp"})
+                                   "/api/feedback", "/api/backup/download", "/api/backup/export", "/api/system/mcp"})
             if (under(prefix)) return true;
         return false;
     }

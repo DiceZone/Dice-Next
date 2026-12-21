@@ -51,6 +51,7 @@ set(TEST_SOURCES
     test_persona_manager.cpp
     test_i18n_persona.cpp
     test_outcome_replies.cpp
+    test_feedback.cpp
     test_template_preview_context.cpp
     test_sample_template.cpp
     test_presentation_style.cpp
@@ -124,6 +125,7 @@ set(TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/openopq_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/network_info_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/storage_service.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/feedback_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/mcp_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/cloud_card_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/service/live_log_service.cpp

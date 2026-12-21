@@ -24,6 +24,7 @@
     "AuthIdentity": {"fields": {"label": "string"}}
   },
   "endpoints": [
+    {"path": "/api/feedback", "methods": ["GET", "POST"]},
     {"path": "/api/adapters", "methods": ["GET", "POST"]},
     {"path": "/api/adapters/qq-official/qr/start", "methods": ["POST"]},
     {"path": "/api/adapters/qq-official/qr/{}", "methods": ["GET"]},
