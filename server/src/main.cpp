@@ -192,6 +192,14 @@ drogon::Cookie makeExpiredWebSessionCookie(const std::string& name) {
     return cookie;
 }
 
+// Stores a panel password that satisfies the policy, together with the mark
+// that lets the login page know so. The caller saves the config.
+void storePanelPassword(dice::ConfigManager& config, const std::string& password) {
+    const auto stored = dice::WebAuth::hashPassword(password);
+    config.set<std::string>("webui/password", stored);
+    config.set<std::string>("webui/password_checked", dice::WebAuth::checkedMark(stored));
+}
+
 // Prefer the installation-specific cookie. During the upgrade window, accept
 // the old shared name as a fallback so an existing session can be migrated by
 // /api/auth/status without forcing an otherwise unnecessary login.
@@ -3997,6 +4005,9 @@ static int realMain(int argc, char* argv[]) {
                               {"need_setup", needSetup},
                               {"setup_on_device", setupOnDevice},
                               {"has_password", hasPassword},
+                              {"nonstandard_password", dice::WebAuth::nonstandardPassword(
+                                  configMgr.get<std::string>("webui/password", ""),
+                                  configMgr.get<std::string>("webui/password_checked", ""))},
                               {"allow_external", extAccess.allowExternal()},
                               {"external_setup_blocked", externalSetupBlocked},
                               {"passwordless", passwordless},
@@ -4043,9 +4054,14 @@ static int realMain(int argc, char* argv[]) {
                         }
                         if (dice::WebAuth::instance().checkPassword(pw)) {
                             { std::lock_guard<std::mutex> lk(sLoginMu); sLoginFails.erase(ip); }
-                            if (!dice::WebAuth::isValidNewPassword(pw)) {
-                                const std::string newPassword = j.value("new_password", std::string());
+                            const bool standard = dice::WebAuth::isValidNewPassword(pw);
+                            const std::string newPassword = j.value("new_password", std::string());
+                            if (!standard || !newPassword.empty()) {
                                 if (!dice::WebAuth::isValidNewPassword(newPassword)) {
+                                    if (standard) {
+                                        cb(jResp({{"code", 400}, {"message", "口令须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
+                                        return;
+                                    }
                                     cb(jResp({{"code", 409}, {"message", "旧口令不符合当前安全规则，必须修改"},
                                               {"data", {{"must_change_password", true}}}},
                                              drogon::k409Conflict));
@@ -4053,8 +4069,7 @@ static int realMain(int argc, char* argv[]) {
                                 }
                                 const std::string previousStoredPassword =
                                     configMgr.get<std::string>("webui/password", "");
-                                configMgr.set<std::string>("webui/password",
-                                    dice::WebAuth::instance().hashPassword(newPassword));
+                                storePanelPassword(configMgr, newPassword);
                                 if (!configMgr.save()) {
                                     configMgr.set<std::string>("webui/password", previousStoredPassword);
                                     cb(jResp({{"code", 1}, {"message", "无法保存新口令，请检查 config 目录写入权限"}},
@@ -4062,6 +4077,12 @@ static int realMain(int argc, char* argv[]) {
                                     return;
                                 }
                                 dice::WebAuth::instance().setPassword(newPassword);
+                            } else if (const auto stored = configMgr.get<std::string>("webui/password", "");
+                                       std::string_view(dice::WebAuth::nonstandardPassword(stored,
+                                           configMgr.get<std::string>("webui/password_checked", ""))) == "unknown") {
+                                // 只存了哈希时看不出原文；这次登录证明它合规，登录页不必再提供更换入口。
+                                configMgr.set<std::string>("webui/password_checked", dice::WebAuth::checkedMark(stored));
+                                configMgr.save();
                             }
                             // Rotate any current-instance token presented by this
                             // browser, including the legacy cookie during upgrade.
@@ -4129,7 +4150,7 @@ static int realMain(int argc, char* argv[]) {
                     auto j = nlohmann::json::parse(req->getBody());
                     std::string pw = j.value("password", "");
                     if (!dice::WebAuth::isValidNewPassword(pw)) { cb(jResp({{"code", 400}, {"message", "口令须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest)); return; }
-                    configMgr.set<std::string>("webui/password", dice::WebAuth::instance().hashPassword(pw));
+                    storePanelPassword(configMgr, pw);
                     configMgr.save();
                     dice::WebAuth::instance().setPassword(pw);
                     const bool trustDevice = j.value("trust_device", false);
@@ -4169,7 +4190,7 @@ static int realMain(int argc, char* argv[]) {
                             cb(jResp({{"code", 400}, {"message", "口令须为空，或为 8-64 位且包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
                             return;
                         }
-                        configMgr.set<std::string>("webui/password", dice::WebAuth::instance().hashPassword(pw));
+                        storePanelPassword(configMgr, pw);
                         configMgr.save();
                         dice::WebAuth::instance().setPassword(pw);
                     }

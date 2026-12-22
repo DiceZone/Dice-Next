@@ -115,6 +115,24 @@ public:
         return hasUpper && hasLower && hasDigit && hasSpecial;
     }
 
+    // Login pages accept printable ASCII only, so they must learn beforehand
+    // that the current password cannot be typed there. "yes": the stored text
+    // contains other characters; "no": it does not; "unknown": only a hash is
+    // stored and it has not been seen to satisfy the policy yet. `checked` is
+    // checkedMark() of the hash that was.
+    static const char* nonstandardPassword(const std::string& stored, const std::string& checked) noexcept {
+        if (stored.empty()) return "no";
+        if (stored.rfind("pbkdf2$", 0) != 0) {
+            for (const unsigned char c : stored)
+                if (c < 0x20 || c > 0x7E) return "yes";
+            return "no";
+        }
+        return checked == checkedMark(stored) ? "no" : "unknown";
+    }
+    static std::string checkedMark(const std::string& stored) {
+        return stored.size() > 12 ? stored.substr(stored.size() - 12) : std::string();
+    }
+
     void configure(const std::string& password, const std::filesystem::path& sessionsPath,
                    const std::string& apiKey = std::string()) {
         std::lock_guard<std::mutex> lk(m_);

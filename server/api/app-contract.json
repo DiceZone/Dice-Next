@@ -20,7 +20,7 @@
     "UpdatePlatform": {"fields": {"os": "string", "arch": "string"}},
     "CoreRelease": {"fields": {"version": "string", "build": "int", "prerelease": "bool", "tag": "string", "asset": "ReleaseAsset"}},
     "ReleaseAsset": {"fields": {"name": "string", "size": "int", "sha256": "string"}},
-    "AuthStatus": {"fields": {"required": "bool", "authed": "bool", "need_setup": "bool", "setup_on_device": "bool", "has_password": "bool", "passwordless": "bool", "role": "string", "identity": "AuthIdentity"}},
+    "AuthStatus": {"fields": {"required": "bool", "authed": "bool", "need_setup": "bool", "setup_on_device": "bool", "has_password": "bool", "nonstandard_password": "string", "passwordless": "bool", "role": "string", "identity": "AuthIdentity"}},
     "AuthIdentity": {"fields": {"label": "string"}}
   },
   "endpoints": [

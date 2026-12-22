@@ -317,6 +317,21 @@ TEST(WebAuth, NewPasswordPolicyRequiresAllCharacterClasses) {
     ASSERT_FALSE(WebAuth::isValidNewPassword(std::string(65, 'A') + "a1!"));
 }
 
+TEST(WebAuth, TellsWhetherThePasswordCanBeTypedOnTheLoginPage) {
+    const auto state = [](const std::string& stored, const std::string& checked = "") {
+        return std::string(WebAuth::nonstandardPassword(stored, checked));
+    };
+    ASSERT_EQ(state(""), std::string("no"));
+    ASSERT_EQ(state("weak pass"), std::string("no"));
+    ASSERT_EQ(state("密码Dice@2026"), std::string("yes"));
+    ASSERT_EQ(state("Dice＠2026"), std::string("yes"));
+    const std::string hash = WebAuth::hashPassword("Dice@2026!");
+    ASSERT_EQ(state(hash), std::string("unknown"));
+    ASSERT_EQ(state(hash, WebAuth::checkedMark(hash)), std::string("no"));
+    // The mark belongs to one hash; a config edited to another one is unknown again.
+    ASSERT_EQ(state(WebAuth::hashPassword("Dice@2026!"), WebAuth::checkedMark(hash)), std::string("unknown"));
+}
+
 TEST(WebAuth, TrustedDeviceSessionSurvivesReconfigure) {
     const fs::path root = temporaryConfigRoot("web_auth");
     const fs::path sessions = root / "config" / "webui_sessions.json";
