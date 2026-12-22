@@ -5769,6 +5769,37 @@ public:
         return uid;
     }
 
+    /// 群消息没有带来可信的发送者身份，而这条消息的处理又要看身份时返回 true：先向平台
+    /// 查明再处理，免得管理员被当成普通成员拒绝。掷骰、人物卡等日常指令不看身份，不查。
+    bool needsSenderRole(const Message& msg) const {
+        if (msg.type != MessageType::kGroup || msg.fromSelf ||
+            !positiveQQId(msg.targetId) || !positiveQQId(msg.senderId)) return false;
+        try { if (!msg.extra.value("role", std::string()).empty()) return false; } catch (...) {}
+        if (!commandMayNeedRole(msg.content) && groupAutoModerationAction(msg).empty()) return false;
+        if (isMaster(msg) || isBlocked(msg) || mentionsOtherKnownDiceBot(msg) || isForAnotherBot(msg)) return false;
+        const auto adapter = adapters_.getAdapter(msg.adapterId);
+        return adapter && adapter->canQueryMemberRole(msg.targetId, msg.senderId);
+    }
+
+    /// 只列出确定不看群身份的常用指令；其余（含插件指令）一律当作可能要看。
+    bool commandMayNeedRole(const std::string& content) const {
+        const auto body = commandBody(content);
+        if (!body) return false;
+        const auto cmd = toLower(trim(*body));
+        if (cmd.empty() || std::ispunct(static_cast<unsigned char>(cmd[0]))) return false;   // 「……」之类
+        const auto [word, rest] = splitCommand(cmd);
+        for (const char* mode : {"rpmode", "coc7r", "c7r"}) if (word.starts_with(mode)) return true;
+        if (word == "me" || word == "jrrp") {
+            const auto sub = splitCommand(rest).first;
+            return sub == "on" || sub == "off";
+        }
+        if (consumesAtTarget(content)) return false;
+        for (const std::string_view daily : {"st", "nn", "nnn", "name", "draw", "ti", "li", "coc", "dnd"})
+            if (word.starts_with(daily) && (word.size() == daily.size()
+                || !std::isalpha(static_cast<unsigned char>(word[daily.size()])))) return false;
+        return !(word == "help" && rest.empty());
+    }
+
     /// Anti-chaos gate for multi-bot groups: returns true if the message @s
     /// another bot but NOT this one (then this bot should stay silent).
     /// Mirrors the original DiceFilter's `isOtherCalled && !isCalled`.
@@ -8989,26 +9020,31 @@ public:
     std::string applyGroupAutoModeration(const Message& msg) {
         if (msg.type != MessageType::kGroup || msg.targetId.empty() || msg.senderId.empty()) return "";
         if (!msg.selfId.empty() && msg.senderId == msg.selfId) return "";
+        const std::string action = groupAutoModerationAction(msg);
+        if (action.empty()) return "";
+        // 命中关键字才核对身份：核对会向平台查询，不能每条群消息都查一次。
         if (isMaster(msg) || senderIsGroupAdmin(msg)) return "";        // 豁免管理/骰主/信任/邀请人/自控
         auto a = adapters_.getAdapter(msg.adapterId);
         if (!a) return "";
         std::string botRole = a->getSelfRole(msg.targetId);
         if (botRole == "member") return "";                             // 明确是普通成员 → 无管理权，不执行
-        std::string text = !msg.rawContent.empty() ? msg.rawContent
-                         : (!msg.displayContent.empty() ? msg.displayContent : msg.content);
-        std::string kick = groupSettingValue(msg.platform, msg.targetId, "autoKick", msg.adapterId);
-        if (!kick.empty() && text.find(kick) != std::string::npos) {
-            a->setGroupKick(msg.targetId, msg.senderId);
-            return "kick";
-        }
-        std::string mute = groupSettingValue(msg.platform, msg.targetId, "autoMute", msg.adapterId);
-        if (!mute.empty() && text.find(mute) != std::string::npos) {
+        if (action == "kick") a->setGroupKick(msg.targetId, msg.senderId);
+        else {
             int minutes = parseIntOr(groupSettingValue(msg.platform, msg.targetId, "autoMuteMin", msg.adapterId), 10);
             if (minutes < 1) minutes = 10;
             a->setGroupBan(msg.targetId, msg.senderId, minutes * 60);
-            return "mute";
         }
-        return "";
+        return action;
+    }
+    /// 命中的自动踢出／禁言关键字对应的动作（"kick" / "mute"），没有命中返回空。
+    std::string groupAutoModerationAction(const Message& msg) const {
+        const std::string& text = !msg.rawContent.empty() ? msg.rawContent
+                                : (!msg.displayContent.empty() ? msg.displayContent : msg.content);
+        for (const auto& [setting, action] : {std::pair{"autoKick", "kick"}, std::pair{"autoMute", "mute"}}) {
+            const auto keyword = groupSettingValue(msg.platform, msg.targetId, setting, msg.adapterId);
+            if (!keyword.empty() && text.find(keyword) != std::string::npos) return action;
+        }
+        return {};
     }
 private:
 
@@ -9462,8 +9498,8 @@ private:
         try { role = toLower(trim(msg.extra.value("role", std::string()))); } catch (...) {}
         // 标准 OneBot 值 + 其他客户端的常见别名（creator/administrator）。
         if (role == "owner" || role == "admin" || role == "creator" || role == "administrator") return true;
-        // 部分客户端在群消息里不带 sender.role。先查适配器缓存的成员角色，
-        // 再异步补一次定向角色查询（适配器内限频），下一次操作即可命中。
+        // 部分客户端在群消息里不带可信的 sender.role。通常消息进来时已先查明（needsSenderRole）；
+        // 没查到时看适配器缓存，再异步补查一次（适配器内限频），下一次操作即可命中。
         if (msg.type == MessageType::kGroup && !msg.targetId.empty() && !msg.senderId.empty()) {
             if (auto a = adapters_.getAdapter(msg.adapterId)) {
                 if (a->isGroupOwner(msg.targetId, msg.senderId) || a->isGroupAdmin(msg.targetId, msg.senderId))

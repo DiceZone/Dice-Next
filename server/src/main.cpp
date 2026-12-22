@@ -2671,11 +2671,13 @@ static int realMain(int argc, char* argv[]) {
             return;
         }
         const auto target = cmdRouter.unresolvedMentionTarget(msg);
-        if (!target.empty()) {
+        const bool needsRole = cmdRouter.needsSenderRole(msg);
+        if (!target.empty() || needsRole) {
             const auto adapter = adapterMgr.getAdapter(msg.adapterId);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+            // 缺称呼只影响显示，等 0.8 秒即可；缺身份会误拒管理员，大群查得慢，多等一会儿。
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(needsRole ? 3000 : 800);
             if (adapter && adapter->isConnected() && memberLookups->submit(
-                [adapter, &adapterMgr, processMessage, routed = msg, target, deadline,
+                [adapter, &adapterMgr, processMessage, routed = msg, target, needsRole, deadline,
                  account = adapter->getLoginId(), context = dice::activeProcessingContext]() mutable {
                     dice::ProcessingScope scope(context);
                     const auto current = [&] {
@@ -2683,13 +2685,22 @@ static int realMain(int argc, char* argv[]) {
                             && adapter->getLoginId() == account;
                     };
                     if (!current()) return;
-                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        deadline - std::chrono::steady_clock::now()).count();
-                    if (remaining > 0) try {
-                        const auto response = adapter->invokeAction("get_group_member_info",
-                            {{"group_id", *dice::positiveQQId(routed.targetId)}, {"user_id", *dice::positiveQQId(target)}},
+                    const auto query = [&](const std::string& user) {
+                        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now()).count();
+                        return remaining <= 0 ? nlohmann::json() : adapter->invokeAction("get_group_member_info",
+                            {{"group_id", *dice::positiveQQId(routed.targetId)}, {"user_id", *dice::positiveQQId(user)}},
                             static_cast<int>(remaining));
-                        const auto name = dice::onebot_members::queriedName(response, routed.targetId, target);
+                    };
+                    if (needsRole) try {
+                        const auto role = dice::onebot_members::queriedRole(query(routed.senderId), routed.targetId, routed.senderId);
+                        if (!role.empty()) {
+                            adapter->observeMemberRole(routed.targetId, routed.senderId, role);
+                            routed.extra["role"] = role;
+                        }
+                    } catch (...) { DICE_LOG_EXCEPTION("查询发送者的群身份失败"); }
+                    if (!target.empty()) try {
+                        const auto name = dice::onebot_members::queriedName(query(target), routed.targetId, target);
                         if (!name.empty()) routed.extra["atNames"][target] = name;
                     } catch (...) { DICE_LOG_EXCEPTION("查询被提及的群成员名称失败"); }
                     if (current()) processMessage(routed);

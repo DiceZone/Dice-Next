@@ -32,18 +32,22 @@ inline std::string id(const nlohmann::json& row) {
     return positiveQQId(text) ? text : std::string();
 }
 // OneBot 返回 data，Milky 返回 data.member。只接受本次查询的群和成员。
-inline std::string queriedName(const nlohmann::json& response, const std::string& group, const std::string& user) {
+inline const nlohmann::json* queriedMember(const nlohmann::json& response, const std::string& group, const std::string& user) {
     if (!response.is_object() || !response.contains("data") || !response["data"].is_object()
         || (response.contains("status") && response["status"] != "ok")
-        || (response.contains("retcode") && response["retcode"] != 0)) return {};
+        || (response.contains("retcode") && response["retcode"] != 0)) return nullptr;
     const auto& data = response["data"];
     const auto& member = data.contains("member") ? data["member"] : data;
-    if (user.empty() || id(member) != user) return {};
+    if (user.empty() || id(member) != user) return nullptr;
     if (member.contains("group_id")) {
         const auto& gid = member["group_id"];
-        if ((gid.is_string() ? gid.get<std::string>() : gid.dump()) != group) return {};
+        if ((gid.is_string() ? gid.get<std::string>() : gid.dump()) != group) return nullptr;
     }
-    return displayName(member);
+    return &member;
+}
+inline std::string queriedName(const nlohmann::json& response, const std::string& group, const std::string& user) {
+    const auto* member = queriedMember(response, group, user);
+    return member ? displayName(*member) : std::string();
 }
 inline std::vector<std::string> ids(const nlohmann::json& rows) {
     std::vector<std::string> result; std::set<std::string> seen;

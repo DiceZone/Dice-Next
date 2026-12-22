@@ -3,6 +3,7 @@
 #include "outbound_logging.h"
 #include "onebot_account_identity.h"
 #include "onebot_member_snapshot.h"
+#include "onebot_member_roles.h"
 #include "onebot_login_wait.h"
 
 #include "../core/identity/identity_binding.h"
@@ -424,12 +425,22 @@ public:
             const auto now = std::chrono::steady_clock::now();
             const std::string key = groupId + "\x1f" + userId;
             auto it = roleRefreshAt_.find(key);
-            if (it != roleRefreshAt_.end() && now - it->second < std::chrono::seconds(20)) return;
+            if (it != roleRefreshAt_.end() && now - it->second < kRoleRefreshInterval) return;
             roleRefreshAt_[key] = now;
         }
         sendOneBotAction("get_group_member_info",
             {{"group_id", parseId(groupId)}, {"user_id", parseId(userId)}},
             "role:" + groupId + ":" + userId);
+    }
+    bool canQueryMemberRole(const std::string& groupId, const std::string& userId) const override {
+        if (groupId.empty() || userId.empty() || !isConnected()) return false;
+        std::lock_guard<std::mutex> lk(dataMutex_);
+        const auto it = roleRefreshAt_.find(groupId + "\x1f" + userId);
+        return it == roleRefreshAt_.end() || std::chrono::steady_clock::now() - it->second >= kRoleRefreshInterval;
+    }
+    void observeMemberRole(const std::string& groupId, const std::string& userId, const std::string& role) override {
+        std::lock_guard<std::mutex> lk(dataMutex_);
+        roleCache_.put(groupId, userId, role);
     }
     void setGroupKick(const std::string& groupId, const std::string& userId) override {
         DICE_LOG_INFO("OneBotV11「{}」请求移出群 {} 的成员 {}，等待平台结果。", this->name(), groupId, userId);
@@ -972,6 +983,7 @@ private:
         } else {
             DICE_LOG_INFO("OneBotV11「{}」接口已连接，正在读取登录资料。", this->name());
             sendOneBotAction("get_login_info", json::object(), "login_info");
+            sendOneBotAction("get_version_info", json::object(), "peer_version");
             refreshGroupList();
         }
         startGroupRefreshTimer();
@@ -1439,7 +1451,8 @@ private:
                     msg.senderName = s.value("nickname", "");
                     if (msg.senderName.empty()) msg.senderName = s.value("card", "");
                     msg.extra["card"] = s.value("card", "");
-                    msg.extra["role"] = s.value("role", "");
+                    msg.extra["role"] = msg.type != MessageType::kGroup ? s.value("role", "")
+                        : onebot_members::senderRole(s.value("role", ""), managedPeer_ || openopqPeer_, memberRole(msg.targetId, msg.senderId));
                     if (msg.type == MessageType::kGroup && !msg.targetId.empty()) {
                         std::lock_guard<std::mutex> lk(dataMutex_);
                         memberSnapshots_[msg.targetId].remember(msg.senderId, s);
@@ -1577,7 +1590,8 @@ private:
                 // 内置登录恢复期间只降低已知的“尚未登录”查询响应；不按缓存账号 ID
                 // 判断就绪，也不隐藏其他接口错误或发送失败。
                 const bool awaitingLogin = onebot_login::expectedWait(managedPeer_, peerOnline_, echo, j);
-                const bool cacheLookup = echo.rfind("role:", 0) == 0 || echo.rfind("members:", 0) == 0 || awaitingLogin;
+                const bool cacheLookup = echo.rfind("role:", 0) == 0 || echo.rfind("members:", 0) == 0
+                    || echo == "peer_version" || awaitingLogin;
                 if (failed && echo.rfind("role:", 0) == 0) {
                     const std::string tail = echo.substr(5);
                     const auto sep = tail.rfind(':');
@@ -1662,6 +1676,7 @@ private:
                     std::lock_guard<std::mutex> lk(dataMutex_);
                     memberLists_[gid] = d;
                     memberSnapshots_[gid] = onebot_members::snapshot(d);
+                    roleCache_.putList(gid, d);
                     for (auto& m : d)
                         if (jsonField(m, "user_id") == getLoginId()) { selfRole_[gid] = m.value("role", "member"); break; }
                 } else if (echo.rfind("role:", 0) == 0 && d.is_object()) {
@@ -1677,7 +1692,8 @@ private:
                         const std::string uid = tail.substr(sep + 1);
                         if (uid == getLoginId()) { selfRole_[gid] = role; selfRoleMissingAt_.erase(gid); }
                         if (!gid.empty() && !uid.empty()) {
-                            memberRoles_[gid + "\x1f" + uid] = role;
+                            // 查询失败时回应里没有身份，不能记成 member。
+                            if (!failed) roleCache_.put(gid, uid, onebot_members::RoleCache::roleOf(d));
                             if (!failed && onebot_members::id(d) == uid)
                                 memberSnapshots_[gid].remember(uid, d);
                         }
@@ -1694,6 +1710,10 @@ private:
                         if (self->stopping_ || !self->connected_ || !self->peerOnline_) return;
                         self->sendOneBotAction("get_login_info", json::object(), "login_info_retry");
                     });
+                } else if (echo == "peer_version") {
+                    // 自行运行、当作普通 OneBot 接入的 openopq，身份同样不可信。
+                    if (!failed && d.is_object() && d.contains("app_name") && d["app_name"].is_string())
+                        openopqPeer_ = d["app_name"].get<std::string>() == "openopq";
                 } else if (echo == "peer_status") {
                     const bool online = !failed && d.is_object() && d.value("online", false);
                     if (online || (failed && !awaitingLogin)) peerStarting_ = false;
@@ -1804,6 +1824,12 @@ private:
             else { ev.type = EventType::kOther; }
         }
         if (ev.type == EventType::kOther) return;   // nothing we act on
+
+        if (ev.type == EventType::kGroupAdmin || ev.type == EventType::kGroupDecrease) {
+            std::lock_guard<std::mutex> lk(dataMutex_);
+            if (ev.type == EventType::kGroupAdmin) roleCache_.adminChanged(ev.groupId, ev.userId, ev.subType);
+            else roleCache_.forget(ev.groupId, ev.userId);
+        }
 
         // 群名未知 → 异步反查补齐缓存，供本群后续通知显示「名(号)」。
         if (!ev.groupId.empty()) {
@@ -2232,6 +2258,7 @@ private:
     bool managedPeer_ = false;
     //: 托管协议端报告的 QQ 在线状态（get_status 的 online）
     std::atomic<bool> peerOnline_{false};
+    std::atomic<bool> openopqPeer_{false};
     std::atomic<bool> peerStarting_{false};
     std::atomic<std::uint64_t> peerPollGeneration_{0};
     static constexpr double kManagedStatusOfflineSec = 5.0;
@@ -2296,26 +2323,15 @@ private:
     std::map<std::string, std::string> selfRole_;    // gid -> owner|admin|member
     std::map<std::string, json> memberLists_;        // gid -> members array
     std::map<std::string, onebot_members::Snapshot> memberSnapshots_;
-    std::map<std::string, std::string> memberRoles_;  // gid\x1fuid -> owner|admin|member
+    onebot_members::RoleCache roleCache_;             // 群成员身份，十分钟内有效
+    static constexpr auto kRoleRefreshInterval = std::chrono::seconds(20);
     std::map<std::string, std::chrono::steady_clock::time_point> roleRefreshAt_;  // 定向查角色限频
     std::map<std::string, std::chrono::steady_clock::time_point> selfRoleMissingAt_;  // gid -> 查自身角色失败时间
 
-    /// Cached role for one member: targeted lookup first, then the full member
-    /// list (get_group_member_list) if it has already been fetched.
+    /// Recently confirmed role for one member; empty when unknown or out of date.
     std::string memberRole(const std::string& groupId, const std::string& userId) const {
         std::lock_guard<std::mutex> lk(dataMutex_);
-        if (!groupId.empty() && !userId.empty()) {
-            auto it = memberRoles_.find(groupId + "\x1f" + userId);
-            if (it != memberRoles_.end()) return it->second;
-        }
-        auto lit = memberLists_.find(groupId);
-        if (lit != memberLists_.end() && lit->second.is_array()) {
-            for (const auto& m : lit->second) {
-                if (!m.is_object()) continue;
-                if (jsonField(m, "user_id") == userId) return m.value("role", std::string());
-            }
-        }
-        return {};
+        return roleCache_.get(groupId, userId);
     }
 
     // Pending group-file uploads awaiting a possible base64 fallback. Keyed by the

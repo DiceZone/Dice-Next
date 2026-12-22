@@ -381,6 +381,11 @@ public:
     /// Ask the platform for ONE member's role (owner/admin/member) when a
     /// message did not carry it. Async; default no-op.
     virtual void refreshMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/) {}
+    /// 消息没有带来可信的发送者身份时，能否现在就查询这一名成员。刚查过或离线时返回 false。
+    virtual bool canQueryMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/) const { return false; }
+    /// 记下经 invokeAction 查到的成员身份。
+    virtual void observeMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/,
+                                   const std::string& /*role*/) {}
     /// Cached member list of a group (platform-native objects). Default empty array.
     virtual json getMembers(const std::string& /*groupId*/) const { return json::array(); }
 
