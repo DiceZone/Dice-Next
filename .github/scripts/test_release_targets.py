@@ -95,7 +95,7 @@ class ReleaseTargetsTests(unittest.TestCase):
                 steps = workflow.split(f"  {job}:", 1)[1].split(f"  {following}:", 1)[0]
                 smoke = steps.index("node tools/test-webui-package.mjs release")
                 self.assertLess(steps.index("- name: Package"), smoke)
-                self.assertLess(smoke, steps.index("uses: actions/upload-artifact@v4"))
+                self.assertLess(smoke, steps.index("uses: actions/upload-artifact@"))
                 self.assertIn("uses: actions/setup-node@", steps[:smoke])
 
     def test_android_apk_is_uploaded_without_a_zip_wrapper(self):

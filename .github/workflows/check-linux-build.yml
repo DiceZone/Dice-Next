@@ -1,0 +1,64 @@
+name: Check Linux build
+
+# MSVC accepts code that GCC rejects, so a push that only compiled on Windows
+# could still break the Linux, macOS and Android builds of the next release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/actions/setup-vcpkg/**'
+      - '.github/workflows/check-linux-build.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: check-linux-build-main
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile core and tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Same settings as the Linux backend tests in release.yml, whose compiler
+      # cache is reused here.
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_COMPRESS: 'true'
+      CCACHE_MAXSIZE: 1G
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: main
+          persist-credentials: false
+      - uses: ./main/.github/actions/checkout-test-engines
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git curl zip unzip tar pkg-config libssl-dev libsqlite3-dev ccache
+      # Restore only: saving about 1 GB on every push would evict the other
+      # caches from the repository's 10 GB quota.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ccache
+          key: ccache-tests-linux-amd64-
+      - id: dependencies
+        run: python3 -c "import json; print('baseline=' + json.load(open('main/server/vcpkg.json'))['builtin-baseline'])" >> "$GITHUB_OUTPUT"
+      - uses: ./main/.github/actions/setup-vcpkg
+        with:
+          triplet: x64-linux-dynamic
+          baseline: ${{ steps.dependencies.outputs.baseline }}
+      - name: Configure
+        working-directory: main
+        run: |
+          cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDICENEXT_MCP_INTEROP=ON -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-linux-dynamic -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_INSTALLED_DIR="$VCPKG_ROOT/installed" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Compile
+        working-directory: main
+        run: |
+          ccache --zero-stats
+          cmake --build server/build --target dice-next-server dice-next-tests --parallel 4
+          ccache --show-stats

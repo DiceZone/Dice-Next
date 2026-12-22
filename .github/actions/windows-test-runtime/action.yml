@@ -26,7 +26,7 @@ runs:
       id: restore
       if: steps.identity.outputs.key != ''
       continue-on-error: true
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         key: ${{ steps.identity.outputs.key }}
         path: windows-test-bundle
@@ -52,7 +52,7 @@ runs:
     - name: Save exact test runtime
       if: steps.pack.outcome == 'success'
       continue-on-error: true
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         key: ${{ steps.identity.outputs.key }}
         path: windows-test-bundle
