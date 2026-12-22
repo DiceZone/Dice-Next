@@ -285,8 +285,7 @@ struct Center::Impl {
             pageResult["environment"] = environment({});
         return pageResult;
     }
-    J create(const Sender& s, bool dev, const S& text, const J& options = J::object(),
-             const Report& via = {}) {
+    J create(const Sender& s, bool dev, const S& text, const J& options, const Report& via) {
         if (!validText(text))
             return error("invalid");
         if (dev && !enabled)
@@ -562,7 +561,7 @@ J Center::command(const Sender& s, const S& args) try {
             p.deliver(d, !master);
         return view(d);
     }
-    auto doc = p.create(s, false, body);
+    auto doc = p.create(s, false, body, J::object(), {});
     if (doc.contains("error"))
         return doc;
     lock.unlock();
