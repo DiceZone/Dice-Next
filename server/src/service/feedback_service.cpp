@@ -77,7 +77,7 @@ S endpoint() {
         url.pop_back();
     return url;
 }
-J request(const S& path, const S& token, const J& body) {
+J request(const S& path, const S& token, const S& key, const J& body) {
     const auto base = endpoint();
     http::Fetch req;
     req.allowHttp = base.starts_with("http://127.0.0.1:") || base.starts_with("http://localhost:");
@@ -85,6 +85,8 @@ J request(const S& path, const S& token, const J& body) {
         return error("endpoint");
     req.url = base + path;
     req.headers = {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + token}};
+    if (!key.empty())
+        req.headers.push_back({"X-Dice-Key", key});
     req.method = "POST";
     req.body = body.dump();
     req.followRedirects = false;
@@ -97,6 +99,8 @@ J request(const S& path, const S& token, const J& body) {
         const auto code = str(reason, "error");
         if (response.http == 409 && (code == "closed" || code == "duplicate" || code == "limit"))
             return error(code);
+        if (response.http == 400 && code == "duplicate")
+            return error("duplicate");
         // 服务器明确拒收（格式、大小、编号或凭证不对）时，重试不会有不同结果。
         if (response.http == 400 || response.http == 401 || response.http == 415)
             return error("invalid");
@@ -165,7 +169,7 @@ J view(const J& doc, bool detail = false) {
 }
 // 服务器的最终拒收：停止自动重试，等使用者看过原因后手动重试或删除。
 bool finalRejection(const S& reason) {
-    return reason == "invalid" || reason == "size" || reason == "missing";
+    return reason == "invalid" || reason == "size" || reason == "missing" || reason == "duplicate";
 }
 // 附件以 Base64 计，解码后的总大小与服务器同为 3 MiB。
 size_t decodedSize(const S& data) {
@@ -173,6 +177,11 @@ size_t decodedSize(const S& data) {
     for (auto it = data.rbegin(); it != data.rend() && *it == '=' && padding < 2; ++it)
         ++padding;
     return data.size() / 4 * 3 - padding;
+}
+// The service accepts plain account ids only; anything else is left out rather than refused.
+bool isAccount(const S& id) {
+    return !id.empty() && id.size() <= 64 &&
+           id.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.:@-") == S::npos;
 }
 bool isTicket(const S& id) {
     return id.size() >= 7 && (id[0] == 'D' || id[0] == 'M') &&
@@ -185,6 +194,7 @@ struct Center::Impl {
     std::mutex mutex;
     Notify notify;
     Transport transport;
+    Host host;
     bool enabled = true;
     struct Draft {
         S code, body;
@@ -194,6 +204,45 @@ struct Center::Impl {
     ~Impl() {
         if (db)
             sqlite3_close(db);
+    }
+
+    // The host functions read adapters, configuration and files: never call them holding the mutex.
+    std::vector<Bot> bots() const {
+        try {
+            return host.bots ? host.bots() : std::vector<Bot>{};
+        } catch (...) {
+            return {};
+        }
+    }
+    // The bot named by the adapter, else the preferred one. The id is empty when there is none.
+    Bot bot(const S& adapter) const {
+        const auto all = bots();
+        for (auto& b : all)
+            if (!adapter.empty() && b.id == adapter)
+                return b;
+        return all.empty() ? Bot{} : all.front();
+    }
+    struct Report {
+        Bot bot;
+        J environment = J::object();
+        S logs;
+    };
+    Report report(const S& adapter, bool diagnostics) const {
+        Report out{bot(adapter)};
+        if (!diagnostics)
+            return out;
+        // A missing reading must not keep the report from being sent.
+        try {
+            if (host.environment)
+                out.environment = host.environment(out.bot.id);
+        } catch (...) {
+        }
+        try {
+            if (host.logs)
+                out.logs = host.logs();
+        } catch (...) {
+        }
+        return out;
     }
 
     J get(const S& id) {
@@ -236,7 +285,8 @@ struct Center::Impl {
             pageResult["environment"] = environment({});
         return pageResult;
     }
-    J create(const Sender& s, bool dev, const S& text, const J& options = J::object()) {
+    J create(const Sender& s, bool dev, const S& text, const J& options = J::object(),
+             const Report& via = {}) {
         if (!validText(text))
             return error("invalid");
         if (dev && !enabled)
@@ -313,19 +363,29 @@ struct Center::Impl {
         }
         if (dev) {
             // Only explicitly selected fields cross the network. Never serialize the local document.
+            auto env = environment(s);
+            env.update(via.environment);
             J form = {{"id", id},          {"title", d["title"]}, {"text", text},
-                      {"category", "bug"}, {"module", "core"},    {"environment", environment(s)}};
+                      {"category", "bug"}, {"module", "core"},    {"environment", env}};
+            if (!via.logs.empty())
+                form["logs"] = via.logs;
+            if (isAccount(via.bot.account))
+                form["dice"] = {{"id", via.bot.account}, {"platform", via.bot.platform}};
             if (panel) {
                 for (const char* field : {"category", "module", "contact", "attachments"})
                     if (options.contains(field))
                         form[field] = options[field];
-                if (!options.value("environment", true))
+                if (!options.value("environment", true)) {
                     form.erase("environment");
+                    form.erase("logs");
+                } else if (auto app = str(options, "app"); !app.empty())
+                    form["environment"]["app"] = preview(app, 64);
                 if (!str(options, "source").empty())
                     d["source"] = options["source"];
             }
             d["category"] = form["category"];
             d["module"] = form["module"];
+            d["bot"] = via.bot.id;
             d["token"] = randomHex(32);
             d["endpoint"] = endpoint();
             d["pending"] = form;
@@ -426,14 +486,20 @@ void Center::open(const S& path, Notify notify, Transport transport) {
     p.notify = std::move(notify);
     p.transport = transport ? std::move(transport) : request;
 }
+void Center::connect(Host host) {
+    impl_->host = std::move(host);
+}
 
 J Center::command(const Sender& s, const S& args) try {
     auto& p = *impl_;
+    auto body = trim(args), tail = body;
+    const auto op = take(tail), owner = keyOf(s);
+    Impl::Report via;
+    if (op == "CONFIRM")
+        via = p.report(s.adapter, true);
     std::unique_lock lock(p.mutex);
     if (!p.db || s.uid.empty() || s.adapter.empty())
         return error("unavailable");
-    auto body = trim(args), tail = body;
-    const auto op = take(tail), owner = keyOf(s);
     if (op.empty() || op == "HELP")
         return {{"help", true}};
     if (op == "LIST") {
@@ -457,7 +523,7 @@ J Center::command(const Sender& s, const S& args) try {
         auto it = p.drafts.find(owner);
         if (it == p.drafts.end() || upper(tail) != it->second.code)
             return error("expired");
-        auto d = p.create(s, true, it->second.body);
+        auto d = p.create(s, true, it->second.body, J::object(), via);
         if (d.contains("error"))
             return d;
         p.drafts.erase(it);
@@ -508,13 +574,43 @@ J Center::command(const Sender& s, const S& args) try {
 
 J Center::panel(const J& input) try {
     auto& p = *impl_;
-    std::unique_lock lock(p.mutex);
-    if (!p.db || !input.is_object())
+    if (!input.is_object())
         return error("unavailable");
     auto action = str(input, "action"), id = upper(str(input, "id"));
     S text = trim(str(input, "text"));
-    if (action == "list")
-        return p.list("panel", std::clamp(input.value("page", 0), 0, 1000000));
+    if (action == "list") {
+        J bots = J::array();
+        for (auto& b : p.bots())
+            bots.push_back({{"id", b.id}, {"account", b.account}, {"platform", b.platform}, {"trusted", !b.key.empty()}});
+        std::unique_lock lock(p.mutex);
+        if (!p.db)
+            return error("unavailable");
+        auto out = p.list("panel", std::clamp(input.value("page", 0), 0, 1000000));
+        out["bots"] = bots;
+        return out;
+    }
+    if (action == "preview") {
+        // Exactly what a report through this bot would carry besides the text.
+        const auto via = p.report(str(input, "bot"), true);
+        auto env = environment({});
+        env.update(via.environment);
+        return {{"environment", env}, {"logs", via.logs}};
+    }
+    Impl::Report via;
+    if (action == "submit" || action == "forward") {
+        auto chosen = str(input, "bot");
+        if (chosen.empty() && action == "forward") {
+            // The bot that received the message.
+            std::lock_guard guard(p.mutex);
+            if (p.db)
+                chosen = str(p.get(id), "adapter");
+        }
+        // Clients that ask for diagnostics have shown the preview; others attach versions only.
+        via = p.report(chosen, input.value("environment", true) && input.value("diagnostics", false));
+    }
+    std::unique_lock lock(p.mutex);
+    if (!p.db)
+        return error("unavailable");
     if (action == "settings" && input.contains("enabled") && input["enabled"].is_boolean()) {
         bool enabled = input["enabled"].get<bool>();
         Statement change(p.db, "UPDATE feedback_settings SET enabled=?");
@@ -528,7 +624,7 @@ J Center::panel(const J& input) try {
     if (action == "submit") {
         auto options = input;
         options.erase("source");
-        auto d = p.create({}, true, text, options);
+        auto d = p.create({}, true, text, options, via);
         return d.contains("error") ? d : view(d, true);
     }
     auto d = p.get(id);
@@ -577,7 +673,7 @@ J Center::panel(const J& input) try {
         Statement begin(p.db, "BEGIN IMMEDIATE");
         begin.row();
         try {
-            auto official = p.create({}, true, text, options);
+            auto official = p.create({}, true, text, options, via);
             if (official.contains("error")) {
                 Statement rollback(p.db, "ROLLBACK");
                 rollback.row();
@@ -632,12 +728,17 @@ bool Center::syncOne() {
     auto payload = copy.value("pending", J{{"action", "get"}});
     lock.unlock();
     J result;
+    const bool submission = payload.contains("id");
+    // The key is read when sending, never stored with the report.
+    S key;
+    if (submission)
+        if (auto via = p.bot(str(copy, "bot")); via.id == str(copy, "bot"))
+            key = via.key;
     if (str(copy, "endpoint") != endpoint())
         result = error("endpoint");
     else
         try {
-            result = p.transport(payload.contains("id") ? "/v1/tickets" : "/v1/tickets/" + id, str(copy, "token"),
-                                 payload);
+            result = p.transport(submission ? "/v1/tickets" : "/v1/tickets/" + id, str(copy, "token"), key, payload);
         } catch (...) {
             result = error("unavailable");
         }

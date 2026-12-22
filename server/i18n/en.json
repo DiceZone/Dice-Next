@@ -646,7 +646,7 @@
   },
   "feedback": {
     "help": ".fb text — bot owner\n.fb dev text — developers, after confirmation\nDM .fb list or .fb ID for details\n.fb reply ID text — reply\n.fb close ID — close\nAlias .feedback. Never include secrets.",
-    "confirm": "Send text, build, OS, architecture and adapter version to Dice!Next developers? No IDs or chat history attached. Check for private data. Confirm with .fb confirm {code} within 5 minutes or ignore to cancel.",
+    "confirm": "The Dice!Next developers will receive: your text, core and adapter versions, host hardware and usage, recent core logs, and this bot's account. The logs leave out chat messages and mask numbers and public IPs; your ID and group ID are not attached. Check your text for private data. Confirm with .fb confirm {code} within 5 minutes or ignore to cancel.",
     "done": "Owner report #{id} saved. DM .fb {id} for updates.",
     "saved": "Report #{id} queued locally for developers. DM .fb {id} for delivery status.",
     "notification": "[Feedback #{id}] {origin}\n{body}\nDM .fb {id} to view or .fb reply {id} text to respond.",

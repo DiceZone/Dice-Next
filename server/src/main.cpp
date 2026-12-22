@@ -18,6 +18,8 @@
 #include <drogon/HttpResponse.h>
 
 #include "service/api_service.h"
+#include "service/feedback_host.h"
+#include "service/heart_settings.h"
 #include "service/http_diagnostics.h"
 #include "service/mcp_service.h"
 #include "service/http_auth_path.h"
@@ -732,6 +734,36 @@ static int realMain(int argc, char* argv[]) {
     try {
         cmdRouter.feedbackCenter().open(db.path()+".feedback.db", [&cmdRouter](const auto& ticket, bool owner) {
             cmdRouter.feedbackNotification(ticket, owner);
+        });
+        // 官方反馈经由的骰娘：已连接的在前，其中填写了 BDC Key 的更靠前。
+        cmdRouter.feedbackCenter().connect({
+            [&configMgr, &adapterMgr] {
+                std::vector<dice::feedback::Bot> bots;
+                std::map<std::string, int> rank;
+                const auto keys = dice::heart::reportingSettings(configMgr).keys;
+                for (const auto& adapter : adapterMgr.allAdapters()) {
+                    if (!adapter) continue;
+                    std::string key;
+                    if (const auto found = keys.find(adapter->id()); found != keys.end()) key = found->second;
+                    if (!key.starts_with("bdc_") || key.find_first_of(" \t\r\n") != std::string::npos) key.clear();
+                    rank[adapter->id()] = (adapter->isConnected() ? 0 : 2) + (key.empty() ? 1 : 0);
+                    bots.push_back({adapter->id(), adapter->getLoginId(), adapter->platform(), key});
+                }
+                std::stable_sort(bots.begin(), bots.end(),
+                    [&](const auto& a, const auto& b) { return rank[a.id] < rank[b.id]; });
+                return bots;
+            },
+            [&adapterMgr](const std::string& id) {
+                auto env = dice::feedback::hostEnvironment(dice::sysinfo::HistorySampler::instance().latest(),
+                    static_cast<int64_t>(std::time(nullptr) - dice::utils::getStartupEpoch()));
+                if (const auto adapter = adapterMgr.getAdapter(id)) {
+                    env["adapter"] = adapter->platform();
+                    env["adapterVersion"] = dice::feedback::hostdetail::clip(adapter->version(), 160);
+                    env["adapterStatus"] = adapter->connectionStatus();
+                }
+                return env;
+            },
+            [] { return dice::feedback::recentLogs("data/logs/app", "data/logs"); },
         });
     } catch (...) { DICE_LOG_WARN("无法打开反馈数据库，意见反馈不可用"); }
     std::unique_ptr<dice::LiveLogService> liveLogs;
