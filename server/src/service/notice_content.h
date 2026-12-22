@@ -30,14 +30,35 @@ inline std::string readable(std::string_view value, size_t limit = 6000) {
                text.end());
     return text;
 }
+// Placeholders some platforms return in place of a real name count as no name.
+inline std::string knownName(const std::string &name, const std::string &id) {
+    auto n = readable(name, 240);
+    std::replace(n.begin(), n.end(), '\n', ' ');
+    return n == readable(id, 180) || n == "用户" || n == "群" || n == "群组" ? std::string() : n;
+}
+inline std::string accountSuffix(const std::string &id) {
+    auto i = readable(id, 180);
+    std::replace(i.begin(), i.end(), '\n', ' ');
+    return i.empty() ? "" : "(" + i + ")";
+}
 inline std::string identity(const std::string &name, const std::string &id,
                             const std::string &fallback = "用户") {
-    auto n = readable(name, 240), i = readable(id, 180);
-    std::replace(n.begin(), n.end(), '\n', ' ');
-    std::replace(i.begin(), i.end(), '\n', ' ');
-    return n.empty() || n == i || n == "用户" || n == "群" || n == "群组"
-               ? fallback + (i.empty() ? "（平台未提供帐号）" : "(" + i + ")")
-               : n + (i.empty() ? "" : "(" + i + ")");
+    const auto n = knownName(name, id), account = accountSuffix(id);
+    return n.empty() ? fallback + (account.empty() ? "（平台未提供帐号）" : account) : n + account;
+}
+// Notices wrap names in <>, so a name containing punctuation or spaces cannot
+// run into the sentence around it.
+inline std::string named(const std::string &name, const std::string &id,
+                         const std::string &unknown = "未知用户名") {
+    auto n = knownName(name, id);
+    const auto account = accountSuffix(id);
+    if (n.empty()) return "<" + unknown + ">" + (account.empty() ? "（平台未提供帐号）" : account);
+    // "<@123>" and "<@everyone>" are real mentions on Discord and QQ.
+    if (n.front() == '@') n.replace(0, 1, "＠");
+    return "<" + n + ">" + account;
+}
+inline std::string namedGroup(const std::string &name, const std::string &id) {
+    return named(name, id, "未知群名");
 }
 inline void enrichOrigin(ProcessingOrigin &origin, AdapterManager &adapters) {
     adapters.enrichLogOrigin(origin, true);
@@ -99,14 +120,15 @@ inline std::string adapterLabel(const ProcessingOrigin &o) {
 inline std::string contextText(const ProcessingOrigin &o, const std::string &body = "", bool includeAdapter = true) {
     std::vector<std::string> parts;
     if (!o.groupId.empty() && body.find(o.groupId) == std::string::npos)
-        parts.push_back("群" + identity(o.groupName, o.groupId, ""));
+        parts.push_back("群" + namedGroup(o.groupName, o.groupId));
     if (!o.userId.empty() && o.userId != "0" && o.userId != o.accountId && body.find(o.userId) == std::string::npos)
-        parts.push_back("用户" + identity(o.userName, o.userId, ""));
+        parts.push_back("用户" + named(o.userName, o.userId));
     if (!o.targetId.empty() && o.targetId != o.groupId && o.targetId != o.userId &&
         body.find(o.targetId) == std::string::npos)
         parts.push_back(o.targetId == "*" ? "所有符合条件的群组"
                                           : std::string(o.targetType == "group" ? "目标群" : "目标用户") +
-                                                identity(o.targetName, o.targetId, ""));
+                                                (o.targetType == "group" ? namedGroup(o.targetName, o.targetId)
+                                                                         : named(o.targetName, o.targetId)));
     if (includeAdapter && (!o.accountId.empty() || !o.accountName.empty()) &&
         (o.accountId.empty() || body.find(o.accountId) == std::string::npos))
         parts.push_back("适配器 " + adapterLabel(o));
@@ -133,7 +155,7 @@ inline std::string operationActor(const ProcessingContext& processing) {
         if (it->kind.find("插件") != std::string::npos)
             return it->name.empty() ? "插件" : "插件「" + readable(it->name, 240) + "」";
     const auto& origin = processing.origin;
-    if (!origin.userId.empty()) return identity(origin.userName, origin.userId);
+    if (!origin.userId.empty()) return "用户" + named(origin.userName, origin.userId);
     if (origin.entry.find("网页") != std::string::npos || origin.entry.find("Web") != std::string::npos)
         return "面板管理员";
     return "系统";

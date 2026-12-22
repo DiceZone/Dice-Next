@@ -15,10 +15,10 @@ struct EventText {
     int level = 2;
 };
 inline std::string groupIdentity(const std::string& name, const std::string& id) {
-    return "群" + identity(name, id, "");
+    return "群" + namedGroup(name, id);
 }
 inline std::string operatorIdentity(const ProcessingOrigin& origin) {
-    if (!origin.userId.empty()) return identity(origin.userName, origin.userId);
+    if (!origin.userId.empty()) return "用户" + named(origin.userName, origin.userId);
     return origin.entry.find("网页") != std::string::npos || origin.entry.find("Web") != std::string::npos
         ? "面板管理员" : "操作人（未提供可核实的昵称和帐号）";
 }
@@ -122,10 +122,10 @@ inline void reconcileOwnLeaveEcho(BotEvent& event) {
 }
 inline EventText groupDeparture(const BotEvent& event, const std::string& groupName,
                                const std::string& operatorName, const std::optional<LeaveIntent>& intent = {}) {
-    const auto label = identity(groupName.empty() && intent ? intent->groupName : groupName, event.groupId, "");
+    const auto label = namedGroup(groupName.empty() && intent ? intent->groupName : groupName, event.groupId);
     const auto group = "群" + label;
     const bool actorKnown = !event.operatorId.empty() && event.operatorId != "0";
-    const auto actor = actorKnown ? identity(operatorName, event.operatorId) : std::string();
+    const auto actor = actorKnown ? named(operatorName, event.operatorId) : std::string();
     auto confirmRequested = [&]() {
         auto body = "平台已确认骰娘退出" + group + "。";
         body += intent->operation == "dismiss" ? "由退群指令优雅退群。" : "此前由" + requestedBy(*intent) + "发起退群。";
@@ -151,7 +151,7 @@ inline EventText groupModeration(const BotEvent& event, const std::string& group
                                 const std::string& operatorName) {
     const auto group = groupIdentity(groupName, event.groupId);
     const bool actorKnown = !event.operatorId.empty() && event.operatorId != "0";
-    const auto by = actorKnown ? "被" + identity(operatorName, event.operatorId) : "被";
+    const auto by = actorKnown ? "被" + named(operatorName, event.operatorId) : "被";
     const auto unknown = actorKnown ? std::string() : "（平台未提供操作者）";
     if (event.type == EventType::kGroupAdmin) {
         if (event.subType != "set" && event.subType != "unset")
@@ -166,7 +166,7 @@ inline EventText groupModeration(const BotEvent& event, const std::string& group
     const bool whole = event.userId == "0" || event.subType == "whole_ban" || event.subType == "whole_lift_ban";
     const bool lift = event.subType == "lift_ban" || event.subType == "whole_lift_ban";
     if (whole) return {"group_ban", lift ? "群全体禁言已解除" : "群已开启全体禁言",
-        group + (actorKnown ? "已由" + identity(operatorName, event.operatorId) : "已") + (lift ? "关闭了全体禁言" : "开启了全体禁言") + unknown + "。", 2};
+        group + (actorKnown ? "已由" + named(operatorName, event.operatorId) : "已") + (lift ? "关闭了全体禁言" : "开启了全体禁言") + unknown + "。", 2};
     if (lift) return {"group_ban", "骰娘禁言已解除", "骰娘在" + group + "中" + by + "解除了禁言" + unknown + "。", 2};
     const auto duration = event.extra.is_object() ? event.extra.value("duration", nlohmann::json()) : nlohmann::json();
     return {"group_ban", "骰娘被禁言", "骰娘在" + group + "中" + by + "禁言" + durationText(duration) + unknown + "。", 2};
@@ -179,8 +179,8 @@ inline std::string joinInviter(const BotEvent& event) {
     return id == "0" || id == event.selfId ? std::string() : id;
 }
 inline EventText groupJoined(const BotEvent& event, const std::string& groupName, const std::string& inviterId, const std::string& inviterName) {
-    return {"group_joined", "骰娘已入群", "新加入群：" + identity(groupName, event.groupId, "群名未知") +
-        (inviterId.empty() ? "，邀请人未知。" : "，邀请人：" + identity(inviterName, inviterId, "昵称未知")), 2};
+    return {"group_joined", "骰娘已入群", "新加入群：" + namedGroup(groupName, event.groupId) +
+        (inviterId.empty() ? "，邀请人未知。" : "，邀请人：" + named(inviterName, inviterId)), 2};
 }
 
 struct JoinNames {
@@ -201,7 +201,7 @@ struct JoinNames {
 inline EventText listChanged(int type, int list, const std::string& id, const std::string& name,
                              bool added, const std::string& reason = "") {
     const std::string label = list == 0 ? "黑名单" : list == 1 ? "白名单" : "骰娘名单";
-    return {"blacklist", label + "变更", "已将" + (type == 1 ? groupIdentity(name, id) : identity(name, id)) +
+    return {"blacklist", label + "变更", "已将" + (type == 1 ? groupIdentity(name, id) : named(name, id)) +
         (added ? "加入" : "移出") + label + "。" + (reason.empty() ? "" : "\n原因：" + readable(reason, 800)), 4};
 }
 inline EventText ruleChanged(const std::string& name, const std::string& verb, size_t channels) {
@@ -219,7 +219,7 @@ inline EventText requestDecision(const BotEvent& event, const std::string& userN
                                  const std::string& outcome, const std::string& reason) {
     const bool friendRequest = event.type == EventType::kFriendRequest;
     const bool invitation = event.subType == "invite";
-    const auto subject = identity(userName, event.userId);
+    const auto subject = named(userName, event.userId);
     auto body = friendRequest ? "收到" + subject + "的好友申请。" : invitation
         ? "收到" + subject + "邀请骰娘加入" + groupIdentity(groupName, event.groupId) + "。"
         : "收到" + subject + "加入" + groupIdentity(groupName, event.groupId) + "的申请。";

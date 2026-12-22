@@ -2814,8 +2814,7 @@ static int realMain(int argc, char* argv[]) {
         };
         auto userLabel = [&](const std::string& uid) -> std::string {
             if (uid.empty()) return uid;
-            std::string n = resolveUserNick(uid, e.groupId);
-            return (n.empty() || n == uid) ? uid : (n + "(" + uid + ")");
+            return dice::notice::named(resolveUserNick(uid, e.groupId), uid);
         };
         auto groupNameForNotice = [&](const std::string& gid) {
             std::string name = a ? a->cachedGroupName(gid) : std::string();
@@ -3414,7 +3413,7 @@ static int realMain(int argc, char* argv[]) {
             if (runLegacyHook("FriendAdd")) return;
             // B：新好友通过通知骰主。
             cmdRouter.notifyMasters({"friend_add", "新好友已添加",
-                "已与" + dice::notice::identity(resolveUserNick(e.userId, ""), e.userId) + "成为好友。", 2}, e.adapterId);
+                "已与" + dice::notice::named(resolveUserNick(e.userId, ""), e.userId) + "成为好友。", 2}, e.adapterId);
             std::string fw = ev.value("friend_welcome", std::string());
             if (fw.empty()) fw = i18n.tr(loc, "event.friend_welcome");
             if (!fw.empty()) a->sendPrivateMessage(e.userId, fw);

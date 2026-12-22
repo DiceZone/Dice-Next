@@ -6066,8 +6066,9 @@ public:
             if (state.rfind("pending:", 0) == 0 && now - std::atoll(state.c_str()+8) < 86400) return tr("pending");
             writeLicense(group, "pending:" + std::to_string(now));
         }
-        notifyMasters({"group_license_request", "群使用许可申请", "群 " + group.targetId + " 的用户 " + msg.senderId +
-            " 申请使用骰娘。可在此骰号私聊发送 .authorize " + group.targetId + " 批准。", 1}, msg.adapterId);
+        notifyMasters({"group_license_request", "群使用许可申请", dice::notice::groupIdentity(
+                groupSettingValue(group.platform, group.targetId, "name", group.adapterId), group.targetId) +
+            "的用户" + dice::notice::named(personNameOf(msg, msg.senderId), msg.senderId) + "申请使用骰娘。可在此骰号私聊发送 .authorize " + group.targetId + " 批准。", 1}, msg.adapterId);
         return tr("pending");
     }
     /// All black/white-list rows (for WebUI 管理 + JS seal.ban.getList/getUser）。
@@ -7696,7 +7697,7 @@ public:
         setTrust(msg.platform, target, nl);
         std::string origin = (msg.type == MessageType::kGroup) ? msg.targetId : msg.senderId;
         dice::notice::notify(cfg_, adapters_, dice::notice::kRoutine,
-            "已将" + dice::notice::identity(name, target) + "的信任等级从 " + std::to_string(cur) + " 调整为 " + std::to_string(nl) + "。",
+            "已将" + dice::notice::named(name, target) + "的信任等级从 " + std::to_string(cur) + " 调整为 " + std::to_string(nl) + "。",
             msg.platform, origin, "trust", msg.adapterId);
         return i18n_.tr(loc, "trust.set", {{"user", dice::notice::identity(name, target)}, {"level", std::to_string(nl)}});
     }
@@ -7721,7 +7722,7 @@ public:
         const std::string origin = msg.type == MessageType::kGroup ? msg.targetId : msg.senderId;
         dice::notice::notify(cfg_, adapters_, censor::noticeMask(match.level),
             i18n_.tr(loc, "censor.owner_notice", {
-                {"user", dice::notice::identity(msg.senderName, msg.senderId)},
+                {"user", dice::notice::named(msg.senderName, msg.senderId)},
                 {"target", msg.type == MessageType::kGroup ? dice::notice::groupIdentity(groupSettingValue(msg.platform, msg.targetId, "name", msg.adapterId), origin) : "私聊"}, {"level", censor::levelName(match.level)},
                 {"count", std::to_string(match.words.size())}
             }), msg.platform, origin, "censor", msg.adapterId);
@@ -7867,14 +7868,14 @@ public:
         if (act == "add") {
             setTrust(msg.platform, target, kTrustAdmin);
             dice::notice::notify(cfg_, adapters_, dice::notice::kCritical,
-                "已授予" + dice::notice::identity(name, target) + "骰娘管理权限。",
+                "已授予" + dice::notice::named(name, target) + "骰娘管理权限。",
                 msg.platform, origin, "admin", msg.adapterId);
             return i18n_.tr(loc, "admin.added", {{"user", dice::notice::identity(name, target)}});
         }
         if (getTrust(msg.platform, target) < kTrustAdmin) return i18n_.tr(loc, "admin.not_admin");
         setTrust(msg.platform, target, kTrustNormal);
         dice::notice::notify(cfg_, adapters_, dice::notice::kCritical,
-            "已收回" + dice::notice::identity(name, target) + "的骰娘管理权限。",
+            "已收回" + dice::notice::named(name, target) + "的骰娘管理权限。",
             msg.platform, origin, "admin", msg.adapterId);
         return i18n_.tr(loc, "admin.removed", {{"user", dice::notice::identity(name, target)}});
     }
@@ -8052,7 +8053,7 @@ public:
             context.origin.targetId = chatId; context.origin.targetType = isGroup ? "group" : "user";
             context.origin.targetName.clear(); dice::notice::enrichOrigin(context.origin, adapters_);
             const auto target = isGroup ? dice::notice::groupIdentity(context.origin.targetName, chatId)
-                : dice::notice::identity(context.origin.targetName, chatId);
+                : dice::notice::named(context.origin.targetName, chatId);
             ProcessingScope scope(std::move(context));
             dice::notice::emitSafely(cfg_, adapters_, {"notice_manage", "通知订阅变更", "已调整" + target +
                 "的通知订阅，" + std::string(change[0] == '+' ? "增加" : "移除") + dice::notice::levelNames(mask) + "级通知。", 1}, adapterId);
@@ -8374,7 +8375,8 @@ public:
             na.push_back(J{{"platform", msg.platform}, {"alias", a1}, {"main", a2}});
             cfg_.set<J>("dice/aliases", na); cfg_.save();
             dice::notice::notify(cfg_, adapters_, dice::notice::kRoutine,
-                "\xe5\xb7\xb2\xe7\xbb\x91\xe5\xae\x9a\xe8\xb4\xa6\xe5\x8f\xb7\xe5\x88\xab\xe5\x90\x8d " + a1 + " -> " + a2,
+                "已绑定帐号别名：" + dice::notice::named(personNameOf(msg, a1), a1) + " -> " +
+                    dice::notice::named(personNameOf(msg, a2), a2) + "。",
                 msg.platform, msg.type == MessageType::kGroup ? msg.targetId : msg.senderId, "alias", msg.adapterId);
             return i18n_.tr(loc, "alias.added", {{"alias", a1}, {"main", a2}});
         }
@@ -8385,7 +8387,7 @@ public:
             if (!found) return i18n_.tr(loc, "alias.not_found");
             cfg_.set<J>("dice/aliases", na); cfg_.save();
             dice::notice::notify(cfg_, adapters_, dice::notice::kRoutine,
-                "已解除帐号别名 " + a1 + " 的绑定。", msg.platform,
+                "已解除帐号别名" + dice::notice::named(personNameOf(msg, a1), a1) + "的绑定。", msg.platform,
                 msg.type == MessageType::kGroup ? msg.targetId : msg.senderId, "alias", msg.adapterId);
             return i18n_.tr(loc, "alias.removed", {{"alias", a1}});
         }

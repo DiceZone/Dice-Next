@@ -308,7 +308,7 @@ TEST(NoticeRules, OnlyTheOriginatingAdapterOmitsItsContextLabel) {
         ASSERT_EQ(source->sent.size(), before + 1);
         ASSERT_EQ(other->sent.size(), before + 1);
         ASSERT_TRUE(source->sent.back().content.find("适配器") == std::string::npos);
-        ASSERT_TRUE(source->sent.back().content.find("群(999999)") != std::string::npos);
+        ASSERT_TRUE(source->sent.back().content.find("群<未知群名>(999999)") != std::string::npos);
         ASSERT_TRUE(other->sent.back().content.find("适配器 OneBot:111111") != std::string::npos);
     }
     source->online = false;
@@ -360,7 +360,7 @@ TEST(NoticeContent, ErrorContainsBusinessContextAndOriginalCauseWithoutDiagnosti
         processing};
     const auto text =
         dice::notice::notificationText(8, "error", report.body(), processing, "2026-10-21 04:00:00");
-    for (const auto *expected : {"[插件错误] 插件「求签」执行失败", "随春生(12345)", "周末调查团(90001)",
+    for (const auto *expected : {"[插件错误] 插件「求签」执行失败", "<随春生>(12345)", "<周末调查团>(90001)",
                                  "OneBot:10000", "main.lua:27: attempt to index a nil value", "缺少签文配置"})
         ASSERT_TRUE(text.find(expected) != std::string::npos);
     for (const auto *absent :
@@ -430,7 +430,7 @@ TEST(NoticeContent, NamesUseOnlyOriginAccountCacheThenPersistentProfiles) {
     adapters.enrichLogOrigin(origin, true);
     ASSERT_EQ(origin.targetName, std::string("历史昵称"));
     ASSERT_TRUE(dice::notice::contextText(origin).find("操作／触发者") == std::string::npos);
-    ASSERT_TRUE(dice::notice::contextText(origin).find("历史昵称(789)") != std::string::npos);
+    ASSERT_TRUE(dice::notice::contextText(origin).find("<历史昵称>(789)") != std::string::npos);
 }
 TEST(NoticeContent, OriginSurvivesNestedAndDeferredPluginScopesWithoutLeakingToNextMessage) {
     dice::ProcessingContext deferred;
@@ -669,7 +669,7 @@ TEST(NoticeContent, DeferredNormalMessageFailureUsesCapturedOriginAndStableError
     ASSERT_EQ(report.processing.sources[0].name, std::string("求签"));
     ASSERT_EQ(report.processing.origin.groupName, std::string("测试团"));
     const auto text = report.text();
-    for (const auto *expected : {"[消息错误]", "不在群内", "90002", "求签", "测试玩家(12346)"})
+    for (const auto *expected : {"[消息错误]", "不在群内", "90002", "求签", "<测试玩家>(12346)"})
         ASSERT_TRUE(text.find(expected) != std::string::npos);
     for (const auto *absent : {"其他插件", "content one", "content two", "关联日志", "msgID"})
         ASSERT_TRUE(text.find(absent) == std::string::npos);
@@ -781,17 +781,31 @@ TEST(NoticeEvents, KickerAndDissolverAlwaysOverrideRecentLeaveRequest) {
         const auto text = dice::notice::groupDeparture(departure(subtype), "未归星璇", "管理员小明", dismissIntent());
         ASSERT_EQ(text.operation, std::string("group_left"));
         ASSERT_EQ(text.title, std::string("骰娘被踢出群聊"));
-        ASSERT_EQ(text.body, std::string("未归星璇(792364383)，操作者：管理员小明(3569827618)"));
+        ASSERT_EQ(text.body, std::string("<未归星璇>(792364383)，操作者：<管理员小明>(3569827618)"));
         ASSERT_TRUE(text.body.find("dismiss") == std::string::npos);
     }
     auto event = departure("disband");
     const auto text = dice::notice::groupDeparture(event, "未归星璇", "小林", dismissIntent());
     ASSERT_EQ(text.title, std::string("群聊已解散"));
-    ASSERT_EQ(text.body, std::string("未归星璇(792364383)，群主：小林(3569827618)"));
+    ASSERT_EQ(text.body, std::string("<未归星璇>(792364383)，群主：<小林>(3569827618)"));
     for (const auto* missing : {"", "0"}) {
         event.operatorId = missing;
-        ASSERT_EQ(dice::notice::groupDeparture(event, "未归星璇", "", dismissIntent()).body, std::string("未归星璇(792364383)"));
+        ASSERT_EQ(dice::notice::groupDeparture(event, "未归星璇", "", dismissIntent()).body, std::string("<未归星璇>(792364383)"));
     }
+}
+TEST(NoticeEvents, NamesAreWrappedAndUnknownOnesSaySo) {
+    using dice::notice::named;
+    ASSERT_EQ(named("希亚", "1707642"), std::string("<希亚>(1707642)"));
+    ASSERT_EQ(named("", "1707642"), std::string("<未知用户名>(1707642)"));
+    ASSERT_EQ(named("1707642", "1707642"), std::string("<未知用户名>(1707642)"));
+    ASSERT_EQ(dice::notice::groupIdentity("未归星璇", "792364383"), std::string("群<未归星璇>(792364383)"));
+    ASSERT_EQ(dice::notice::groupIdentity("", "792364383"), std::string("群<未知群名>(792364383)"));
+    // Must not turn into a mention on platforms that use <@...>.
+    ASSERT_EQ(named("@everyone", "7"), std::string("<＠everyone>(7)"));
+    // Log labels and command replies keep the plain form.
+    ASSERT_EQ(dice::notice::identity("希亚", "1707642"), std::string("希亚(1707642)"));
+    dice::BotEvent e; e.type = dice::EventType::kFriendRequest; e.userId = "1707642";
+    ASSERT_TRUE(dice::notice::requestDecision(e, "希亚", "", "等待人工处理", "").body.rfind("收到<希亚>(1707642)的好友申请。", 0) == 0);
 }
 TEST(NoticeEvents, GroupJoinOnlyNamesAnInviterNotAnApprover) {
     dice::BotEvent e;
@@ -801,8 +815,8 @@ TEST(NoticeEvents, GroupJoinOnlyNamesAnInviterNotAnApprover) {
         const auto text = dice::notice::groupJoined(e, "周末团", id, id == "20002" ? "小林" : "");
         return dice::notice::notificationText(text.level, text.operation, text.body, {}, "", text.title);
     };
-    const std::string known = "[骰娘已入群] 新加入群：周末团(10001)，邀请人：小林(20002)";
-    const std::string unknown = "[骰娘已入群] 新加入群：周末团(10001)，邀请人未知。";
+    const std::string known = "[骰娘已入群] 新加入群：<周末团>(10001)，邀请人：<小林>(20002)";
+    const std::string unknown = "[骰娘已入群] 新加入群：<周末团>(10001)，邀请人未知。";
     ASSERT_EQ(render(), known);
     e.subType = "approve"; ASSERT_EQ(render(), unknown);
     e.extra = {{"invitor_id", 20002}}; e.operatorId = "40004"; ASSERT_EQ(render(), known);
@@ -815,11 +829,11 @@ TEST(NoticeEvents, SubmittedRequestIsNotConfirmationAndUnknownEventsNeverInventC
     auto intent = dismissIntent(); intent.reason = "骰主主动请离";
     const auto requested = dice::notice::leaveRequested("792364383", intent);
     ASSERT_EQ(requested.operation, std::string("dismiss"));
-    ASSERT_EQ(requested.body, std::string("希亚(1707642)发送退群指令请求骰娘退出群未归星璇(792364383)，待平台确认。\n原因：骰主主动请离"));
+    ASSERT_EQ(requested.body, std::string("用户<希亚>(1707642)发送退群指令请求骰娘退出群<未归星璇>(792364383)，待平台确认。\n原因：骰主主动请离"));
     auto event = departure("leave");
     const auto confirmed = dice::notice::groupDeparture(event, "", "", intent);
     ASSERT_EQ(confirmed.title, std::string("骰娘退群已确认"));
-    ASSERT_TRUE(confirmed.body.find("未归星璇(792364383)") != std::string::npos);
+    ASSERT_TRUE(confirmed.body.find("<未归星璇>(792364383)") != std::string::npos);
     ASSERT_TRUE(confirmed.body.find("骰主主动请离") != std::string::npos);
     const auto external = dice::notice::groupDeparture(event, "未归星璇", "");
     ASSERT_EQ(external.title, std::string("骰娘主动退出群聊"));
@@ -829,7 +843,7 @@ TEST(NoticeEvents, SubmittedRequestIsNotConfirmationAndUnknownEventsNeverInventC
     ASSERT_EQ(unknown.title, std::string("骰娘离群（原因未知）"));
     ASSERT_TRUE(unknown.body.find("不能据此认定") != std::string::npos);
     event.subType = "kick_me"; event.operatorId.clear();
-    ASSERT_EQ(dice::notice::groupDeparture(event, "未归星璇", "").body, std::string("未归星璇(792364383)"));
+    ASSERT_EQ(dice::notice::groupDeparture(event, "未归星璇", "").body, std::string("<未归星璇>(792364383)"));
 }
 TEST(NoticeEvents, UnattributedKickAfterDismissConfirmsLeaveAndSkipsBlacklist) {
     auto intent = dismissIntent(); intent.reason = "礼貌退群";
@@ -839,7 +853,7 @@ TEST(NoticeEvents, UnattributedKickAfterDismissConfirmsLeaveAndSkipsBlacklist) {
         auto text = dice::notice::groupDeparture(event, "未归星璇", "", intent);
         ASSERT_EQ(text.operation, std::string("group_left"));
         ASSERT_EQ(text.title, std::string("骰娘退群已确认"));
-        ASSERT_EQ(text.body, std::string("平台已确认骰娘退出群未归星璇(792364383)。由退群指令优雅退群。\n原因：礼貌退群"));
+        ASSERT_EQ(text.body, std::string("平台已确认骰娘退出群<未归星璇>(792364383)。由退群指令优雅退群。\n原因：礼貌退群"));
         event.operatorId = "0";
         ASSERT_EQ(dice::notice::groupDeparture(event, "未归星璇", "", intent).title, std::string("骰娘退群已确认"));
         event.operatorId = event.selfId;
@@ -861,7 +875,7 @@ TEST(NoticeEvents, UnattributedKickAfterDismissConfirmsLeaveAndSkipsBlacklist) {
     ASSERT_TRUE(dice::notice::LeaveIntents::instance().peek(event.adapterId, event.platform, event.groupId).has_value());
     const auto echoed = dice::notice::groupDeparture(event, "未归星璇", "", intent);
     ASSERT_EQ(echoed.title, std::string("骰娘退群已确认"));
-    ASSERT_TRUE(echoed.body.find("未归星璇(792364383)") != std::string::npos);
+    ASSERT_TRUE(echoed.body.find("<未归星璇>(792364383)") != std::string::npos);
     ASSERT_TRUE(echoed.body.find("由退群指令优雅退群。") != std::string::npos);
     auto stillKick = departure("kick");
     stillKick.adapterId = event.adapterId; stillKick.platform = event.platform; stillKick.groupId = event.groupId;
@@ -888,7 +902,7 @@ TEST(NoticeEvents, LeaveCorrelationIsConsumedScopedExpiredAndBounded) {
 TEST(NoticeEvents, ModerationDistinguishesDurationUnmuteWholeGroupAndAdminChanges) {
     auto e = departure("ban"); e.type = dice::EventType::kGroupBan; e.extra = {{"duration", 90061}};
     auto text = dice::notice::groupModeration(e, "未归星璇", "小明");
-    ASSERT_TRUE(text.body.find("被小明(3569827618)禁言1天1小时1分钟1秒") != std::string::npos);
+    ASSERT_TRUE(text.body.find("被<小明>(3569827618)禁言1天1小时1分钟1秒") != std::string::npos);
     ASSERT_EQ(dice::notice::durationText("3600"), std::string("（平台未提供有效时长）"));
     ASSERT_EQ(dice::notice::durationText(-1), std::string("（平台未提供有效时长）"));
     ASSERT_EQ(dice::notice::durationText(UINT64_MAX), std::string("（平台未提供有效时长）"));
@@ -898,7 +912,7 @@ TEST(NoticeEvents, ModerationDistinguishesDurationUnmuteWholeGroupAndAdminChange
     ASSERT_TRUE(dice::notice::groupModeration(e, "未归星璇", "小明").body.find("全体禁言") != std::string::npos);
     e.type = dice::EventType::kGroupAdmin; e.subType = "set";
     ASSERT_EQ(dice::notice::groupModeration(e, "未归星璇", "小明").title, std::string("骰娘获得群管理权限"));
-    ASSERT_TRUE(dice::notice::groupModeration(e, "未归星璇", "小明").body.find("被小明(3569827618)设为管理员") != std::string::npos);
+    ASSERT_TRUE(dice::notice::groupModeration(e, "未归星璇", "小明").body.find("被<小明>(3569827618)设为管理员") != std::string::npos);
     e.operatorId = "0";
     ASSERT_TRUE(dice::notice::groupModeration(e, "未归星璇", "").body.find("被群主设为管理员。") != std::string::npos);
     e.subType = "unset"; e.operatorId.clear();
@@ -949,12 +963,12 @@ TEST(NoticeEvents, RequestDecisionIncludesOutcomeReasonAndCommentWithoutClaiming
     dice::BotEvent e; e.type = dice::EventType::kFriendRequest; e.userId = "1707642"; e.comment = "跑团邀请";
     auto text = dice::notice::requestDecision(e, "希亚", "", "等待人工处理", "当前好友策略为手动处理");
     ASSERT_EQ(text.operation, std::string("friend_req"));
-    for (const auto* expected : {"希亚(1707642)", "等待人工处理", "手动处理", "跑团邀请"})
+    for (const auto* expected : {"<希亚>(1707642)", "等待人工处理", "手动处理", "跑团邀请"})
         ASSERT_TRUE(text.body.find(expected) != std::string::npos);
     e.type = dice::EventType::kGroupRequest; e.subType = "invite"; e.groupId = "792364383";
     text = dice::notice::requestDecision(e, "希亚", "未归星璇", "已提交自动同意", "当前策略允许加群");
     ASSERT_EQ(text.operation, std::string("group_invite"));
-    ASSERT_TRUE(text.body.find("邀请骰娘加入群未归星璇(792364383)") != std::string::npos);
+    ASSERT_TRUE(text.body.find("邀请骰娘加入群<未归星璇>(792364383)") != std::string::npos);
     ASSERT_TRUE(text.body.find("已提交") != std::string::npos);
     e.subType = "add";
     ASSERT_EQ(dice::notice::requestDecision(e, "希亚", "未归星璇", "等待人工处理", "").operation, std::string("group_request"));
@@ -967,13 +981,13 @@ TEST(NoticeEvents, ManagementTitlesRemainSpecificAndPluginActorIsPreserved) {
     ASSERT_EQ(dice::notice::notificationText(2, "global", "已修改设置。", panel, ""),
               std::string("[全局设置变更] 面板管理员：已修改设置。"));
     panel.origin.userId = "1707642"; panel.origin.userName = "希亚";
-    ASSERT_EQ(dice::notice::operationActor(panel), std::string("希亚(1707642)"));
-    ASSERT_EQ(dice::notice::operatorIdentity(panel.origin), std::string("希亚(1707642)"));
+    ASSERT_EQ(dice::notice::operationActor(panel), std::string("用户<希亚>(1707642)"));
+    ASSERT_EQ(dice::notice::operatorIdentity(panel.origin), std::string("用户<希亚>(1707642)"));
     const dice::ProcessingContext plugin{{{"JS 插件", "群管助手", "helper.js", ""}}, "", ""};
     for (int list = 0; list != 3; ++list) {
         const auto event = dice::notice::listChanged(1, list, "792364383", "未归星璇", true, "骰主操作");
         const auto text = dice::notice::notificationText(event.level, event.operation, event.body, plugin, "", event.title);
-        ASSERT_TRUE(text.find("插件「群管助手」：已将群未归星璇(792364383)加入") != std::string::npos);
+        ASSERT_TRUE(text.find("插件「群管助手」：已将群<未归星璇>(792364383)加入") != std::string::npos);
     }
     ASSERT_EQ(dice::notice::levelNames(15), std::string("例行、重要、关键、错误"));
     ASSERT_EQ(dice::notice::levelNames(10), std::string("重要、错误"));

@@ -152,14 +152,14 @@ TEST(OfficialNames, JoinNoticeUsesTheLateGroupAndInviterNamesWithPublicIds) {
     const notice::JoinNames names{event.extra.value("group_name", ""), inviter, event.extra.value("operator_name", "")};
     ASSERT_TRUE(names.missingGroup(event) && names.missingInviter());
     ASSERT_EQ(names.render(event, *f.adapter).body,
-        "新加入群：群名未知(" + event.groupId + ")，邀请人：昵称未知(" + inviter + ")");
+        "新加入群：<未知群名>(" + event.groupId + ")，邀请人：<未知用户名>(" + inviter + ")");
     for (size_t i = 0; i < f.requests.size(); ++i) {
         if (f.requests[i].path == "/v2/groups/group-A/info") f.answer(i, {{"group_name", "周末团"}});
         else if (f.requests[i].path == "/v2/groups/group-A/members/member-B")
             f.answer(i, {{"member_openid", "member-B"}, {"username", "小林"}});
     }
     ASSERT_EQ(names.render(event, *f.adapter).body,
-        "新加入群：周末团(" + event.groupId + ")，邀请人：小林(" + inviter + ")");
+        "新加入群：<周末团>(" + event.groupId + ")，邀请人：<小林>(" + inviter + ")");
 }
 
 TEST(OfficialNames, JoinNoticeRecognizesTheOperatorInTheEvent) {
