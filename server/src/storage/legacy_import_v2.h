@@ -1624,16 +1624,16 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
     if (!fs::exists(dir)) return 0;
     const auto rawIndex = luaMod->confGet("game:index", "sessions");
     json index = rawIndex.empty() ? json::object() : json::parse(rawIndex);
-    if (!index.is_object()) throw std::runtime_error("已有团务索引损坏；未替换");
+    if (!index.is_object()) throw std::runtime_error("已有跨群团务索引损坏；未替换");
     int imported = 0;
     migration_resources::walk(root, dir, [&](const fs::path& path) {
         if (migration_resources::lowerExtension(path) != ".json") return;
         const auto name = migration_resources::utf8(path.filename());
         const auto old = json::parse(readFile(path));
-        if (!old.is_object()) throw std::runtime_error("旧团务不是对象");
+        if (!old.is_object()) throw std::runtime_error("旧版跨群团务不是对象");
         const auto areas = legacySessionAreas(old.contains("chats") ? old["chats"] : old.value("room", json{}));
         if (areas.empty()) {
-            if (diagnostics) legacyResourceDetail(*diagnostics, name, "preserved", "私聊/频道/无可定位群的团务未自动启用");
+            if (diagnostics) legacyResourceDetail(*diagnostics, name, "preserved", "私聊/频道/无可定位群的跨群团务未自动启用");
             return;
         }
         const auto source = migration_resources::sourceIdentity(root, path), key = migration_resources::hash(source);
@@ -1644,7 +1644,7 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
             std::set<std::string> seen;
             auto sortedAreas = areas; std::sort(sortedAreas.begin(), sortedAreas.end());
             for (const auto& [code, value] : index.items()) {
-                if (!value.is_string()) throw std::runtime_error("已有团务索引条目格式错误");
+                if (!value.is_string()) throw std::runtime_error("已有跨群团务索引条目格式错误");
                 const auto id = value.get<std::string>(), candidateScope = "game:session:" + id;
                 if (id.rfind("legacy-", 0) != 0 || !seen.insert(id).second) continue;
                 const auto priorName = luaMod->confGet(candidateScope, "__name");
@@ -1660,13 +1660,13 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
             if (selected != opts.sessionMappings.end() && selected->second != "__new__") {
                 bool valid = false;
                 for (const auto& candidate : candidates) if (candidate["id"] == selected->second) valid = true;
-                if (!valid) throw std::runtime_error("所确认的旧团务衔接目标不在本次候选中；未修改现有团务");
+                if (!valid) throw std::runtime_error("所确认的旧版跨群团务衔接目标不在本次候选中；未修改现有跨群团务");
                 session = selected->second;
             } else if (!candidates.empty() && selected == opts.sessionMappings.end()) {
                 if (diagnostics) {
                     diagnostics->confirmations.push_back({{"key", key}, {"file", name}, {"name", gameName}, {"candidates", candidates}});
-                    legacyResourceDetail(*diagnostics, name, "preserved", "发现早期导入记录或相同团务副本；请确认衔接目标，未新建重复团务");
-                } else throw std::runtime_error("旧团务需确认衔接目标；未新建重复团务");
+                    legacyResourceDetail(*diagnostics, name, "preserved", "发现早期导入记录或相同跨群团务副本；请确认衔接目标，未新建重复跨群团务");
+                } else throw std::runtime_error("旧版跨群团务需确认衔接目标；未新建重复跨群团务");
                 if (old.contains("log") && old["log"].is_object()) {
                     const auto file = old["log"].value("file", std::string());
                     if (!file.empty()) { LegacyLogContext pending; pending.pendingSession = true; logContexts[file] = pending; }
@@ -1680,18 +1680,18 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
         const auto previous = luaMod->confGet(scope, "__legacySource");
         const auto rawAliases = luaMod->confGet(scope, "__legacyAliases");
         json aliases = rawAliases.empty() ? json::array() : json::parse(rawAliases);
-        if (!aliases.is_array()) throw std::runtime_error("团务来源别名损坏；未修改");
+        if (!aliases.is_array()) throw std::runtime_error("跨群团务来源别名损坏；未修改");
         bool knownAlias = false;
         for (const auto& alias : aliases) if (alias == source) knownAlias = true;
         if (!previous.empty() && previous != source && !knownAlias && !opts.sessionMappings.count(key))
-            throw std::runtime_error("团务来源标识冲突");
+            throw std::runtime_error("跨群团务来源标识冲突");
         auto code = existing ? luaMod->confGet(scope, "__code") : nextLegacyGameCode(index);
-        if (code.empty()) throw std::runtime_error("已有迁移团号缺失；未重新生成团务");
+        if (code.empty()) throw std::runtime_error("已有迁移团号缺失；未重新生成跨群团务");
         std::vector<std::tuple<std::string, std::string, std::string>> values;
         auto set = [&](const std::string& field, const std::string& value) {
             const auto current = luaMod->confGet(scope, field);
             if (!existing || current.empty() || current == value || opts.overwriteData) values.emplace_back(scope, field, value);
-            else if (diagnostics) legacyResourceDetail(*diagnostics, name + "/" + field, "skipped", "保留现有团务变量");
+            else if (diagnostics) legacyResourceDetail(*diagnostics, name + "/" + field, "skipped", "保留现有跨群团务变量");
         };
         set("__name", gameName); set("__code", code); set("__areas", json(areas).dump());
         // The original owner/source stays intact when a confirmed copy is
@@ -1725,9 +1725,9 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
             set("__rou", roulette.dump());
         }
         json data = old.value("conf", json::object());
-        if (!data.is_object()) throw std::runtime_error("旧团务 conf 不是对象");
+        if (!data.is_object()) throw std::runtime_error("旧版跨群团务 conf 不是对象");
         if (old.contains("data")) {
-            if (!old["data"].is_object()) throw std::runtime_error("旧团务 data 不是对象");
+            if (!old["data"].is_object()) throw std::runtime_error("旧版跨群团务 data 不是对象");
             for (const auto& [field, value] : old["data"].items()) data[field] = value;
         }
         for (const auto& [field, value] : data.items()) {
@@ -1738,10 +1738,10 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
         for (const auto& group : areas) {
             const auto current = luaMod->confGet("game:" + group, "__session");
             if (current.empty() || current == session || opts.overwriteData) values.emplace_back("game:" + group, "__session", session);
-            else if (diagnostics) legacyResourceDetail(*diagnostics, name + "/" + group, "skipped", "保留本群当前活动团务");
+            else if (diagnostics) legacyResourceDetail(*diagnostics, name + "/" + group, "skipped", "保留本群当前活动跨群团务");
         }
         index[code] = session; values.emplace_back("game:index", "sessions", index.dump());
-        if (!luaMod->confSetBatch(values)) throw std::runtime_error("无法保存迁移团务");
+        if (!luaMod->confSetBatch(values)) throw std::runtime_error("无法保存迁移跨群团务");
         LegacyLogContext context; context.groupId = areas.front(); context.groupIds = areas;
         context.name = gameName; context.gameName = gameName; context.gameCode = code;
         context.createdAt = legacyIsoFromEpoch(old.value("create_time", 0LL));
@@ -1872,7 +1872,7 @@ inline int importLogs(Database& db, const fs::path& root,
         LegacyLogContext context;
         if (const auto it = contexts.find(file); it != contexts.end()) context = it->second;
         if (context.pendingSession) {
-            if (diagnostics) legacyResourceDetail(*diagnostics, file, "preserved", "关联团务需要确认衔接；未创建未关联或状态错误的日志");
+            if (diagnostics) legacyResourceDetail(*diagnostics, file, "preserved", "关联跨群团务需要确认衔接；未创建未关联或状态错误的日志");
             return;
         }
         if (context.groupId.empty()) {
@@ -2201,7 +2201,7 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     }
     int settings = timed("群设置", [&] { return importChatConf(db, userDir, groups, luaMod, opts, &groupDetails); });
     std::map<std::string, LegacyLogContext> contexts;
-    int sessions = timed("团务", [&] { return importSessions(root, luaMod, contexts, opts, &sessionDetails); });
+    int sessions = timed("跨群团务", [&] { return importSessions(root, luaMod, contexts, opts, &sessionDetails); });
     int logs = timed("跑团日志", [&] { return importLogs(db, root, contexts, logMessages, opts, &logDetails); });
     bool review = orphans > 0 || referenceReport.ambiguous > 0 || referenceReport.unresolved > 0;
     auto addDetails = [&](const char* stage, const ImportResult& result) {
@@ -2213,7 +2213,7 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     };
     addDetails("人物卡", cardsDetails); addDetails("用户数据", usersDetails); addDetails("帮助", helpDetails);
     addDetails("控制台配置", consoleDetails);
-    addDetails("群设置", groupDetails); addDetails("团务", sessionDetails); addDetails("日志", logDetails);
+    addDetails("群设置", groupDetails); addDetails("跨群团务", sessionDetails); addDetails("日志", logDetails);
     addDetails("牌堆", decks); addDetails("模组", mods); addDetails("插件", plugins);
     if (assets.is_object()) {
         for (const auto& item : assets.value("files", json::object()).value("details", json::array())) {
@@ -2251,7 +2251,7 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
         report["ok"] = false; report["complete"] = false; report["partial"] = true;
         report["errors"].push_back({{"stage", "保存报告"}, {"reason", error.what()}});
     }
-    DICE_LOG_INFO("旧数据迁移结束：人物卡 {}，回复 {}，团务 {}，日志 {}；错误 {}，{}",
+    DICE_LOG_INFO("旧数据迁移结束：人物卡 {}，回复 {}，跨群团务 {}，日志 {}；错误 {}，{}",
         cards, replies, sessions, logs, report["errors"].size(), report.value("complete", false) ? "完整完成" : "请查看报告中的待确认项");
     return report;
 }

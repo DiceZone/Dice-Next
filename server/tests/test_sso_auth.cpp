@@ -215,6 +215,41 @@ TEST(SsoAuth, BackgroundTaskStopsPromptlyOnDestruction) {
     ASSERT_TRUE(done.load());
 }
 
+TEST(SsoAuth, AppResultsOnlyGoToTheLoopbackAddress) {
+    const std::string challenge = sso::pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+    const auto app = sso::appReturnFrom("53123", challenge);
+    ASSERT_TRUE(app.has_value());
+    ASSERT_EQ(sso::appReturnUrl(*app, "code", "a&b"),
+              "http://127.0.0.1:53123/sso?state=" + challenge + "&code=a%26b");
+    for (const char* port : {"", "80", "1023", "65536", "0053", "+5312", "53123@evil.example", "99999999999"})
+        ASSERT_FALSE(sso::appReturnFrom(port, challenge).has_value());
+    for (const std::string& bad : {std::string(), std::string("short"), challenge + "A", std::string(42, 'a') + "/"})
+        ASSERT_FALSE(sso::appReturnFrom("53123", bad).has_value());
+}
+
+TEST(SsoAuth, AppLoginNeedsTheVerifierThatStartedIt) {
+    const std::string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const std::string challenge = sso::pkceChallenge(verifier);
+    ASSERT_TRUE(sso::verifierMatches(verifier, challenge));
+    ASSERT_FALSE(sso::verifierMatches(sso::randomUrlToken(48), challenge));
+    ASSERT_FALSE(sso::verifierMatches(challenge, challenge));
+    ASSERT_FALSE(sso::verifierMatches("", ""));
+}
+
+TEST(SsoAuth, AppCodesWorkOnceAndExpire) {
+    sso::AppLoginStore store;
+    const std::time_t now = 1000;
+    const auto code = store.put({"bdc", "c", {{"kind", "bdc"}, {"qq", "10001"}}}, now);
+    ASSERT_FALSE(code.empty());
+    ASSERT_FALSE(store.take("unknown", now).has_value());
+    const auto login = store.take(code, now + sso::kAppCodeSeconds);
+    ASSERT_TRUE(login.has_value());
+    ASSERT_EQ(login->identity.value("qq", std::string()), std::string("10001"));
+    ASSERT_FALSE(store.take(code, now).has_value());
+    const auto late = store.put({"bdc", "c", json::object()}, now);
+    ASSERT_FALSE(store.take(late, now + sso::kAppCodeSeconds + 1).has_value());
+}
+
 TEST(SsoAuth, SecretsAreRedactedForRestrictedAdmins) {
     json body = {
         {"code", 0},

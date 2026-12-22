@@ -113,14 +113,14 @@ inline std::string disabledHtmlPage() {
 inline std::string setupLocalOnlyHtmlPage() {
     return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-           "<title>Dice!Next — 请先在本机设置管理口令</title>"
+           "<title>Dice!Next — 请先在本机设置管理密码</title>"
            "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
            "background:#f6f7f9;color:#252a37;font-family:system-ui,-apple-system,sans-serif;padding:24px}"
            ".card{max-width:420px;background:#fff;border:1px solid #e1e4ea;border-radius:12px;padding:28px;"
            "box-shadow:0 4px 16px rgba(0,0,0,.06)}h1{margin:0 0 10px;font-size:18px}"
            "p{margin:0;font-size:14px;line-height:1.6;color:#667085}</style></head><body>"
-           "<div class=\"card\"><h1>请先在本机应用设置管理口令</h1>"
-           "<p>当前 Dice!Next 实例尚未设置面板管理口令。出于安全考虑，请先在本机 Dice!Next 应用中完成首次设密，然后再从外部浏览器登录访问。</p>"
+           "<div class=\"card\"><h1>请先在本机应用设置管理密码</h1>"
+           "<p>当前 Dice!Next 实例尚未设置面板管理密码。出于安全考虑，请先在本机 Dice!Next 应用中完成首次密码设置，然后再从外部浏览器登录访问。</p>"
            "</div></body></html>";
 }
 

@@ -88,7 +88,7 @@ inline const char* catalogSql() {
             SELECT id, group_id, gm_id, status, created_at,
                 json_extract(meta,'$.gameCode') AS code,
                 CASE WHEN json_type(meta,'$.gameName')='text' THEN json_extract(meta,'$.gameName')
-                     ELSE '未命名团务' END AS name
+                     ELSE '未命名跨群团务' END AS name
             FROM metadata WHERE json_type(meta,'$.gameCode')='text' AND json_extract(meta,'$.gameCode')<>''
         ), logged AS MATERIALIZED (
             SELECT code, MIN(id) AS firstId, json_group_array(DISTINCT group_id) AS groups,

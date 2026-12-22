@@ -3791,7 +3791,7 @@ static int realMain(int argc, char* argv[]) {
 #ifdef __ANDROID__
     // WebView still opens 127.0.0.1 (passwordless). LAN peers on 0.0.0.0 need a panel password.
     if (host == "0.0.0.0" || host == "::")
-        DICE_LOG_INFO_M("管理面板", "局域网可用 http://<手机IP>:{} ；本机页面免密，其它设备需口令。", port);
+        DICE_LOG_INFO_M("管理面板", "局域网可用 http://<手机IP>:{} ；本机页面免密，其它设备需密码。", port);
 #endif
 
     auto& app = drogon::app();
@@ -3894,7 +3894,8 @@ static int realMain(int argc, char* argv[]) {
                 path == "/api/auth/logout" || path == "/api/auth/setup" ||
                 // 第三方登录：登录页列表、发起授权、回调与图标无需会话。
                 path == "/api/auth/sso/providers" || path == "/api/auth/sso/start" ||
-                path == "/api/auth/sso/callback" || path.rfind("/api/auth/sso/logo/", 0) == 0) { next(); return; }
+                path == "/api/auth/sso/callback" || path == "/api/auth/sso/app/exchange" ||
+                path.rfind("/api/auth/sso/logo/", 0) == 0) { next(); return; }
             // BDC daemon obtains this instance's generated API key only from inside
             // the managed container. Host/remote requests never see this bypass.
             if (diceFlatsManaged && path == "/api/managed/bootstrap" &&
@@ -4016,7 +4017,8 @@ static int realMain(int argc, char* argv[]) {
                                                    {"provider", identity.value("provider", std::string("bdc"))},
                                                    {"label", identity.value("label", std::string())}}
                                   : nlohmann::json(nullptr)},
-                              {"sso", required ? dice::sso::detail::loginProviders(configMgr) : nlohmann::json::array()}}}});
+                              {"sso", required ? dice::sso::detail::loginProviders(configMgr) : nlohmann::json::array()},
+                              {"sso_app", true}}}});
                 if (authed && usedLegacyCookie) {
                     // Preserve the remaining 30-day lifetime when migrating a
                     // trusted cookie; memory-only sessions stay session cookies.
@@ -4048,7 +4050,7 @@ static int realMain(int argc, char* argv[]) {
                     auto j = nlohmann::json::parse(req->getBody());
                         std::string pw = j.value("password", "");
                         if (!dice::WebAuth::instance().hasPassword()) {
-                            cb(jResp({{"code", 401}, {"message", "请先设置管理口令"}}, drogon::k401Unauthorized));
+                            cb(jResp({{"code", 401}, {"message", "请先设置管理密码"}}, drogon::k401Unauthorized));
                             return;
                         }
                         if (dice::WebAuth::instance().checkPassword(pw)) {
@@ -4058,10 +4060,10 @@ static int realMain(int argc, char* argv[]) {
                             if (!standard || !newPassword.empty()) {
                                 if (!dice::WebAuth::isValidNewPassword(newPassword)) {
                                     if (standard) {
-                                        cb(jResp({{"code", 400}, {"message", "口令须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
+                                        cb(jResp({{"code", 400}, {"message", "密码须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
                                         return;
                                     }
-                                    cb(jResp({{"code", 409}, {"message", "旧口令不符合当前安全规则，必须修改"},
+                                    cb(jResp({{"code", 409}, {"message", "旧密码不符合当前安全规则，必须修改"},
                                               {"data", {{"must_change_password", true}}}},
                                              drogon::k409Conflict));
                                     return;
@@ -4071,7 +4073,7 @@ static int realMain(int argc, char* argv[]) {
                                 storePanelPassword(configMgr, newPassword);
                                 if (!configMgr.save()) {
                                     configMgr.set<std::string>("webui/password", previousStoredPassword);
-                                    cb(jResp({{"code", 1}, {"message", "无法保存新口令，请检查 config 目录写入权限"}},
+                                    cb(jResp({{"code", 1}, {"message", "无法保存新密码，请检查 config 目录写入权限"}},
                                              drogon::k500InternalServerError));
                                     return;
                                 }
@@ -4143,12 +4145,12 @@ static int realMain(int argc, char* argv[]) {
                         return;
                     }
                     if (dice::WebAuth::instance().hasPassword()) {
-                        cb(jResp({{"code", 403}, {"message", "口令已设置"}}, drogon::k403Forbidden));
+                        cb(jResp({{"code", 403}, {"message", "密码已设置"}}, drogon::k403Forbidden));
                         return;
                     }
                     auto j = nlohmann::json::parse(req->getBody());
                     std::string pw = j.value("password", "");
-                    if (!dice::WebAuth::isValidNewPassword(pw)) { cb(jResp({{"code", 400}, {"message", "口令须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest)); return; }
+                    if (!dice::WebAuth::isValidNewPassword(pw)) { cb(jResp({{"code", 400}, {"message", "密码须为 8-64 位，且必须包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest)); return; }
                     storePanelPassword(configMgr, pw);
                     configMgr.save();
                     dice::WebAuth::instance().setPassword(pw);
@@ -4186,7 +4188,7 @@ static int realMain(int argc, char* argv[]) {
                         auto j = nlohmann::json::parse(req->getBody());
                         std::string pw = j.value("password", "");
                         if (!dice::WebAuth::isValidNewPassword(pw, true)) {
-                            cb(jResp({{"code", 400}, {"message", "口令须为空，或为 8-64 位且包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
+                            cb(jResp({{"code", 400}, {"message", "密码须为空，或为 8-64 位且包含大写字母、小写字母、数字和半角特殊符号"}}, drogon::k400BadRequest));
                             return;
                         }
                         storePanelPassword(configMgr, pw);

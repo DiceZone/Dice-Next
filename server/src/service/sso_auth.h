@@ -39,6 +39,7 @@ inline constexpr const char* kCallbackPath = "/api/auth/sso/callback";
 inline constexpr const char* kStateCookie = "dn_sso_state";
 inline constexpr int kSessionSeconds = 24 * 3600;
 inline constexpr int kFlowSeconds = 600;
+inline constexpr int kAppCodeSeconds = 60;
 inline constexpr int kTrustAdmin = 4;
 inline constexpr int kTrustMaster = 256;
 
@@ -316,43 +317,82 @@ inline std::optional<Endpoints> discover(const std::string& issuerRaw) {
     return endpoints;
 }
 
-// ─── 授权流程状态 ─────────────────────────────────────────────────
-struct Flow {
-    std::string provider, verifier, redirectUri, base, purpose, bindToken;
-    std::time_t created = 0;
+// ─── App 登录 ────────────────────────────────────────────────────
+// Dice!Next App 用系统浏览器授权：浏览器只把一次性代码送到本机回环地址（RFC 8252），
+// App 再凭只有自己知道的 verifier 换取会话，浏览器本身不会得到会话。
+struct AppReturn {
+    int port = 0;
+    std::string challenge;   // S256(verifier)，同时作为 App 核对回调的 state
 };
 
-class FlowStore {
+inline bool isPkceToken(const std::string& value, size_t minSize, size_t maxSize) {
+    return value.size() >= minSize && value.size() <= maxSize &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
+}
+
+inline std::optional<AppReturn> appReturnFrom(const std::string& port, const std::string& challenge) {
+    if (port.empty() || port.size() > 5 || port.front() == '0' ||
+        !std::all_of(port.begin(), port.end(), [](unsigned char c) { return std::isdigit(c); })) return std::nullopt;
+    const int number = std::stoi(port);
+    if (number < 1024 || number > 65535 || !isPkceToken(challenge, 43, 43)) return std::nullopt;
+    return AppReturn{number, challenge};
+}
+
+inline std::string appReturnUrl(const AppReturn& app, const std::string& key, const std::string& value) {
+    return "http://127.0.0.1:" + std::to_string(app.port) + "/sso?state=" + urlEncode(app.challenge) +
+           "&" + urlEncode(key) + "=" + urlEncode(value);
+}
+
+inline bool verifierMatches(const std::string& verifier, const std::string& challenge) {
+    return isPkceToken(verifier, 43, 128) && !challenge.empty() && pkceChallenge(verifier) == challenge;
+}
+
+// ─── 授权流程状态 ─────────────────────────────────────────────────
+/// 只能取用一次、到期作废的内存记录；键为随机值。
+template <typename Value, int Seconds>
+class OneTimeStore {
 public:
-    static FlowStore& instance() { static FlowStore store; return store; }
-    std::string put(Flow flow) {
+    static OneTimeStore& instance() { static OneTimeStore store; return store; }
+    std::string put(Value value, std::time_t now = std::time(nullptr)) {
         std::lock_guard lock(mutex_);
-        prune();
-        if (flows_.size() >= 200) return {};
-        const std::string state = randomUrlToken(24);
-        if (state.empty()) return {};
-        flow.created = std::time(nullptr);
-        flows_[state] = std::move(flow);
-        return state;
+        prune(now);
+        if (items_.size() >= 200) return {};
+        const std::string key = randomUrlToken(24);
+        if (key.empty()) return {};
+        items_[key] = {now, std::move(value)};
+        return key;
     }
-    std::optional<Flow> take(const std::string& state) {
+    std::optional<Value> take(const std::string& key, std::time_t now = std::time(nullptr)) {
         std::lock_guard lock(mutex_);
-        prune();
-        const auto it = flows_.find(state);
-        if (it == flows_.end()) return std::nullopt;
-        Flow flow = std::move(it->second);
-        flows_.erase(it);
-        return flow;
+        prune(now);
+        const auto it = items_.find(key);
+        if (it == items_.end()) return std::nullopt;
+        Value value = std::move(it->second.second);
+        items_.erase(it);
+        return value;
     }
 private:
-    void prune() {
-        const auto now = std::time(nullptr);
-        for (auto it = flows_.begin(); it != flows_.end();)
-            it = now - it->second.created > kFlowSeconds ? flows_.erase(it) : std::next(it);
+    void prune(std::time_t now) {
+        for (auto it = items_.begin(); it != items_.end();)
+            it = now - it->second.first > Seconds ? items_.erase(it) : std::next(it);
     }
     std::mutex mutex_;
-    std::map<std::string, Flow> flows_;
+    std::map<std::string, std::pair<std::time_t, Value>> items_;
 };
+
+struct Flow {
+    std::string provider, verifier, redirectUri, base, purpose, bindToken;
+    std::optional<AppReturn> app;
+};
+using FlowStore = OneTimeStore<Flow, kFlowSeconds>;
+
+/// 授权成功、等待 App 领取的登录。
+struct AppLogin { std::string provider, challenge; json identity; };
+using AppLoginStore = OneTimeStore<AppLogin, kAppCodeSeconds>;
+
+/// App 里发起的绑定：浏览器没有后台会话，由一次性票据代表已核对过的骰主。
+struct BindTicket { std::string provider, base, bindToken; AppReturn app; };
+using BindTicketStore = OneTimeStore<BindTicket, kAppCodeSeconds>;
 
 /// 受限管理员在「指令测试」里只能以自己的 QQ 发言：发送者固定为登录身份，不能冒充骰主，
 /// 也不能把自己设成骰娘自身（发送者等于 selfId 时按骰娘自身的最高权限处理）。

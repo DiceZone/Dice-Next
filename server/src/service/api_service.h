@@ -2449,12 +2449,12 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             if (j.contains("session_mappings")) {
                 const auto& mappings = j["session_mappings"];
                 if (!mappings.is_object() || mappings.size() > 1000) {
-                    jsonReply(fail("团务衔接选择格式无效"), std::move(cb)); return;
+                    jsonReply(fail("跨群团务衔接选择格式无效"), std::move(cb)); return;
                 }
                 for (const auto& [key, value] : mappings.items()) {
                     if (key.size() != 16 || !std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isxdigit(c); })
                         || !value.is_string() || value.get_ref<const std::string&>().size() > 256) {
-                        jsonReply(fail("团务衔接选择格式无效"), std::move(cb)); return;
+                        jsonReply(fail("跨群团务衔接选择格式无效"), std::move(cb)); return;
                     }
                     opts.sessionMappings[key] = value.get<std::string>();
                 }

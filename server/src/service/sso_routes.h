@@ -1,5 +1,5 @@
 #pragma once
-// 管理后台第三方登录的 HTTP 接口。登录相关的 /providers、/start、/callback、/logo 无需会话；
+// 管理后台第三方登录的 HTTP 接口。登录相关的 /providers、/start、/callback、/app/exchange、/logo 无需会话；
 // 其余配置接口需要完整权限的会话（受限管理员由前置拦截挡在外面，这里再核一次）。
 
 #include "sso_auth.h"
@@ -168,43 +168,44 @@ void registerRoutes(drogon::HttpAppFramework& app, ConfigManager& cfg, Router& r
     }, {drogon::Get});
 
     // 发起授权：login 公开；bind 需要完整权限的会话，绑定的是骰主自己在第三方的身份。
-    auto start = [&cfg, &router, sessionCookieName, makeCookie](const HttpRequestPtr& req, Callback&& cb, const std::string& purpose) {
-        const std::string providerId = req->getParameter("provider");
-        const auto base = normalizeBase(req->getParameter("base"));
-        if (!base) { cb(detail::fail("后台地址必须是 HTTPS")); return; }
-        std::string bindToken;
-        if (purpose == "bind") {
-            bindToken = req->getCookie(sessionCookieName);
-            if (bindToken.empty() || !WebAuth::instance().validToken(bindToken) ||
-                roleOf(WebAuth::instance().identityOf(bindToken), cfg, router) != Role::Full) {
-                cb(detail::fail("需要以完整权限登录后再绑定", drogon::k403Forbidden)); return;
-            }
-            if (providerId == "bdc") { cb(detail::fail("骰子之间账号无需绑定")); return; }
-        }
+    auto fullSession = [&cfg, &router](const std::string& token) {
+        return !token.empty() && WebAuth::instance().validToken(token) &&
+               roleOf(WebAuth::instance().identityOf(token), cfg, router) == Role::Full;
+    };
+    auto start = [&cfg, makeCookie](Callback&& cb, const std::string& providerId, const std::string& rawBase,
+                                    const std::string& purpose, const std::string& bindToken,
+                                    const std::optional<AppReturn>& app) {
+        // App 看不到浏览器页面，失败原因同样要送回 App。
+        auto refuse = [&](const std::string& message, const char* reason = "provider",
+                          drogon::HttpStatusCode code = drogon::k400BadRequest) {
+            cb(app ? detail::redirect(appReturnUrl(*app, "sso_error", reason)) : detail::fail(message, code));
+        };
+        const auto base = normalizeBase(rawBase);
+        if (!base) { refuse("后台地址必须是 HTTPS"); return; }
         json conf = config(cfg);
         std::string clientId, scope, issuer;
         const std::string redirectUri = callbackFor(*base);
         if (providerId == "bdc") {
             const auto& bdc = conf["bdc"];
-            if (!bdc.value("enabled", false) || bdcApiKeys(cfg).empty()) { cb(detail::fail("未启用骰子之间账号登录")); return; }
+            if (!bdc.value("enabled", false) || bdcApiKeys(cfg).empty()) { refuse("未启用骰子之间账号登录"); return; }
             const auto uris = bdc.value("redirect_uris", json::array());
             if (std::find(uris.begin(), uris.end(), json(redirectUri)) == uris.end()) {
-                cb(detail::fail("当前地址尚未登记为回调地址，请先用口令登录后在后台设置中登记")); return;
+                refuse("当前地址尚未登记为回调地址，请先用密码登录后在后台设置中登记", "unregistered"); return;
             }
             clientId = bdc.value("client_id", std::string()); scope = "openid email"; issuer = kBdcIssuer;
         } else {
             const json* provider = findProvider(conf, providerId);
-            if (!provider || !provider->value("enabled", true)) { cb(detail::fail("登录方式不存在或已停用")); return; }
+            if (!provider || !provider->value("enabled", true)) { refuse("登录方式不存在或已停用"); return; }
             clientId = provider->value("client_id", std::string());
             scope = provider->value("scopes", std::string("openid profile email"));
             issuer = provider->value("issuer", std::string());
         }
         const auto endpoints = discover(issuer);
-        if (clientId.empty() || !endpoints) { cb(detail::fail("无法读取登录提供方的配置", drogon::k502BadGateway)); return; }
-        Flow flow{providerId, randomUrlToken(48), redirectUri, *base, purpose, bindToken};
+        if (clientId.empty() || !endpoints) { refuse("无法读取登录提供方的配置", "provider", drogon::k502BadGateway); return; }
+        Flow flow{providerId, randomUrlToken(48), redirectUri, *base, purpose, bindToken, app};
         const std::string challenge = pkceChallenge(flow.verifier);
         const std::string state = FlowStore::instance().put(flow);
-        if (flow.verifier.empty() || challenge.empty() || state.empty()) { cb(detail::fail("登录请求过多，请稍后再试", drogon::k429TooManyRequests)); return; }
+        if (flow.verifier.empty() || challenge.empty() || state.empty()) { refuse("登录请求过多，请稍后再试", "provider", drogon::k429TooManyRequests); return; }
         std::string location = endpoints->authorization;
         location += (location.find('?') == std::string::npos ? "?" : "&");
         location += "response_type=code&client_id=" + urlEncode(clientId) + "&redirect_uri=" + urlEncode(redirectUri) +
@@ -215,11 +216,65 @@ void registerRoutes(drogon::HttpAppFramework& app, ConfigManager& cfg, Router& r
         cb(resp);
     };
     app.registerHandler("/api/auth/sso/start", [start](const HttpRequestPtr& req, Callback&& cb) {
-        start(req, std::move(cb), "login");
+        if (const std::string key = req->getParameter("ticket"); !key.empty()) {
+            const auto ticket = BindTicketStore::instance().take(key);
+            if (!ticket) { cb(detail::fail("绑定请求已过期，请回到 App 重新发起")); return; }
+            start(std::move(cb), ticket->provider, ticket->base, "bind", ticket->bindToken, ticket->app); return;
+        }
+        std::optional<AppReturn> app;
+        const std::string port = req->getParameter("app_port"), challenge = req->getParameter("app_challenge");
+        if (!port.empty() || !challenge.empty()) {
+            app = appReturnFrom(port, challenge);
+            if (!app) { cb(detail::fail("App 登录参数无效")); return; }
+        }
+        start(std::move(cb), req->getParameter("provider"), req->getParameter("base"), "login", {}, app);
     }, {drogon::Get});
-    app.registerHandler("/api/auth/sso/bind/start", [start](const HttpRequestPtr& req, Callback&& cb) {
-        start(req, std::move(cb), "bind");
+    app.registerHandler("/api/auth/sso/bind/start", [start, fullSession, sessionCookieName](const HttpRequestPtr& req, Callback&& cb) {
+        const std::string token = req->getCookie(sessionCookieName), provider = req->getParameter("provider");
+        if (!fullSession(token)) { cb(detail::fail("需要以完整权限登录后再绑定", drogon::k403Forbidden)); return; }
+        if (provider == "bdc") { cb(detail::fail("骰子之间账号无需绑定")); return; }
+        start(std::move(cb), provider, req->getParameter("base"), "bind", token, std::nullopt);
     }, {drogon::Get});
+
+    // App 发起绑定：核对 App 的会话后给出一次性网址，由系统浏览器打开。
+    app.registerHandler("/api/auth/sso/app/bind", [fullSession, sessionCookieName](const HttpRequestPtr& req, Callback&& cb) {
+        const std::string token = req->getCookie(sessionCookieName);
+        if (!fullSession(token)) { cb(detail::fail("需要以完整权限登录后再绑定", drogon::k403Forbidden)); return; }
+        const json body = json::parse(req->body(), nullptr, false);
+        auto text = [&](const char* key) {
+            return body.is_object() && body.contains(key) && body[key].is_string() ? body[key].get<std::string>() : std::string();
+        };
+        const auto base = normalizeBase(text("base"));
+        const auto back = appReturnFrom(text("app_port"), text("app_challenge"));
+        const std::string provider = text("provider");
+        if (!base || !back || !validProviderId(provider)) { cb(detail::fail("绑定参数无效")); return; }
+        const std::string ticket = BindTicketStore::instance().put({provider, *base, token, *back});
+        if (ticket.empty()) { cb(detail::fail("登录请求过多，请稍后再试", drogon::k429TooManyRequests)); return; }
+        cb(detail::jsonResponse({{"code", 0}, {"message", "ok"},
+            {"data", {{"url", *base + "/api/auth/sso/start?ticket=" + urlEncode(ticket)}}}}));
+    }, {drogon::Post});
+
+    // App 领取会话（公开）：代码只能用一次，且必须持有发起时的 verifier。
+    app.registerHandler("/api/auth/sso/app/exchange", [&cfg, &router, sessionCookieName, makeCookie](const HttpRequestPtr& req, Callback&& cb) {
+        const json body = json::parse(req->body(), nullptr, false);
+        auto text = [&](const char* key) {
+            return body.is_object() && body.contains(key) && body[key].is_string() ? body[key].get<std::string>() : std::string();
+        };
+        const auto login = AppLoginStore::instance().take(text("code"));
+        if (!login || !verifierMatches(text("verifier"), login->challenge)) {
+            cb(detail::fail("登录请求已失效，请重新发起")); return;
+        }
+        if (roleOf(login->identity, cfg, router) == Role::None) {
+            cb(detail::fail("该账号没有本后台的登录权限", drogon::k403Forbidden)); return;
+        }
+        bool persisted = true;
+        const std::string token = WebAuth::instance().issueIdentityToken(login->identity, kSessionSeconds, &persisted);
+        if (!persisted) { cb(detail::fail("无法保存登录状态，请检查 config 目录的写入权限", drogon::k500InternalServerError)); return; }
+        DICE_LOG_INFO("App：{} 通过第三方登录「{}」登录。", login->identity.value("label", std::string()), login->provider);
+        auto resp = detail::jsonResponse({{"code", 0}, {"message", "ok"}, {"data", {{"authed", true}}}});
+        resp->addCookie(makeCookie(sessionCookieName, token, kSessionSeconds));
+        cb(resp);
+    }, {drogon::Post});
 
     // 授权回调（公开）：换令牌、取用户信息、按用途发会话或记录绑定。
     app.registerHandler("/api/auth/sso/callback",
@@ -227,13 +282,14 @@ void registerRoutes(drogon::HttpAppFramework& app, ConfigManager& cfg, Router& r
         const std::string state = req->getParameter("state");
         const auto flow = FlowStore::instance().take(state);
         if (!flow) { cb(detail::fail("登录请求已过期，请回到后台重新发起")); return; }
-        auto back = [&](const std::string& query, const std::string& hash = {}) {
-            auto resp = detail::redirect(flow->base + "/?" + query + hash);
+        auto back = [&](const std::string& key, const std::string& value, const std::string& hash = {}) {
+            auto resp = detail::redirect(flow->app ? appReturnUrl(*flow->app, key, value)
+                                                   : flow->base + "/?" + key + "=" + value + hash);
             resp->addCookie(makeCookie(kStateCookie, "", -1));
             return resp;
         };
-        if (req->getCookie(kStateCookie) != state) { cb(back("sso_error=state")); return; }
-        if (!req->getParameter("error").empty()) { cb(back("sso_error=denied")); return; }
+        if (req->getCookie(kStateCookie) != state) { cb(back("sso_error", "state")); return; }
+        if (!req->getParameter("error").empty()) { cb(back("sso_error", "denied")); return; }
         const std::string code = req->getParameter("code");
         json conf = config(cfg);
         std::string clientId, clientSecret, issuer;
@@ -245,44 +301,44 @@ void registerRoutes(drogon::HttpAppFramework& app, ConfigManager& cfg, Router& r
             issuer = provider->value("issuer", std::string());
         }
         const auto endpoints = discover(issuer);
-        if (code.empty() || clientId.empty() || !endpoints) { cb(back("sso_error=provider")); return; }
+        if (code.empty() || clientId.empty() || !endpoints) { cb(back("sso_error", "provider")); return; }
         std::string form = "grant_type=authorization_code&code=" + urlEncode(code) +
             "&redirect_uri=" + urlEncode(flow->redirectUri) + "&client_id=" + urlEncode(clientId) +
             "&code_verifier=" + urlEncode(flow->verifier);
         if (!clientSecret.empty()) form += "&client_secret=" + urlEncode(clientSecret);
         const auto token = httpJson("POST", endpoints->token, {}, form, "application/x-www-form-urlencoded");
         const std::string accessToken = token.body.is_object() ? token.body.value("access_token", std::string()) : std::string();
-        if (token.status != 200 || accessToken.empty()) { cb(back("sso_error=token")); return; }
+        if (token.status != 200 || accessToken.empty()) { cb(back("sso_error", "token")); return; }
         const auto info = httpJson("GET", endpoints->userinfo, {{"Authorization", "Bearer " + accessToken}});
-        if (info.status != 200 || !info.body.is_object()) { cb(back("sso_error=userinfo")); return; }
+        if (info.status != 200 || !info.body.is_object()) { cb(back("sso_error", "userinfo")); return; }
         const std::string sub = info.body.value("sub", std::string());
 
         if (flow->purpose == "bind") {
             const auto& auth = WebAuth::instance();
             if (!auth.validToken(flow->bindToken) || roleOf(auth.identityOf(flow->bindToken), cfg, router) != Role::Full) {
-                cb(back("sso_error=forbidden")); return;
+                cb(back("sso_error", "forbidden")); return;
             }
             json* provider = findProvider(conf, flow->provider);
-            if (!provider || sub.empty()) { cb(back("sso_error=provider")); return; }
+            if (!provider || sub.empty()) { cb(back("sso_error", "provider")); return; }
             json& bindings = (*provider)["bindings"];
             if (!bindings.is_array()) bindings = json::array();
             const bool known = std::any_of(bindings.begin(), bindings.end(), [&](const json& b) { return b.value("sub", std::string()) == sub; });
             if (!known) {
                 std::string label = info.body.value("preferred_username", info.body.value("email", info.body.value("name", sub)));
                 bindings.push_back({{"sub", sub}, {"label", label}, {"bound_at", detail::nowIso()}});
-                if (!saveConfig(cfg, conf)) { cb(back("sso_error=save")); return; }
+                if (!saveConfig(cfg, conf)) { cb(back("sso_error", "save")); return; }
                 DICE_LOG_INFO("网页后台：已绑定第三方登录「{}」的身份 {}。", flow->provider, label);
             }
-            cb(back("sso=bound", "#/webui-settings")); return;
+            cb(back("sso", "bound", "#/webui-settings")); return;
         }
 
         json identity;
         if (flow->provider == "bdc") {
             const std::string qq = qqFromUserinfo(info.body);
-            if (qq.empty()) { cb(back("sso_error=qq")); return; }
+            if (qq.empty()) { cb(back("sso_error", "qq")); return; }
             identity = {{"kind", "bdc"}, {"qq", qq}, {"label", qq}};
         } else {
-            if (sub.empty()) { cb(back("sso_error=provider")); return; }
+            if (sub.empty()) { cb(back("sso_error", "provider")); return; }
             const json* provider = findProvider(conf, flow->provider);
             std::string label;
             for (const auto& binding : provider ? provider->value("bindings", json::array()) : json::array())
@@ -291,13 +347,17 @@ void registerRoutes(drogon::HttpAppFramework& app, ConfigManager& cfg, Router& r
         }
         if (roleOf(identity, cfg, router) == Role::None) {
             DICE_LOG_WARN("网页后台：第三方登录「{}」的身份 {} 没有后台权限，已拒绝。", flow->provider, identity.value("label", std::string()));
-            cb(back(flow->provider == "bdc" ? "sso_error=forbidden" : "sso_error=unbound")); return;
+            cb(back("sso_error", flow->provider == "bdc" ? "forbidden" : "unbound")); return;
+        }
+        if (flow->app) {
+            const std::string appCode = AppLoginStore::instance().put({flow->provider, flow->app->challenge, identity});
+            cb(appCode.empty() ? back("sso_error", "provider") : back("code", appCode)); return;
         }
         bool persisted = true;
         const std::string sessionToken = WebAuth::instance().issueIdentityToken(identity, kSessionSeconds, &persisted);
-        if (!persisted) { cb(back("sso_error=save")); return; }
+        if (!persisted) { cb(back("sso_error", "save")); return; }
         DICE_LOG_INFO("网页后台：{} 通过第三方登录「{}」登录。", identity.value("label", std::string()), flow->provider);
-        auto resp = back("sso=login");
+        auto resp = back("sso", "login");
         resp->addCookie(makeCookie(sessionCookieName, sessionToken, kSessionSeconds));
         cb(resp);
     }, {drogon::Get});
