@@ -1201,7 +1201,7 @@ private:
         }
         // What follows the flags must look like a roll; otherwise this is some
         // other command that merely starts with 'r' (reply, ra, rc, ...).
-        // `.r侦查` 与 `.r 侦查` 相同：后面直接跟中文时，整段是原因。
+        // `.r侦查` 与 `.r 侦查` 相同：后面可以直接跟中文。
         const bool gluedText = !legacyHidden && command_spacing::nonAscii(cmd, j);
         if (j < cmd.size() && !gluedText) {
             char cj = cmd[j];
@@ -1214,7 +1214,7 @@ private:
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         const bool compact = j < cmd.size() && !gluedText &&
             !std::isspace(static_cast<unsigned char>(cmd[j]));
-        std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact, gluedText);
+        std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact);
         if (hidden) { s_cmdInfo = nullptr; sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
         return out;
     }
@@ -1235,8 +1235,72 @@ private:
         addCommandInfoItem("roll", "", displayNameRaw(msg), std::move(item));
     }
 
+    struct AttributeExpression {
+        std::string expression;   // 代入数值后的算式
+        std::string source;       // 玩家写的算式（不含 N#）
+        std::string reason;
+    };
+
+    /// 带骰子的算式里的人物卡属性：`1d手枪`、`手枪+1d10`。算式须紧挨着写，且每个名称都在
+    /// 人物卡上有数值；没有骰子或含有其它写法时返回空，按原来的流程处理。
+    std::optional<AttributeExpression> attributeExpression(const Message& msg, const std::string& text) {
+        const size_t end = std::min(text.find_first_of(" \t\r\n"), text.size());
+        const auto digit = [&](size_t at) { return at < end && std::isdigit(static_cast<unsigned char>(text[at])); };
+        size_t begin = 0;
+        while (digit(begin)) ++begin;
+        begin = begin > 0 && begin < end && text[begin] == '#' ? begin + 1 : 0;
+        std::string out = text.substr(0, begin);
+        bool operand = true, dice = false, named = false;
+        for (size_t i = begin; i < end;) {
+            const char ch = text[i];
+            if (digit(i)) {
+                if (!operand) return std::nullopt;
+                while (digit(i)) out += text[i++];
+                operand = false;
+            } else if (command_spacing::nonAscii(text, i)) {
+                size_t stop = i;
+                while (stop < end && command_spacing::nonAscii(text, stop)) ++stop;
+                const auto value = operand ? aiGetAttr(msg, text.substr(i, stop - i)) : std::nullopt;
+                if (!value) return std::nullopt;
+                out += *value < 0 ? "(" + std::to_string(*value) + ")" : std::to_string(*value);
+                named = true; operand = false; i = stop;
+            } else if (ch == 'd' || ch == 'D') {
+                if (i == begin) return std::nullopt;   // `.rd测试` 是默认骰加原因
+                out += ch; ++i; dice = true;
+                operand = i < end && (digit(i) || text[i] == '(' || command_spacing::nonAscii(text, i));
+            } else if (ch == '(' || ch == ')') {
+                if (operand != (ch == '(')) return std::nullopt;
+                out += ch; ++i;
+            } else if (ch == '+' || ch == '-' || ch == '*' || ch == '/') {
+                if (operand) return std::nullopt;
+                out += ch; ++i; operand = true;
+            } else return std::nullopt;
+        }
+        if (operand || !dice || !named) return std::nullopt;
+        return AttributeExpression{out, text.substr(begin, end - begin), trim(text.substr(end))};
+    }
+
+    static bool containsText(const std::string& expr) {
+        return std::any_of(expr.begin(), expr.end(), [](unsigned char ch) { return ch >= 0x80; });
+    }
+    static bool containsLetter(const std::string& expr) {
+        return std::any_of(expr.begin(), expr.end(), [](unsigned char ch) { return ch < 0x80 && std::isalpha(ch); });
+    }
+    /// 算式里有人物卡上没有的名称。「优势」「劣势」是骰子修饰，不是名称。
+    bool attributeMissing(const Message& msg, const std::string& expr) {
+        for (size_t i = 0; i < expr.size();) {
+            size_t stop = i;
+            while (command_spacing::nonAscii(expr, stop)) ++stop;
+            const std::string name = expr.substr(i, stop - i);
+            if (name == "优势" || name == "劣势") return false;
+            if (!name.empty() && !aiGetAttr(msg, name)) return true;
+            i = stop + 1;
+        }
+        return false;
+    }
+
     std::string handleRoll(Locale loc, const Message& msg, const std::string& restRaw,
-                           bool shortForm = false, bool compact = false, bool textOnly = false) {
+                           bool shortForm = false, bool compact = false) {
         std::string rest = substituteFormulaAttrs(restRaw, msg);   // 展开 +db 等公式属性
         // Split before selecting an expression engine. In particular, `.rd测试`
         // is the historic compact spelling for default die + reason, not a
@@ -1244,7 +1308,12 @@ private:
         auto parsedRoll = roll_command::parse(rest, compact);
         std::string expr = std::move(parsedRoll.expression);
         std::string reason = std::move(parsedRoll.reason);
-        if (textOnly) { expr.clear(); reason = restRaw; }   // `.r侦查+10`：整段是原因
+        std::string attributeSource;
+        if (auto named = attributeExpression(msg, rest)) {
+            expr = std::move(named->expression);
+            reason = std::move(named->reason);
+            attributeSource = std::move(named->source) + "=";
+        }
         // DiceScript accepts Unicode identifiers, so plain text such as
         // ".r 他带着西服去干洗店" parses as an (unknown) variable. Remember the
         // user's own expression (set after the N# prefix below): if it evaluates
@@ -1263,6 +1332,7 @@ private:
         }
         if (turns < 1) turns = 1;
         userExpression = expr;
+        const std::string userText = trim(hashPos == std::string::npos ? restRaw : restRaw.substr(restRaw.find('#') + 1));
         // Multi-roll is capped at 10. Tell the user when they exceed it rather
         // than silently clamping (".r 12N#" → error stating the max).
         if (turns > 10)
@@ -1270,7 +1340,7 @@ private:
                 {{"max", "10"}, {"n", std::to_string(turns)}});
         // COC weapon binding: ".r 手枪" rolls the damage expression saved via
         // ".st &手枪=1d6" (kept as a string, rolled fresh each time).
-        if (!textOnly && expr.empty() && !reason.empty()) {
+        if (expr.empty() && !reason.empty()) {
             std::string wexpr = getUserSetting(msg, "wpn:" + trim(reason));
             if (wexpr.empty()) {
                 auto expressions = cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)));
@@ -1290,13 +1360,17 @@ private:
         };
         // Text that is not a numeric expression becomes the reason (legacy Dice!).
         auto textAsReason = [&] {
-            if (!reasonsOff) reason = trim(userExpression + (reason.empty() ? "" : " " + reason));
-            expr = defaultDie();
+            // `1d步枪`：人物卡上没有这个名称时，掷 1 颗默认骰，「步枪」是原因。
+            size_t count = 0;
+            while (count < userText.size() && std::isdigit(static_cast<unsigned char>(userText[count]))) ++count;
+            const bool counted = count > 0 && count < userText.size() && std::tolower(userText[count]) == 'd'
+                && command_spacing::nonAscii(userText, count + 1);
+            if (!reasonsOff) reason = counted ? userText.substr(count + 1) : userText;
+            expr = (counted ? userText.substr(0, count) : "") + defaultDie();
         };
-        // 只写了一个名称（`.r 手枪`）时名称是原因，人物卡上有同名属性也不取它的数值；
+        // 算式里有名称却没有骰子（`.r 手枪`、`.r手枪+1`）时整段是原因，不取人物卡上的数值；
         // 用 `.st &名称=…` 绑定过的名称除外。
-        if (command_spacing::nonAscii(expr, 0) && std::all_of(expr.begin(), expr.end(), [](unsigned char ch) {
-                return ch >= 0x80 || std::isalnum(ch) || ch == '_'; })
+        if (containsText(expr) && !containsLetter(expr)
             && !cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)))
                 .contains(CharacterCardStore::canonical(expr)))
             textAsReason();
@@ -1339,7 +1413,8 @@ private:
 
         if (turns == 1) {
             auto result = evaluateExpression(msg, expr);
-            if (!result.ok && result.errorKey == "dice.error.non_numeric" && expr == userExpression) {
+            if (!result.ok && expr == userExpression
+                && (result.errorKey == "dice.error.non_numeric" || attributeMissing(msg, expr))) {
                 textAsReason();
                 result = evaluateExpression(msg, expr);
             }
@@ -1350,14 +1425,16 @@ private:
                 recordSimpleDiceResult(msg, expr, result.individualResults);
             noteRollInfo(msg, expr, reason, shortRollDetail(result));
             return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason",
-                {{"nick", nick}, {"reason", reason}, {"res", shortForm ? shortRollDetail(result) : result.detail}});
+                {{"nick", nick}, {"reason", reason},
+                 {"res", shortForm ? shortRollDetail(result) : attributeSource + result.detail}});
         }
 
         // Multi-roll uses the same configured engine chain for every round.
         std::ostringstream res;
         for (int i = 0; i < turns; ++i) {
             auto result = evaluateExpression(msg, expr);
-            if (i == 0 && !result.ok && result.errorKey == "dice.error.non_numeric" && expr == userExpression) {
+            if (i == 0 && !result.ok && expr == userExpression
+                && (result.errorKey == "dice.error.non_numeric" || attributeMissing(msg, expr))) {
                 textAsReason();
                 result = evaluateExpression(msg, expr);
             }
@@ -1368,7 +1445,7 @@ private:
                 recordSimpleDiceResult(msg, expr, result.individualResults);
             noteRollInfo(msg, expr, reason, shortRollDetail(result));
             if (i > 0) res << ", \n";
-            res << (shortForm ? shortRollDetail(result) : result.detail);
+            res << (shortForm ? shortRollDetail(result) : attributeSource + result.detail);
         }
         return i18n_.tr(loc, reason.empty() ? "dice.roll.multi" : "dice.roll.multi_reason",
             {{"nick", nick}, {"reason", reason},

@@ -1923,10 +1923,10 @@ TEST(RollReply, TextGluedToTheRollCommandIsTheReason) {
         ASSERT_TRUE(reply.ends_with("|手枪"));
     }
     ASSERT_TRUE(f.run(".r 手枪 射击").ends_with("|手枪 射击"));
-    // 用 & 明确绑定过的名称仍取绑定的式子；没有空格时整段是原因。
+    // 用 & 明确绑定过的名称仍取绑定的式子。
     ASSERT_FALSE(f.run(".st &伤害=9").empty());
     ASSERT_TRUE(f.run(".r 伤害").rfind("R:D100=", 0) == std::string::npos);
-    ASSERT_TRUE(f.run(".r伤害").rfind("R:D100=", 0) == 0);
+    ASSERT_EQ(f.run(".r伤害"), f.run(".r 伤害"));
     for (const std::string reason : {"手枪+10", "手枪 1d6", "手枪*2 射击", "手枪#2", "（测试）", "手枪？！"}) {
         const auto reply = f.run(".r" + reason);
         ASSERT_TRUE(reply.rfind("R:D100=", 0) == 0);
@@ -1936,6 +1936,42 @@ TEST(RollReply, TextGluedToTheRollCommandIsTheReason) {
     ASSERT_NE(f.run(".h侦查"), f.run(".h 侦查"));
     f.router.setPluginCommandClaim([](const Message&, const std::string& body) { return body == "r侦查"; });
     ASSERT_TRUE(f.run(".r侦查").empty());
+}
+
+TEST(RollReply, CharacterAttributesAreUsedOnlyInExpressionsWithDice) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "R:{res}|{reason}");
+    ASSERT_FALSE(f.run(".st 手枪345 力量50").empty());
+    const auto check = [&](const std::string& in, bool ok, const std::string& reply) {
+        if (!ok) std::cout << in << " -> " << reply << "\n";
+        ASSERT_TRUE(ok);
+    };
+    f.cfg.set<std::string>("dice/expression_mode", "custom");
+    for (const auto& order : {json::array({"dicenext", "onedice", "dicescript"}), json::array({"dicenext"}),
+                              json::array({"dicescript", "dicenext", "onedice"}), json::array({"dicescript"}),
+                              json::array({"onedice"})}) {
+        f.cfg.set<json>("dice/expression_order", order);
+        for (const std::string space : {"", " "}) {
+            // 有骰子：代入人物卡数值。
+            for (const std::string expr : {"1d手枪", "2d手枪", "手枪+1d10", "(手枪+力量)/2+1d10"}) {
+                const auto reply = f.run(".r" + space + expr + " 射击");
+                check(expr, reply.rfind("R:" + expr + "=", 0) == 0 && reply.ends_with("|射击"), reply);
+            }
+            check("手枪+1d1", f.run(".rs" + space + "手枪+1d1").find("346") != std::string::npos, f.run(".rs" + space + "手枪+1d1"));
+            check("2#", f.run(".r" + space + "2#手枪+1d1").find("346") != std::string::npos, f.run(".r" + space + "2#手枪+1d1"));
+            // 没有骰子，或名称不在人物卡上：掷默认骰，文字是原因。
+            for (const std::string text : {"手枪", "手枪+1", "手枪*2 射击", "(手枪+力量)/2 平均", "手枪 射击", "步枪", "步枪+1",
+                                           "步枪+1d10", "手枪+步枪+1d10", "手枪 1d6", "手枪#2"}) {
+                const auto reply = f.run(".r" + space + text);
+                check(text, reply.ends_with("|" + text) && reply.find("345") == std::string::npos, reply);
+            }
+            const auto missing = f.run(".r" + space + "2d步枪 射击");
+            check("2d步枪", missing.ends_with("|步枪 射击") && missing.find("2d步枪") == std::string::npos, missing);
+        }
+        check(".rd手枪", f.run(".rd手枪").ends_with("|手枪"), f.run(".rd手枪"));
+        check("5+3", f.run(".r 5+3").find("8") != std::string::npos, f.run(".r 5+3"));
+    }
 }
 
 TEST(RollReply, RadKeepsSentencesWithNumbersAsTheReason) {
