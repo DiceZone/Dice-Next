@@ -4,6 +4,7 @@
 #include "common/log_reply.h"
 #include "help_similarity.h"
 #include "core/identity/seal_id.h"
+#include "core/command_spacing.h"
 #include "../common/legacy_conf_value.h"
 #include "../common/legacy_lua_event.h"
 #include "../common/legacy_model.h"
@@ -565,6 +566,7 @@ private:
             if (shortcutDepth_ > 0) shortcutPluginBody_ = cmd;
             return "";
         }
+        cmd = command_spacing::command(cmd);   // 插件没有登记这个词，再按省略空格的内置指令处理
 
         // 代骰: a roll/check command that @s a real person (not the bot / not @all)
         // is rolled from THAT person's perspective — their nick + character card.
@@ -1198,7 +1200,9 @@ private:
         }
         // What follows the flags must look like a roll; otherwise this is some
         // other command that merely starts with 'r' (reply, ra, rc, ...).
-        if (j < cmd.size()) {
+        // `.r侦查` 与 `.r 侦查` 相同：后面直接跟中文时，整段是原因。
+        const bool gluedText = !legacyHidden && command_spacing::nonAscii(cmd, j);
+        if (j < cmd.size() && !gluedText) {
             char cj = cmd[j];
             bool ok = (cj == ' ' || std::isdigit(static_cast<unsigned char>(cj)) ||
                        cj == 'd' || cj == 'D' || cj == '(' ||
@@ -1207,9 +1211,9 @@ private:
         }
 
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
-        const bool compact = j < cmd.size() &&
+        const bool compact = j < cmd.size() && !gluedText &&
             !std::isspace(static_cast<unsigned char>(cmd[j]));
-        std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact);
+        std::string out = handleRoll(loc, msg, trim(cmd.substr(j)), shortForm, compact, gluedText);
         if (hidden) { s_cmdInfo = nullptr; sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}}); }
         return out;
     }
@@ -1231,7 +1235,7 @@ private:
     }
 
     std::string handleRoll(Locale loc, const Message& msg, const std::string& restRaw,
-                           bool shortForm = false, bool compact = false) {
+                           bool shortForm = false, bool compact = false, bool textOnly = false) {
         std::string rest = substituteFormulaAttrs(restRaw, msg);   // 展开 +db 等公式属性
         // Split before selecting an expression engine. In particular, `.rd测试`
         // is the historic compact spelling for default die + reason, not a
@@ -1239,6 +1243,7 @@ private:
         auto parsedRoll = roll_command::parse(rest, compact);
         std::string expr = std::move(parsedRoll.expression);
         std::string reason = std::move(parsedRoll.reason);
+        if (textOnly) { expr.clear(); reason = restRaw; }   // `.r侦查+10`：整段是原因
         // DiceScript accepts Unicode identifiers, so plain text such as
         // ".r 他带着西服去干洗店" parses as an (unknown) variable. Remember the
         // user's own expression (set after the N# prefix below): if it evaluates
@@ -1264,7 +1269,7 @@ private:
                 {{"max", "10"}, {"n", std::to_string(turns)}});
         // COC weapon binding: ".r 手枪" rolls the damage expression saved via
         // ".st &手枪=1d6" (kept as a string, rolled fresh each time).
-        if (expr.empty() && !reason.empty()) {
+        if (!textOnly && expr.empty() && !reason.empty()) {
             std::string wexpr = getUserSetting(msg, "wpn:" + trim(reason));
             if (wexpr.empty()) {
                 auto expressions = cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)));
@@ -1287,6 +1292,13 @@ private:
             if (!reasonsOff) reason = trim(userExpression + (reason.empty() ? "" : " " + reason));
             expr = defaultDie();
         };
+        // 只写了一个名称（`.r 手枪`）时名称是原因，人物卡上有同名属性也不取它的数值；
+        // 用 `.st &名称=…` 绑定过的名称除外。
+        if (command_spacing::nonAscii(expr, 0) && std::all_of(expr.begin(), expr.end(), [](unsigned char ch) {
+                return ch >= 0x80 || std::isalnum(ch) || ch == '_'; })
+            && !cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)))
+                .contains(CharacterCardStore::canonical(expr)))
+            textAsReason();
         if (expr.empty()) {                       // default die (.set override)
             expr = defaultDie();
         } else {
@@ -2567,7 +2579,8 @@ private:
     // ─── .rx 心理学暗骰 (COC) ─────────────────────────────────
     static bool isRxCommand(const std::string& cmd) {
         const auto lc = toLower(cmd);
-        return lc == "rx" || lc.starts_with("rx ") || lc.starts_with("rx@");
+        return lc == "rx" || lc.starts_with("rx ") || lc.starts_with("rx@")
+            || (lc.size() > 2 && lc.starts_with("rx") && std::isdigit(static_cast<unsigned char>(lc[2])));
     }
 
     // 守秘人对 @ 的调查员做一次隐藏的心理学检定：详细结果（含成功等级与
@@ -4053,6 +4066,7 @@ private:
         const std::string nick = displayName(msg);
         const std::string user = msg.senderId;
         const std::string group = cardScope(msg);
+        rest = command_spacing::subcommand(rest, {"del", "show"});
         std::string lrest = toLower(rest);
 
         if (rest.empty()) return i18n_.tr(loc, "card.st.usage");
@@ -9746,7 +9760,7 @@ private:
         // 团号索引、群→会话映射及会话成员必须作为一个事务更新。这样两个群主同时
         // 开团时也会领到不同的随机团号，不会覆盖或串进同一会话。
         std::unique_lock<std::mutex> gameLock(gameSessionMutex());
-        std::string rest = trim(cmd.substr(4));
+        std::string rest = command_spacing::subcommand(trim(cmd.substr(4)), {"new"});
         auto v = [&](std::initializer_list<std::pair<std::string, std::string>> kv) {
             std::map<std::string, std::string> m;
             for (auto& [k, val] : kv) m[k] = val;
@@ -10861,7 +10875,7 @@ private:
             {{"current", fmtDuration(loc, cur)}, {"total", fmtDuration(loc, timerTotal(msg, id))}});
     }
 
-    std::string handleLog(Locale loc, const std::string& args, const Message& msg) {
+    std::string handleLog(Locale loc, const std::string& input, const Message& msg) {
         if (!groupFeatureEnabled(msg, "log")) return "";
         if (msg.type == MessageType::kPrivate)
             return i18n_.tr(loc, "log.group_only");
@@ -10869,6 +10883,8 @@ private:
         if (!st) return i18n_.tr(loc, "log.usage");
         namespace orm = sqlite_orm;
 
+        const std::string args = command_spacing::subcommand(input,
+            {"new", "on", "get", "del", "rm", "stat", "export", "fork"});
         // first token = subcommand, remainder = optional name
         std::string sub = args, name;
         if (auto sp = args.find(' '); sp != std::string::npos) {
@@ -12580,8 +12596,10 @@ private:
             {{"nick", nick}, {"count", std::to_string(names.size())}, {"list", list.str()}});
     }
 
-    std::string handlePC(Locale loc, const std::string& args, const Message& msg, ReplyContext& context) {
+    std::string handlePC(Locale loc, const std::string& input, const Message& msg, ReplyContext& context) {
         const std::string user = msg.senderId;
+        const std::string args = cards_.cardExists(user, trim(input)) ? input : command_spacing::subcommand(input,
+            {"new", "tag", "rename", "rn", "nn", "del", "rm", "show", "stat", "cpy", "copy", "type", "temp", "build", "redo"});
         const std::string scope = cardScope(msg);
         const std::string nick = personName(msg);   // 「人」的称呼，非人物卡名
 
@@ -12789,8 +12807,10 @@ private:
         auto v = npcRoster(msg); v.push_back(name); npcRosterSave(msg, v);
     }
 
-    std::string handleNpc(Locale loc, const std::string& args, const Message& msg, ReplyContext& context) {
+    std::string handleNpc(Locale loc, const std::string& input, const Message& msg, ReplyContext& context) {
         if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "npc.group_only");
+        const std::string args = npcRosterHas(msg, splitCommand(input).first) ? input : command_spacing::subcommand(input,
+            {"new", "del", "rm", "clr", "show", "stat"});
         const std::string g = msg.targetId;
         const std::string nick = personName(msg);
         auto [subRaw, rest] = splitCommand(args);

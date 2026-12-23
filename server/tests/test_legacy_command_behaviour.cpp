@@ -1903,6 +1903,41 @@ TEST(RollReply, NumbersInsideTheReasonStayInTheReason) {
     ASSERT_TRUE(f.run(".rd测试").ends_with("|测试"));
 }
 
+TEST(RollReply, TextGluedToTheRollCommandIsTheReason) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "R:{res}|{reason}");
+    // 与补上空格的写法相同：掷默认骰，文字是原因，不当作技能检定。
+    for (const auto& [in, reason] : std::vector<std::pair<std::string, std::string>>{
+             {".r侦查", "侦查"}, {".R侦查60", "侦查60"}, {".r他走了2步 停下", "他走了2步 停下"}}) {
+        const auto reply = f.run(in);
+        ASSERT_TRUE(reply.rfind("R:D100=", 0) == 0);
+        ASSERT_TRUE(reply.ends_with("|" + reason));
+    }
+    ASSERT_EQ(f.run(".rh侦查"), f.run(".rh 侦查"));
+    // 人物卡上有同名技能时仍掷默认骰，不取技能值。
+    ASSERT_FALSE(f.run(".st 手枪60").empty());
+    for (const auto* in : {".r手枪", ".r 手枪"}) {
+        const auto reply = f.run(in);
+        ASSERT_TRUE(reply.rfind("R:D100=", 0) == 0);
+        ASSERT_TRUE(reply.ends_with("|手枪"));
+    }
+    ASSERT_TRUE(f.run(".r 手枪 射击").ends_with("|手枪 射击"));
+    // 用 & 明确绑定过的名称仍取绑定的式子；没有空格时整段是原因。
+    ASSERT_FALSE(f.run(".st &伤害=9").empty());
+    ASSERT_TRUE(f.run(".r 伤害").rfind("R:D100=", 0) == std::string::npos);
+    ASSERT_TRUE(f.run(".r伤害").rfind("R:D100=", 0) == 0);
+    for (const std::string reason : {"手枪+10", "手枪 1d6", "手枪*2 射击", "手枪#2", "（测试）", "手枪？！"}) {
+        const auto reply = f.run(".r" + reason);
+        ASSERT_TRUE(reply.rfind("R:D100=", 0) == 0);
+        ASSERT_TRUE(reply.ends_with("|" + reason));
+    }
+    // 插件登记了完整的词时归插件；.h 后直接跟文字仍不是暗骰。
+    ASSERT_NE(f.run(".h侦查"), f.run(".h 侦查"));
+    f.router.setPluginCommandClaim([](const Message&, const std::string& body) { return body == "r侦查"; });
+    ASSERT_TRUE(f.run(".r侦查").empty());
+}
+
 TEST(RollReply, RadKeepsSentencesWithNumbersAsTheReason) {
     LegacyFixture f;
     ASSERT_TRUE(f.i18n.load());

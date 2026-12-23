@@ -419,3 +419,64 @@ TEST(CommandShortcuts, FragmentCapturePreservesPreferencesNestingAndExceptionSta
     ASSERT_TRUE(I18n::outboundPresentationStyle() == PresentationStyle::kTraditional);
     ASSERT_TRUE(I18n::endOutboundCapture() == ContentFormat::kPlainText);
 }
+
+TEST(PluginCommandWords, CoreCommandIsSeparatedFromArgumentsLikeSealDice) {
+    using namespace plugin_command_priority;
+    ASSERT_EQ(coreCommandPrefix("ra侦查60"), std::string("ra"));
+    ASSERT_EQ(coreCommandPrefix("setcoc2"), std::string("setcoc"));
+    ASSERT_TRUE(coreCommandPrefix("grow").empty());
+
+    ASSERT_EQ(separatedCoreCommand("ra侦查60"), std::string("ra 侦查60"));
+    ASSERT_EQ(separatedCoreCommand("RA侦查 60"), std::string("ra 侦查 60"));
+    ASSERT_EQ(separatedCoreCommand("ra 侦查 60"), std::string("ra 侦查 60"));
+    ASSERT_EQ(separatedCoreCommand("rah侦查"), std::string("rah 侦查"));
+    ASSERT_EQ(separatedCoreCommand("rab侦查"), std::string("ra b侦查"));
+    ASSERT_EQ(separatedCoreCommand("rd20"), std::string("rd 20"));
+    ASSERT_EQ(separatedCoreCommand("r3d6 攻击"), std::string("r 3d6 攻击"));
+    ASSERT_EQ(separatedCoreCommand("jrrp"), std::string("jrrp"));
+    ASSERT_EQ(separatedCoreCommand("未知指令 参数"), std::string("未知指令 参数"));
+}
+
+TEST(CommandSpacing, GluedBuiltInCommandsReachTheirHandlers) {
+    ShortcutFixture f;
+    const auto same = [&](const std::string& glued, const std::string& spaced) {
+        const auto a = f.run(glued), b = f.run(spaced);
+        ASSERT_FALSE(b.empty());
+        ASSERT_EQ(a, b);
+    };
+    same(".pc tag阿尔法", ".pc tag 阿尔法");
+    same(".npc del张三", ".npc del 张三");
+    same(".st del力量", ".st del 力量");
+    same(".st show侦查", ".st show 侦查");
+    same(".gamestate", ".game state");
+    same(".rx60", ".rx 60");
+    f.master();
+    ASSERT_TRUE(f.run(".game new测试团").find("「测试团」") != std::string::npos);
+    same(".dsstat", ".ds stat");
+    // 名字本身以子指令开头的人物卡仍按名字绑定。
+    ASSERT_FALSE(f.run(".pc new new阿尔法").empty());
+    ASSERT_FALSE(f.run(".pc new 贝塔").empty());
+    const auto bound = f.run(".pc new阿尔法");
+    ASSERT_TRUE(bound.find("new阿尔法") != std::string::npos);
+    // 插件登记了完整的词时归插件，内置指令不代为拆分。
+    f.router.setPluginCommandClaim([](const Message&, const std::string& body) { return body == "gamestate"; });
+    ASSERT_TRUE(f.run(".gamestate").empty());
+}
+
+TEST(CommandSpacing, OnlyUnambiguousGluedFormsAreSeparated) {
+    using namespace command_spacing;
+    for (const auto& [glued, spaced] : std::vector<std::pair<std::string, std::string>>{
+             {"gamenew测试团", "game new 测试团"}, {"gamestate", "game state"}, {"pluginoff 甲", "plugin off 甲"},
+             {"systeminfo", "system info"}, {"jrrpoff", "jrrp off"}, {"Cast1", "Cast 1"}, {"ss1环-1", "ss 1环-1"},
+             {"ssinit 4 3", "ss init 4 3"}, {"dsstat", "ds stat"}, {"botlog on", "bot log on"},
+             {"bottext plain", "bot text plain"}, {"fb骰子没有反应", "fb 骰子没有反应"}, {"fblist", "fb list"}})
+        ASSERT_EQ(command(glued), spaced);
+    for (const char* unchanged : {"game new 测试", "gameover", "gamela", "botlogger", "boton", "bot", "castle", "ssr", "dst",
+                                  "fbi", "jrrp", "plugins", "ra侦查60", ""})
+        ASSERT_EQ(command(unchanged), std::string(unchanged));
+
+    ASSERT_EQ(subcommand("new测试 一", {"new"}), std::string("new 测试 一"));
+    ASSERT_EQ(subcommand("stat--all", {"stat"}), std::string("stat --all"));
+    for (const char* unchanged : {"new 测试", "newest", "new", "张三", "old测试", ""})
+        ASSERT_EQ(subcommand(unchanged, {"new"}), std::string(unchanged));
+}

@@ -33,7 +33,7 @@ std::optional<std::string> liveFeedback(const Message& msg, bool enabled) {
     const auto body = commandBody(msg.content);
     if (!body)
         return {};
-    auto [word, args] = splitCommand(*body);
+    auto [word, args] = splitCommand(command_spacing::command(*body));
     if (!isFeedbackWord(toLower(word)))
         return {};
     if (!enabled || msg.fromSelf || isForAnotherBot(msg) ||
