@@ -836,9 +836,9 @@ TEST(RollReply, CustomEngineOrderControlsTheDetailFormat) {
     f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "{res}");
     f.cfg.set<std::string>("dice/expression_mode", "custom");
     f.cfg.set<json>("dice/expression_order", json::array({"onedice", "dicenext"}));
-    ASSERT_EQ(f.run(".r 1d1"), "1d1[1]=1");
+    ASSERT_EQ(f.run(".r 2d1"), "2D1={1+1}(2)=2");
     f.cfg.set<json>("dice/expression_order", json::array({"dicenext", "onedice"}));
-    ASSERT_EQ(f.run(".r 1d1"), "1D1=1");
+    ASSERT_EQ(f.run(".r 2d1"), "2D1=1+1=2");
 }
 
 TEST(SampleTemplate, RollReplyUsesChosenTextAndActualResult) {
@@ -1948,9 +1948,7 @@ TEST(RollReply, CharacterAttributesAreUsedOnlyInExpressionsWithDice) {
         ASSERT_TRUE(ok);
     };
     f.cfg.set<std::string>("dice/expression_mode", "custom");
-    for (const auto& order : {json::array({"dicenext", "onedice", "dicescript"}), json::array({"dicenext"}),
-                              json::array({"dicescript", "dicenext", "onedice"}), json::array({"dicescript"}),
-                              json::array({"onedice"})}) {
+    for (const auto& order : {json::array({"dicenext", "onedice", "dicescript"}), json::array({"dicenext"})}) {
         f.cfg.set<json>("dice/expression_order", order);
         for (const std::string space : {"", " "}) {
             // 有骰子：代入人物卡数值。
@@ -1972,6 +1970,136 @@ TEST(RollReply, CharacterAttributesAreUsedOnlyInExpressionsWithDice) {
         check(".rd手枪", f.run(".rd手枪").ends_with("|手枪"), f.run(".rd手枪"));
         check("5+3", f.run(".r 5+3").find("8") != std::string::npos, f.run(".r 5+3"));
     }
+}
+
+// 首选 OneDice 或 DiceScript 时，各指令的写法与青果骰、海豹一致；单独使用与排在最前时相同。
+TEST(RollReply, LeadEngineDecidesHowCommandsReadExpressions) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "R:{res}|");
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result_reason", "R:{res}|{reason}");
+    f.i18n.setOverride(Locale::kZhHans, "initiative.result", "I:{expr}|{name}");
+    f.cfg.set<std::string>("dice/expression_mode", "custom");
+    struct Case { const char* input; const char* start; const char* end; };
+    const auto check = [&](const json& order, const std::vector<Case>& cases) {
+        f.cfg.set<json>("dice/expression_order", order);
+        ASSERT_FALSE(f.run(".st 手枪345 力量50 侦查60").empty());
+        for (const auto& [input, start, end] : cases) {
+            const auto reply = f.run(input);
+            const bool ok = reply.starts_with(start) && reply.ends_with(end);
+            if (!ok) std::cout << order.dump() << " " << input << " -> " << reply << std::endl;
+            ASSERT_TRUE(ok);
+        }
+    };
+    for (const auto& order : {json::array({"dicescript"}), json::array({"dicescript", "dicenext", "onedice"})})
+        check(order, {
+            {".r 手枪+1", "R:手枪+1=345+1=346|", "|"}, {".r手枪*2 射击", "R:手枪*2=345*2=690|射击", "|射击"},
+            {".r 手枪+1d1 射击", "R:手枪+1d1=345[手枪]+1[1d1]=346|", "|射击"}, {".r 手枪", "R:D100=", "|手枪"},
+            {".r 1d手枪", "R:1d=", "|手枪"}, {".rd手枪", "R:", "|手枪"}, {".r 2d1+3 攻击", "R:2d1+3=2[2d1=1+1]+3=5|", "|攻击"},
+            {".r $t1=5", "R:D100=", "|$t1=5"}, {".r $t1+1", "R:$t1+1=5+1=6|", "|"},
+            {".ww 3 攻击", "R:3a10k8m10=", "|攻击"}, {".text {力量+1}", "51", "51"},
+            {".r ceil(7/2)", "R:ceil(7/2)=", "=3|"},
+        });
+    for (const auto& order : {json::array({"onedice"}), json::array({"onedice", "dicenext", "dicescript"})})
+        check(order, {
+            {".r 手枪+1", "R:手枪(345)+1=345+1=346|", "|"}, {".r手枪*2 射击", "R:手枪(345)*2=345*2=690|", "|射击"},
+            {".r 1d手枪 射击", "R:1d手枪(345)=", "|射击"}, {".r 2d1+3 攻击", "R:2D1+3={1+1}(2)+3=5|", "|攻击"},
+            {".r 步枪", "R:1D100=", "|步枪"}, {".rf 潜行", "R:4df=", "|潜行"}, {".r attack", "R:1D100=", "|attack"},
+        });
+}
+
+TEST(RollReply, FallbackChainKeepsFormsOnlyLaterEnginesKnow) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "{res}|");
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result_reason", "{res}|{reason}");
+    ASSERT_FALSE(f.run(".st 力量50").empty());
+    const auto starts = [&](const std::string& input, const std::string& start, const std::string& end) {
+        const auto reply = f.run(input);
+        const bool ok = reply.starts_with(start) && reply.ends_with(end);
+        if (!ok) std::cout << input << " -> " << reply << std::endl;
+        ASSERT_TRUE(ok);
+    };
+    starts(".r 1d1+4df", "1D1+4DF=", "|");
+    starts(".r 1d20优势", "2D20kh=", "|");
+    starts(".r 1d1>0?7:8", "1d1>0?7:8=", "=7|");
+    starts(".r b力量", "D100=", "|b力量");
+    starts(".r 4d1kh3", "4d1kh3=", "=3|");
+}
+
+TEST(LegacyCommandBehaviour, CardValuesAcceptFullExpressions) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    for (const auto* mode : {"enhanced", "original"}) {
+        f.cfg.set<std::string>("dice/expression_mode", mode);
+        ASSERT_FALSE(f.run(".st 力量60 敏捷40").empty());
+        const auto value = [&](const std::string& input, const std::string& expected) {
+            f.run(".st " + input);
+            const auto reply = f.run(".st show 力量");
+            if (!reply.ends_with("：" + expected)) std::cout << mode << " " << input << " -> " << reply << std::endl;
+            ASSERT_TRUE(reply.ends_with("：" + expected));
+        };
+        value("力量-(1d1+1)", "58");
+        value("力量 +2d1", "60");
+        value("力量+=5", "65");
+        value("力量*2", "130");
+        value("力量/2", "65");
+        value("力量+敏捷", "105");
+        value("力量=(2d1+6)*5", "40");
+        value("力量+3d1k1", "41");
+        value("力量-1d1+4", "44");
+        value("力量-3d1k1+1", "44");
+        value("力量*2+2", "90");
+        value("力量+敏捷-2d1", "128");
+        value("力量50敏捷60", "50");
+    }
+}
+
+TEST(LegacyCommandBehaviour, HiddenDicePoolIsSentPrivately) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    ASSERT_EQ(f.run(".wwh 5"), f.run(".rh 1d6"));
+    ASSERT_EQ(f.run(".dxh 4c8"), f.run(".rh 1d6"));
+}
+
+TEST(LegacyCommandBehaviour, DndChecksDeriveSkillsAndSavingThrows) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dnd.rc.result", "{mod}");
+    f.cfg.set<std::string>("dice/expression_mode", "custom");
+    f.cfg.set<json>("dice/expression_order", json::array({"dicescript"}));
+    ASSERT_FALSE(f.run(".setdnd on").empty());
+    ASSERT_FALSE(f.run(".st 力量16 敏捷14 熟练2 运动*:0").empty());
+    ASSERT_EQ(f.run(".rc 运动"), "+5");
+    ASSERT_EQ(f.run(".rc 隐匿"), "+2");
+    ASSERT_EQ(f.run(".rc 力量豁免"), "+3");
+    ASSERT_EQ(f.run(".rc 1d1+力量"), "+4");
+    ASSERT_TRUE(f.run(".r 1d1+力量调整值+熟练").find("=6") != std::string::npos);
+}
+
+TEST(RollReply, OriginalDiceFormsWorkInEveryMode) {
+    LegacyFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result", "{res}|");
+    f.i18n.setOverride(Locale::kZhHans, "dice.roll.result_reason", "{res}|{reason}");
+    for (const auto* mode : {"enhanced", "compatible", "original"}) {
+        f.cfg.set<std::string>("dice/expression_mode", mode);
+        const std::pair<const char*, const char*> cases[] = {
+            {".r 2d+3", "2D100+3="}, {".r 1d6+d+5", "1D6+D100+5="}, {".r 4d6k3", "4D6K3="}, {".r 4d6k", "4D6K1="},
+            {".r b2", "B2="}, {".r p", "P="}, {".r 4df", "4DF=["}, {".r df+3", "4DF+3=["}, {".r 3d6x2", "3D6*2=("},
+            {".rd+5", "D100+5="}, {".r d*2", "D100*2="},
+        };
+        for (const auto& [input, start] : cases) {
+            const auto reply = f.run(input);
+            const bool ok = reply.starts_with(start) && reply.ends_with("|");
+            if (!ok) std::cout << mode << " " << input << " -> " << reply << std::endl;
+            ASSERT_TRUE(ok);
+        }
+        ASSERT_TRUE(f.run(".r b").find("[奖励骰:") != std::string::npos);
+        ASSERT_TRUE(f.run(".r 4d6k3x2 伤害").ends_with("|伤害"));
+    }
+    ASSERT_FALSE(f.run(".set 20").empty());
+    ASSERT_TRUE(f.run(".r 2d+3").starts_with("2D20+3="));
 }
 
 TEST(RollReply, RadKeepsSentencesWithNumbersAsTheReason) {

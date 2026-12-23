@@ -100,6 +100,9 @@ TEST(RollCommandParser, PoolCommandsKeepCompactAndSpacedReasons) {
     ASSERT_EQ(parsed.expression, std::string("10a8c7+2"));
     ASSERT_EQ(parsed.reason, std::string("attack"));
 
+    parsed = roll_command::parsePoolInput("10a8k7 attack");
+    ASSERT_EQ(parsed.expression, "10a8k7");
+    ASSERT_EQ(parsed.reason, "attack");
     parsed = roll_command::parsePoolInput("10 attack");
     ASSERT_EQ(parsed.expression, std::string("10"));
     ASSERT_EQ(parsed.reason, std::string("attack"));
@@ -225,4 +228,19 @@ TEST(MessageFormat, ScopedProfileMayOverrideGlobalRich) {
     ASSERT_TRUE(IAdapter::resolveCardMessageMode(true, -1));
     ASSERT_FALSE(IAdapter::resolveCardMessageMode(true, 0));
     ASSERT_TRUE(IAdapter::resolveCardMessageMode(true, 1));
+}
+
+TEST(RollCommandParser, LetterXMultipliesOnlyBetweenOperands) {
+    const auto check = [](const char* input, const char* expression, const char* reason) {
+        const auto parsed = roll_command::parse(input, false);
+        ASSERT_EQ(parsed.expression, std::string(expression));
+        ASSERT_EQ(parsed.reason, std::string(reason));
+    };
+    check("3d6x2", "3d6*2", "");
+    check("3d6X2+1 x3", "3d6*2+1", "x3");
+    check("4d6k3x2 伤害", "4d6k3*2", "伤害");
+    check("2x3d6", "2*3d6", "");
+    check("3#3d6x2", "3#3d6*2", "");
+    check("1d6 x2", "1d6", "x2");
+    check("1d6xyz", "1d6", "xyz");
 }

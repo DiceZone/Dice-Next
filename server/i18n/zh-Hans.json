@@ -271,6 +271,14 @@
     "error": {
       "roll": "掷骰错误：{error}",
       "non_numeric": "掷骰表达式必须返回数字。",
+      "why": {
+        "syntax": "表达式无法识别或无法计算",
+        "divide_zero": "除数不能为 0",
+        "count": "骰子数量必须至少为 1",
+        "faces": "骰子面数必须至少为 1",
+        "limit": "骰子数量、面数或结果超出上限",
+        "random": "随机数暂时不可用"
+      },
       "coc": "COC检定错误：{error}",
       "dnd": "DND检定错误：{error}",
       "sc": "理智检定错误：{error}",
@@ -286,6 +294,7 @@
       "multi": "**{nick}** 掷骰 **{turn}** 次：{res}",
       "multi_reason": "**{nick}** 掷骰 **{turn}** 次 **{reason}**：{res}",
       "too_many": "最多只能掷骰 {max} 次（你输入了 {n} 次）",
+      "too_few": "掷骰次数必须至少为 1。",
       "hidden": "{nick} 投了一次暗骰，结果已私聊告知。"
     },
     "bp": {

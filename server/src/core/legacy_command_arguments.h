@@ -60,7 +60,7 @@ inline std::string initiativeDice(std::string expression) {
     // Both initiative and repetition-count dice default to D20 in Dice!.
     for (size_t i = 0; i < expression.size(); ++i)
         if ((expression[i] == 'd' || expression[i] == 'D')
-            && (i + 1 == expression.size() || (expression[i + 1] != '('
+            && (i + 1 == expression.size() || (expression[i + 1] != '(' && expression[i + 1] != 'h' && expression[i + 1] != 'l'
                 && !std::isdigit(static_cast<unsigned char>(expression[i + 1]))))) {
             expression.insert(i + 1, "20"); i += 2;
         }
@@ -82,7 +82,10 @@ inline Initiative initiative(const std::string& input) {
             while (p < rest.size()) {
                 const char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(rest[p])));
                 const std::string tokens = (c == '+' || c == '-') ? "dkpbaf+-x*/()%" : "dkpb+-x*/()%";
-                if (!std::isdigit(static_cast<unsigned char>(ch)) && tokens.find(ch) == std::string::npos) break;
+                // kh / kl / dh / dl
+                const char before = p > 0 ? static_cast<char>(std::tolower(static_cast<unsigned char>(rest[p - 1]))) : ' ';
+                const bool keepSide = (ch == 'h' || ch == 'l') && (before == 'k' || before == 'd');
+                if (!keepSide && !std::isdigit(static_cast<unsigned char>(ch)) && tokens.find(ch) == std::string::npos) break;
                 ++p;
             }
             const auto candidate = rest.substr(0, p);

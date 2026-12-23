@@ -264,6 +264,14 @@
     "error": {
       "roll": "Roll error: {error}",
       "non_numeric": "The roll expression must return a number.",
+      "why": {
+        "syntax": "the expression cannot be read or calculated",
+        "divide_zero": "division by zero",
+        "count": "at least 1 die is required",
+        "faces": "a die needs at least 1 face",
+        "limit": "the number of dice, faces or the result is too large",
+        "random": "random numbers are temporarily unavailable"
+      },
       "coc": "COC check error: {error}",
       "dnd": "DND check error: {error}",
       "sc": "Sanity check error: {error}",
@@ -279,6 +287,7 @@
       "multi": "**{nick}** rolled **{turn}** times: {res}",
       "multi_reason": "**{nick}** rolled **{turn}** times for **{reason}**: {res}",
       "too_many": "You can roll at most {max} times (you asked for {n}).",
+      "too_few": "The number of rolls must be at least 1.",
       "hidden": "{nick} made a hidden roll; the result was sent privately."
     },
     "bp": {

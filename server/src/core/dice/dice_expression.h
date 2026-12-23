@@ -29,6 +29,9 @@ struct ASTNode {
         kDiceRoll,
         kBinaryOp,
         kUnaryMinus,
+        kKeepHighest,   // left = the dice roll, right = how many dice to keep
+        kBonusPenalty,  // op = 'b' / 'p', left = number of extra tens dice
+        kFudge,         // left = number of fudge dice
     };
 
     Kind kind = Kind::kNumber;
@@ -46,6 +49,15 @@ struct ASTNode {
     static std::unique_ptr<ASTNode> makeDiceRoll(std::unique_ptr<ASTNode> count, std::unique_ptr<ASTNode> sides);
     static std::unique_ptr<ASTNode> makeBinaryOp(char op, std::unique_ptr<ASTNode> l, std::unique_ptr<ASTNode> r);
     static std::unique_ptr<ASTNode> makeUnaryMinus(std::unique_ptr<ASTNode> operand);
+    static std::unique_ptr<ASTNode> makeSpecial(Kind kind, char op, std::unique_ptr<ASTNode> l,
+                                                std::unique_ptr<ASTNode> r = nullptr);
+};
+
+/// Per-roll context of an expression.
+struct DiceExpressionOptions {
+    int defaultFaces = 100;                  ///< Faces of a die written without them (`2d+3`).
+    std::string bonusLabel = "奖励骰";
+    std::string penaltyLabel = "惩罚骰";
 };
 
 /**
@@ -55,7 +67,7 @@ struct ASTNode {
  *   Expression  → Term (('+' | '-') Term)*
  *   Term        → Factor (('*' | '/') Factor)*
  *   Factor      → NUMBER | '(' Expression ')' | DiceExpr
- *   DiceExpr    → Factor DICE_OP Factor
+ *   DiceExpr    → Factor DICE_OP (Factor [KEEP Factor] | FUDGE) | (BONUS | PENALTY) [Factor]
  *
  * All dice rolls use an externally supplied random-number generator.
  * The parser supports:
@@ -66,6 +78,8 @@ struct ASTNode {
  *   - Parentheses:   2d(4+2), (2d10+5)*2
  *   - Multiple dice: 2d6+3d8
  *   - Simple constant: 42 (treated as literal)
+ *   - Original Dice! forms: 4d6k3 (keep highest), b2 / p2 (bonus / penalty dice),
+ *     4dF (fudge dice), 3d6x2, and omitted parts (d+5, 2d+3, 4d6k, dF, 2f)
  */
 class DiceExpression {
 public:
@@ -82,7 +96,7 @@ public:
      * @param input  Raw input string (e.g., "2d6+3", "(1d10)d8").
      * @return DiceResult with the evaluated result.
      */
-    DiceResult evaluate(const std::string& input);
+    DiceResult evaluate(const std::string& input, const DiceExpressionOptions& options = {});
 
 private:
     RandomFunc randomFn_;
@@ -91,6 +105,7 @@ private:
     std::vector<DiceToken> tokens_;
     size_t pos_ = 0;
     std::string lastExpression_;
+    DiceExpressionOptions options_;
 
     // ─── Lexer ────────────────────────────────────────────────
 
@@ -113,16 +128,6 @@ private:
     std::unique_ptr<ASTNode> parseFactor();
     std::unique_ptr<ASTNode> parsePrimary();
 
-    // ─── Evaluator ───────────────────────────────────────────
-
-    /**
-     * @brief Evaluate an AST node, collecting individual die results.
-     * @param node    The AST node to evaluate.
-     * @param results Output: vector of individual die face values (only from DiceRoll nodes).
-     * @return The computed value of the subtree.
-     */
-    int evalNode(const ASTNode* node, std::vector<int>& results);
-
     // ─── Faithful formatting (mirrors original Dice! RD::FormCompleteString) ──
 
     /// Value + "separated" rendering of a subtree (dice expanded as r1+r2+...).
@@ -137,13 +142,18 @@ private:
 
     /// Roll + render a subtree. @p parenDice wraps multi-die groups in ().
     RenderResult renderEval(const ASTNode* node, bool parenDice, std::vector<int>& results);
+    /// The dice of @p node (kDiceRoll), of which the @p keep highest count (0 = all).
+    RenderResult renderDice(const ASTNode* node, const ASTNode* keep, bool parenDice, std::vector<int>& results);
+    RenderResult renderBonusPenalty(const ASTNode* node, std::vector<int>& results);
+    RenderResult renderFudge(const ASTNode* node, std::vector<int>& results);
 
     /// Flatten the top-level additive spine into signed terms (for the "combined" stage).
     void flattenAdditive(const ASTNode* node, bool negative,
                          std::vector<std::pair<bool, const ASTNode*>>& out);
 
-    /// Uppercase the dice operator for display ("3d6" → "3D6").
-    static std::string normalizeDisplay(const std::string& input);
+    /// Uppercase the dice operators and spell out what the original Dice! lets the
+    /// user omit: "2d+3" → "2D100+3", "4d6k" → "4D6K1", "f" → "4DF", "3d6x2" → "3D6*2".
+    static std::string normalizeDisplay(const std::string& input, int defaultFaces);
 
     /// Insert an implicit "1" before a bare leading/standalone 'd' so the parser
     /// accepts "d100" the way the original does ("d100" → "1d100").

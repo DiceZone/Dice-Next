@@ -115,3 +115,71 @@ TEST(DiceExpressionRendering, ZeroDiceShowsZero) {
     ASSERT_EQ(rendered("0d6+3"), std::string("0D6+3=0+3=3"));
     ASSERT_EQ(rendered("(1-1)d6"), std::string("0D6=0"));
 }
+
+// Every expected text below is what the original Dice! (RD.cpp) prints for the
+// same rolls, except that `*` is kept where the original prints `X`.
+TEST(DiceExpressionLegacy, FormsOfTheOriginalDice) {
+    const auto run = [](const std::string& input, std::vector<int> rolls) {
+        size_t next = 0;
+        DiceExpression expression([&](int) { return rolls[next++ % rolls.size()]; });
+        const DiceResult result = expression.evaluate(input);
+        return result.ok() ? result.formattedOutput : "error: " + result.error;
+    };
+    // keep highest: a later die replaces the lowest one kept so far
+    ASSERT_EQ(run("4d6k3", {2, 2, 3, 3}), std::string("4D6K3=3+2+3=8"));
+    ASSERT_EQ(run("4d6k", {2, 2, 3, 3}), std::string("4D6K1=3"));
+    ASSERT_EQ(run("2d20k1+5", {12, 10}), std::string("2D20K1+5=12+5=17"));
+    ASSERT_EQ(run("4d6k3x2", {2, 2, 3, 3}), std::string("4D6K3*2=(3+2+3)×2=16"));
+    ASSERT_EQ(run("4d6k9", {2, 2, 3, 3}), std::string("4D6K9=2+2+3+3=10"));
+    // bonus and penalty dice; a base ending in 0 uses tens 1..10
+    ASSERT_EQ(run("b2", {92, 10, 3}), std::string("B2=92[奖励骰:9 2]=22"));
+    ASSERT_EQ(run("p", {35, 6}), std::string("P=35[惩罚骰:5]=55"));
+    ASSERT_EQ(run("b+5", {92, 10}), std::string("B+5=92[奖励骰:9]+5=92+5=97"));
+    ASSERT_EQ(run("p", {50, 10}), std::string("P=50[惩罚骰:10]=100"));
+    // fudge dice
+    ASSERT_EQ(run("4df", {2, 2, 3, 3}), std::string("4DF=[0 0 + +]=2"));
+    ASSERT_EQ(run("df+3", {2, 2, 3, 3}), std::string("4DF+3=[0 0 + +]+3=2+3=5"));
+    ASSERT_EQ(run("2f", {1, 2}), std::string("2DF=[- 0]=-1"));
+    // omitted faces and x
+    ASSERT_EQ(run("2d+3", {40, 2}), std::string("2D100+3=(40+2)+3=42+3=45"));
+    ASSERT_EQ(run("2d-3", {40, 2}), std::string("2D100-3=(40+2)-3=42-3=39"));
+    ASSERT_EQ(run("1d6+d+5", {4, 55}), std::string("1D6+D100+5=4+55+5=64"));
+    ASSERT_EQ(run("d*2", {10}), std::string("D100*2=10×2=20"));
+    ASSERT_EQ(run("3d6x2", {1, 2, 3}), std::string("3D6*2=(1+2+3)×2=12"));
+}
+
+TEST(DiceExpressionLegacy, UnknownFormsAreLeftToTheNextEngine) {
+    for (const auto* input : {"4d6kh3", "4d6kl1", "4d6q1", "4d6d", "4d6d+1", "dkh", "dd6", "2dd6", "b2d6", "2b", "1d6f", "4d6k3d2", "k", "3d6x", "bf", "10a10"}) {
+        int rolls = 0;
+        DiceExpression expression([&](int) { ++rolls; return 1; });
+        const auto result = expression.evaluate(input);
+        ASSERT_FALSE(result.ok());
+        ASSERT_TRUE(result.failureKind == DiceFailureKind::kUnsupportedSyntax);
+        ASSERT_EQ(rolls, 0);
+    }
+    for (const auto* input : {"4d6k0", "b0", "0df", "1001d6k3"}) {
+        DiceExpression expression([](int) { return 1; });
+        const auto result = expression.evaluate(input);
+        ASSERT_FALSE(result.ok());
+        ASSERT_TRUE(result.failureKind == DiceFailureKind::kEvaluation);
+    }
+}
+
+TEST(DiceExpressionLegacy, LargeRollsAreSortedAndLongExpansionsLeftOut) {
+    int next = 0;
+    DiceExpression expression([&](int faces) { return next++ % faces + 1; });
+    ASSERT_EQ(expression.evaluate("21d3").formattedOutput,
+        std::string("21D3=1+1+1+1+1+1+1+2+2+2+2+2+2+2+3+3+3+3+3+3+3=42"));
+    ASSERT_EQ(expression.evaluate("999d3+1").formattedOutput, std::string("999D3+1=1998+1=1999"));
+}
+
+TEST(DiceExpressionLegacy, DefaultFacesAndLabelsComeFromTheCaller) {
+    std::vector<int> faces;
+    DiceExpression expression([&](int sides) { faces.push_back(sides); return 1; });
+    DiceExpressionOptions options;
+    options.defaultFaces = 20;
+    options.bonusLabel = "bonus";
+    ASSERT_EQ(expression.evaluate("d+2", options).formattedOutput, std::string("D20+2=1+2=3"));
+    ASSERT_TRUE(faces == std::vector<int>{20});
+    ASSERT_EQ(expression.evaluate("b", options).formattedOutput, std::string("B=1[bonus:0]=1"));
+}

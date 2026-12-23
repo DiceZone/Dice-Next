@@ -830,6 +830,7 @@ static int realMain(int argc, char* argv[]) {
         return cardDeck.has(name) ? cardDeck.drawFromDeck(name).value_or("") : std::string();
     });
     jsMod.setDiceEval([&engine](const std::string& expr) -> std::string {
+        if (expr.find_first_of("0123456789") == std::string::npos) return expr;   // {b}、{d} 是占位符，不是骰子
         auto r = engine.roll(expr);
         return r.ok() ? std::to_string(r.modifiedTotal) : expr;   // 求值失败则原样返回
     });

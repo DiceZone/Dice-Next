@@ -217,6 +217,7 @@ public:
         auto v = cards_.getAttr(msg.senderId, cardScope(msg), attr);
         if (!v) v = evalStrAttr(msg, attr);       // 关联属性表达式
         if (!v) v = derivedAttr(msg, attr);       // model.xml 衍生值
+        if (!v && dndModeOn(msg)) v = dndDerivedValue(msg, name);
         return v;
     }
 
@@ -593,6 +594,7 @@ private:
         // All single-character rolls share one subject for checks, template reads, bars
         // and hidden results. Select it before the handler renders even nested templates.
         auto singleRoll = [&]() -> std::optional<std::string> {
+            if (auto r = tryHandleHiddenPool(loc, pmsg, cmd, context.actor)) return r;
             if (auto r = tryHandleRdc(loc, pmsg, cmd)) return r;
             if (auto r = tryHandleRdx(loc, pmsg, cmd)) return r;
             if (auto r = tryHandleRoll(loc, pmsg, cmd, context.actor)) return r;
@@ -1010,6 +1012,11 @@ private:
         std::string engine;
         std::vector<int> individualResults;
         std::string errorKey;
+        long long value = 0;
+        std::string matched, rest;   // DiceScript commands: the part that was run, and what follows it
+        bool calculated = true;      // false: only text or a number, without dice or arithmetic
+        bool unsupported = false;    // nothing was rolled; another engine may try
+        std::optional<DiceResult> native;
     };
 
     /// Legacy .rs only exposes the final value.  Keep richer output for engines
@@ -1063,7 +1070,30 @@ private:
         const Message* message = nullptr;
         std::unordered_map<std::string, std::string> values;
         std::unordered_set<std::string> missing;
+        bool missingIsZero = false;
+        bool useBindings = false;     // 名称绑定过式子（.st &手枪=1d10+2）时取式子
     };
+
+    // $t 开头的变量：每人每群一份，只保留到重启。
+    std::map<std::string, std::string> scriptVars_;
+    std::mutex scriptVarsMutex_;
+    static std::string scriptVarKey(const Message& msg, const std::string& name) {
+        return msg.adapterId + "\n" + cardScope(msg) + "\n" + msg.senderId + "\n" + name;
+    }
+    static int diceScriptStore(void* userdata, const char* name, const char* value) {
+        auto* state = static_cast<DiceScriptHostState*>(userdata);
+        if (state == nullptr || state->router == nullptr || name == nullptr || value == nullptr) return 0;
+        try {
+            state->values[name] = value;
+            if (std::string_view(name).starts_with("$t") && std::string_view(value).size() <= 4096) {
+                auto& router = *state->router;
+                std::lock_guard<std::mutex> lock(router.scriptVarsMutex_);
+                if (router.scriptVars_.size() >= 20000) router.scriptVars_.clear();
+                router.scriptVars_[scriptVarKey(*state->message, name)] = value;
+            }
+            return 1;
+        } catch (...) { return 0; }
+    }
 
     static uint64_t diceScriptRandom(void* failure, uint64_t upperBound) {
         if (upperBound <= 1) return 0;
@@ -1083,14 +1113,31 @@ private:
         auto it = state->values.find(key);
         if (it == state->values.end()) {
             if (state->missing.count(key) != 0) return 0;
-            auto value = state->router->aiGetAttr(*state->message, key);
-            if (!value) {
+            std::string stored;
+            if (key.starts_with("$t")) {
+                std::lock_guard<std::mutex> lock(state->router->scriptVarsMutex_);
+                const auto found = state->router->scriptVars_.find(scriptVarKey(*state->message, key));
+                if (found != state->router->scriptVars_.end()) stored = found->second;
+            } else if (const std::string bound = state->useBindings ? state->router->boundExpression(*state->message, key) : "";
+                       !bound.empty()) {
+                stored = json{{"t", 5}, {"v", {{"expr", bound}}}}.dump();   // .st &手枪=1d10+2
+            } else {
+                auto value = state->router->aiGetAttr(*state->message, key);
+                for (const auto& [prefix, divisor] : {std::pair<std::string, int>{"困难", 2}, {"极难", 5}})
+                    if (!value && key.size() > prefix.size() && key.starts_with(prefix))
+                        if (auto base = state->router->aiGetAttr(*state->message, key.substr(prefix.size())))
+                            value = *base / divisor;
+                if (value) stored = "{\"t\":0,\"v\":" + std::to_string(*value) + "}";
+            }
+            // DiceScript 自带的函数名不是人物卡上的名称。
+            static const std::set<std::string> functions{"floor", "ceil", "round", "abs", "int", "toInt", "float", "toFloat", "bool",
+                "toBool", "str", "toStr", "repr", "typeId", "load", "loadRaw", "store", "loadRawAttr", "loadRawItem", "dir"};
+            if (stored.empty() && state->missingIsZero && !functions.count(key)) stored = "{\"t\":0,\"v\":0}";
+            if (stored.empty()) {
                 state->missing.insert(key);
                 return 0;
             }
-            it = state->values.emplace(
-                key, std::string("{\"t\":0,\"v\":") +
-                         std::to_string(*value) + "}").first;
+            it = state->values.emplace(key, std::move(stored)).first;
         }
         const size_t required = it->second.size() + 1;
         if (buffer != nullptr && capacity >= required)
@@ -1098,87 +1145,207 @@ private:
         return required;
     }
 
-    RoutedExpressionResult evaluateExpression(const Message& msg, const std::string& expr) {
-        std::string lastUnsupported;
-        for (const std::string& id : expressionOrder(msg)) {
+    /// 省略面数时用个人或本群的默认骰；奖励骰、惩罚骰的名称用当前语言。
+    DiceExpressionOptions rollOptions(const Message& msg) const {
+        DiceExpressionOptions options;
+        std::string faces = personalDefaultDice(msg);
+        if (faces.empty()) faces = getGroupSetting(msg, "groupDefaultDice");
+        if (const int value = parseIntOr(faces, 0); value > 0) options.defaultFaces = value;
+        const Locale loc = resolver_.resolve(msg);
+        options.bonusLabel = i18n_.tr(loc, "dice.bp.bonus");
+        options.penaltyLabel = i18n_.tr(loc, "dice.bp.penalty");
+        return options;
+    }
+
+    enum class ScriptRun {
+        kExpression,   // 整段必须是算式，名称须在人物卡上
+        kCommand,      // 取开头能执行的部分，其余是原因；没有录入的名称算 0
+        kText,         // {…} 模板：允许赋值和多条语句，结果可以是文字
+    };
+    RoutedExpressionResult runDiceScript(const Message& msg, const std::string& text, int faces, ScriptRun mode) {
+        RoutedExpressionResult out;
+        out.engine = "dicescript";
+        dicescript_runtime_options options{};
+        dicescript_default_runtime_options(&options);
+        options.dice.default_faces = faces;
+        options.dice.random = diceScriptRandom;
+        bool randomFailed = false;
+        options.dice.random_userdata = &randomFailed;
+        options.enable_default_dice = 1;
+        std::snprintf(options.default_dice_side_expression,
+                      sizeof(options.default_dice_side_expression), "%d", faces);
+        options.enable_dice_coc = options.enable_dice_fate = 1;
+        options.enable_dice_wod = options.enable_dice_double_cross = 1;
+        options.disable_blocks = mode == ScriptRun::kCommand;
+        std::unique_ptr<dicescript_context, decltype(&dicescript_context_destroy)> context(
+            dicescript_context_create(&options), &dicescript_context_destroy);
+        if (!context) { out.error = "failed to create DiceScript context"; return out; }
+        DiceScriptHostState hostState{this, &msg};
+        hostState.missingIsZero = mode != ScriptRun::kExpression;
+        hostState.useBindings = mode != ScriptRun::kExpression;
+        dicescript_host_callbacks host{};
+        host.load = diceScriptLoad;
+        host.store = diceScriptStore;
+        host.userdata = &hostState;
+        dicescript_context_set_host_callbacks(context.get(), &host);
+
+        auto result = std::make_unique<dicescript_script_result>();
+        if (mode == ScriptRun::kExpression
+            && !dicescript_context_validate_expression(context.get(), text.c_str(), result.get())) {
+            out.unsupported = result->error_kind == DICESCRIPT_ERROR_UNSUPPORTED_SYNTAX;
+            out.error = result->error;
+            return out;
+        }
+        *result = {};
+        const int ran = mode == ScriptRun::kExpression ? dicescript_context_eval(context.get(), text.c_str(), result.get())
+            : mode == ScriptRun::kCommand ? dicescript_context_run_prefix(context.get(), text.c_str(), result.get())
+            : dicescript_context_run_complete(context.get(), text.c_str(), result.get());
+        if (randomFailed) { out.error = "Secure random source unavailable"; return out; }
+        if (!ran) {
+            out.unsupported = result->error_kind == DICESCRIPT_ERROR_UNSUPPORTED_SYNTAX;
+            out.error = result->error;
+            return out;
+        }
+        const bool numeric = roll_command::isNumericResult(result->type);
+        if (!numeric && mode == ScriptRun::kExpression) {
+            out.error = "expression result is not numeric";
+            out.errorKey = "dice.error.non_numeric";
+            return out;
+        }
+        out.ok = true;
+        out.value = result->type == DICESCRIPT_VALUE_FLOAT ? static_cast<long long>(result->number)
+            : result->type == DICESCRIPT_VALUE_INT ? static_cast<long long>(result->integer) : 0;
+        out.calculated = result->has_calculation != 0 || result->sample_count != 0;
+        const size_t consumed = mode == ScriptRun::kCommand ? (std::min)(result->consumed_bytes, text.size()) : text.size();
+        out.matched = trim(text.substr(0, consumed));
+        out.rest = text.substr(consumed);
+        out.individualResults.assign(result->samples, result->samples + result->sample_count);
+        out.detail = mode == ScriptRun::kText ? std::string(result->text)
+            : roll_command::renderScriptDetail(out.matched, result->text, result->detail);
+        return out;
+    }
+
+    /// 算式里的人物卡名称换成数值（负数加括号）。没有名称或有名称查不到时返回空。
+    std::optional<std::string> substituteNames(const Message& msg, const std::string& expr) {
+        std::string out;
+        bool named = false;
+        for (size_t i = 0; i < expr.size();) {
+            size_t stop = i;
+            while (command_spacing::nonAscii(expr, stop)) ++stop;
+            if (stop == i) { out += expr[i++]; continue; }
+            const std::string name = expr.substr(i, stop - i);
+            if (name == "优势" || name == "劣势" || name == "優勢" || name == "劣勢") out += name;
+            else if (auto value = aiGetAttr(msg, name)) {
+                out += *value < 0 ? "(" + std::to_string(*value) + ")" : std::to_string(*value);
+                named = true;
+            } else return std::nullopt;
+            i = stop;
+        }
+        return named ? std::optional<std::string>(out) : std::nullopt;
+    }
+
+    /// 按设置里的引擎顺序求值：前一个引擎认不出写法时才交给下一个。
+    /// @p faces 是省略面数时的面数，0 = 个人或本群的默认骰。
+    RoutedExpressionResult evaluateExpression(const Message& msg, const std::string& expr, int faces = 0) {
+        RoutedExpressionResult last;
+        last.error = "unsupported expression";
+        last.unsupported = true;
+        DiceExpressionOptions options = rollOptions(msg);
+        if (faces > 0) options.defaultFaces = faces;
+        const auto order = expressionOrder(msg);
+        for (const std::string& id : order) {
             if (id == "dicenext") {
-                auto result = engine_.roll(expr);
-                if (result.ok()) return {true, result.formattedOutput, {}, id, result.individualResults};
-                if (result.failureKind == DiceFailureKind::kEvaluation)
-                    return {false, {}, result.error, id, {}};
-                lastUnsupported = result.error;
-                continue;
-            }
-            if (id == "onedice") {
-                auto probe = onedice::eval(expr, 100, [](long long) { return 1LL; });
-                if (!probe.ok && probe.errorKind == onedice::ErrorKind::UnsupportedSyntax) {
-                    lastUnsupported = probe.error;
-                    continue;
-                }
-                // A deterministic probe may hit an outcome-dependent evaluation
-                // error (for example a random denominator becoming zero).  The
-                // syntax is still eligible, so evaluate it exactly once with the
-                // real random source; any real failure stops the chain below.
-                if (auto fate = tryFate(expr)) return {true, *fate, {}, id, {}};
-                auto result = onedice::eval(expr, 100, secure_random::die);
-                if (!result.ok) return {false, {}, result.error, id, {}};
-                return {true, result.detail, {}, id, {}};
-            }
-            if (id == "dicescript") {
-                dicescript_runtime_options options{};
-                dicescript_default_runtime_options(&options);
-                options.dice.default_faces = 100;
-                options.dice.random = diceScriptRandom;
-                bool randomFailed = false;
-                options.dice.random_userdata = &randomFailed;
-                options.enable_default_dice = 1;
-                std::snprintf(options.default_dice_side_expression,
-                              sizeof(options.default_dice_side_expression), "100");
-                options.enable_dice_coc = 1;
-                options.enable_dice_fate = 1;
-                options.enable_dice_wod = 1;
-                options.enable_dice_double_cross = 1;
-                std::unique_ptr<dicescript_context,
-                    decltype(&dicescript_context_destroy)> context(
-                        dicescript_context_create(&options),
-                        &dicescript_context_destroy);
-                if (!context)
-                    return {false, {}, "failed to create DiceScript context", id, {}};
-
-                DiceScriptHostState hostState{this, &msg};
-                dicescript_host_callbacks host{};
-                host.load = diceScriptLoad;
-                host.userdata = &hostState;
-                dicescript_context_set_host_callbacks(context.get(), &host);
-
-                dicescript_script_result validation{};
-                if (!dicescript_context_validate_expression(
-                        context.get(), expr.c_str(), &validation)) {
-                    if (validation.error_kind == DICESCRIPT_ERROR_UNSUPPORTED_SYNTAX) {
-                        lastUnsupported = validation.error;
-                        continue;
-                    }
-                    return {false, {}, validation.error, id, {}};
-                }
-
-                dicescript_script_result result{};
-                const bool evaluated = dicescript_context_eval(context.get(), expr.c_str(), &result);
-                if (randomFailed) return {false, {}, "Secure random source unavailable", id, {}};
-                if (!evaluated) return {false, {}, result.error, id, {}};
-                if (!roll_command::isNumericResult(result.type))
-                    return {false, {}, "expression result is not numeric", id, {},
-                            "dice.error.non_numeric"};
-
-                std::vector<int> samples;
-                samples.reserve(result.sample_count);
-                for (uint32_t i = 0; i < result.sample_count; ++i)
-                    samples.push_back(static_cast<int>(result.samples[i]));
-                const std::string detail = roll_command::renderNumericDetail(
-                    result.text, result.detail);
-                return {true, detail, {}, id, std::move(samples)};
+                // 后面还有引擎时把带名称的算式留给它们，过程里会写出名称。
+                const auto named = order.size() == 1 ? substituteNames(msg, expr) : std::nullopt;
+                auto result = engine_.roll(named.value_or(expr), options);
+                RoutedExpressionResult out;
+                out.ok = result.ok();
+                out.engine = id;
+                out.unsupported = !out.ok && result.failureKind != DiceFailureKind::kEvaluation;
+                if (out.ok) {
+                    out.detail = result.formattedOutput;
+                    out.individualResults = result.individualResults;
+                    out.value = result.modifiedTotal;
+                } else out.error = result.error;
+                out.native = std::move(result);
+                if (!out.unsupported) return out;
+                last = std::move(out);
+            } else if (id == "onedice") {
+                // `1d20>10?1:0` 是 DiceScript 的条件写法；OneDice 的 `?` 含义不同，仅在它排在最前时使用。
+                if (order.front() != id && expr.find('?') != std::string::npos
+                    && std::find(order.begin(), order.end(), "dicescript") != order.end()) continue;
+                auto result = onedice::eval(roll_command::oneDiceAdvantage(substituteNames(msg, expr).value_or(expr),
+                    options.defaultFaces), options.defaultFaces, secure_random::die);
+                RoutedExpressionResult out;
+                out.ok = result.ok;
+                out.engine = id;
+                out.unsupported = !result.ok && result.errorKind == onedice::ErrorKind::UnsupportedSyntax;
+                out.detail = result.detail;
+                out.error = result.error;
+                out.value = result.value;
+                if (!out.unsupported) return out;
+                last = std::move(out);
+            } else {
+                auto out = runDiceScript(msg, expr, options.defaultFaces, ScriptRun::kExpression);
+                if (!out.unsupported) return out;
+                last = std::move(out);
             }
         }
-        return {false, {}, lastUnsupported.empty() ? "unsupported expression" : lastUnsupported, {}, {}};
+        return last;
+    }
+
+    /// `.st` 的数值：按加减号分段求值，每段取整后依次相加；@p negative 表示第一段前是减号。
+    std::optional<int> cardChange(const Message& msg, const std::string& text, bool negative) {
+        long long total = 0;
+        int depth = 0;
+        size_t begin = 0;
+        char before = '+';   // 段首的正负号属于数值本身
+        for (size_t i = 0; i <= text.size(); ++i) {
+            const char c = i < text.size() ? text[i] : '\0';
+            if (c == '(') ++depth;
+            else if (c == ')') --depth;
+            const bool split = depth == 0 && (c == '+' || c == '-') && std::string("+-*/%^,").find(before) == std::string::npos;
+            if (c != ' ' && c != '\0') before = c;
+            if (!split && i < text.size()) continue;
+            const std::string part = trim(text.substr(begin, i - begin));
+            auto value = arith::evaluate(part, [&](const std::string& name) { return aiGetAttr(msg, name); }, arithRoller()).value;
+            if (!value)   // 2d6k1 等写法由所选的表达式引擎计算
+                if (const auto rolled = rollFor(msg, part); rolled.ok()) value = rolled.modifiedTotal;
+            if (!value) return std::nullopt;
+            total += negative ? -static_cast<long long>(*value) : *value;
+            negative = c == '-';
+            begin = i + 1;
+        }
+        if (total < (std::numeric_limits<int>::min)() || total > (std::numeric_limits<int>::max)()) return std::nullopt;
+        return static_cast<int>(total);
+    }
+
+    /// 各指令共用的求值入口：结果是整数，写法跟随所选的表达式引擎。
+    DiceResult rollFor(const Message& msg, const std::string& expr, int faces = 0) {
+        auto result = evaluateExpression(msg, expr, faces);
+        if (result.native) return *result.native;
+        if (!result.ok) return DiceResult::failure(expr, result.error, 2001,
+            result.unsupported ? DiceFailureKind::kUnsupportedSyntax : DiceFailureKind::kEvaluation);
+        if (result.value < (std::numeric_limits<int>::min)() || result.value > (std::numeric_limits<int>::max)())
+            return DiceResult::failure(expr, "result is out of range", 2001, DiceFailureKind::kEvaluation);
+        return DiceResult::success(expr, {}, static_cast<int>(result.value), false, false, result.detail, result.detail);
+    }
+
+    /// 引擎给出的英文错误换成当前语言的说明。
+    std::string rollErrorText(Locale loc, const std::string& error) const {
+        const std::string text = toLower(error);
+        const auto has = [&](const char* part) { return text.find(part) != std::string::npos; };
+        const char* key = "syntax";
+        if (has("division by zero")) key = "divide_zero";
+        else if (has("too many dice") || has("more than") || has("out of range") || has("too large")
+                 || has("limit") || has("overflow") || has("outside 1..")) key = has("faces are outside") ? "faces" : has("count is outside") ? "count" : "limit";
+        else if (has("dice count")) key = "count";
+        else if (has("faces must") || has("sides must")) key = "faces";
+        else if (has("random source")) key = "random";
+        return i18n_.tr(loc, std::string("dice.error.why.") + key);
+    }
+    std::string rollError(Locale loc, const std::string& error) const {
+        return i18n_.tr(loc, "dice.error.roll", {{"error", rollErrorText(loc, error)}});
     }
 
     /// Detect & handle a roll command (".r", ".rh", ".rs", ".r3d6", ".r3d6 攻击").
@@ -1188,6 +1355,11 @@ private:
         if (cmd.empty()) return std::nullopt;
         const bool legacyHidden = cmd[0] == 'h' || cmd[0] == 'H';
         if (!legacyHidden && cmd[0] != 'r' && cmd[0] != 'R') return std::nullopt;
+        // `.rf [原因]`：青果骰的命运骰，OneDice 排在最前时可用。
+        if (const std::string head = toLower(cmd.substr(0, cmd.find(' '))); head == "rf" && expressionOrder(msg).front() == "onedice") {
+            if (!groupFeatureEnabled(msg, "roll")) return std::string();
+            return handleRoll(loc, msg, "4df " + trim(cmd.substr(2)));
+        }
 
         // Parse flags after 'r': 's' (short) and 'h' (hidden), in any order.
         size_t j = 1;
@@ -1299,13 +1471,169 @@ private:
         return false;
     }
 
+    /// `.st &手枪=1d6` 存下的算式；没有时返回空。
+    std::string boundExpression(const Message& msg, const std::string& name) {
+        if (name.empty()) return {};
+        std::string expr = getUserSetting(msg, "wpn:" + name);
+        if (expr.empty()) {
+            auto expressions = cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)));
+            if (auto it = expressions.find(CharacterCardStore::canonical(name)); it != expressions.end()) expr = it->second;
+        }
+        return expr;
+    }
+
+    std::string rollReply(Locale loc, const Message& msg, const std::string& reason, const std::vector<std::string>& results) {
+        I18n::Args args{{"nick", displayName(msg)}, {"reason", reason}, {"res", results.front()}};
+        if (results.size() == 1)
+            return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason", args);
+        for (size_t i = 0; i < results.size(); ++i) args["res"] = (i ? args["res"] + ", " : "") + "\n" + results[i];
+        args["turn"] = std::to_string(results.size());
+        return i18n_.tr(loc, reason.empty() ? "dice.roll.multi" : "dice.roll.multi_reason", args);
+    }
+
+    // 轮盘骰——GM 用 .game rou N 启用后，本群纯 1dN/dN 掷骰改为袋中
+    // 不放回抽取（防「重骰刷点」，原版 DiceRoulette）。仅拦单骰、单轮。
+    std::optional<std::string> rouletteReply(Locale loc, const Message& msg, const std::string& expr, const std::string& reason) {
+        if (msg.type != MessageType::kGroup) return std::nullopt;
+        std::string le = toLower(expr);
+        if (le.rfind("1d", 0) == 0) le = le.substr(1);
+        if (le.size() < 2 || le[0] != 'd' || le.find_first_not_of("0123456789", 1) != std::string::npos) return std::nullopt;
+        const int face = parseIntOr(le.substr(1), 0);
+        const auto drawn = face > 0 ? rouletteDraw(msg, face) : std::nullopt;
+        if (!drawn) return std::nullopt;
+        recordDiceSamples(msg, face, {*drawn});
+        noteRollInfo(msg, "1D" + std::to_string(face), reason, std::to_string(*drawn));
+        return rollReply(loc, msg, reason, {"1D" + std::to_string(face) + "=" + std::to_string(*drawn)});
+    }
+
+    enum class RollView { kFull, kShort, kRounds };
+
+    /// OneDice 或 DiceScript 排在最前时，算式与原因按该引擎自己的规则划分（青果骰、海豹的做法）。
+    /// 返回空：由通用流程处理（最前的引擎认不出，而后面还有别的引擎）。
+    /// @p fallback 是只写了原因时掷的算式，空 = 默认骰。
+    std::optional<std::string> rollByLeadEngine(Locale loc, const Message& msg, std::string text, bool compact,
+                                                RollView view, const std::string& fallback = {}) {
+        const auto order = expressionOrder(msg);
+        if (order.front() == "dicenext") return std::nullopt;
+        const bool script = order.front() == "dicescript", only = order.size() == 1;
+        const bool reasonsOff = cfg_.get<bool>("dice/roll_reason_disabled", false);
+        const int faces = rollOptions(msg).defaultFaces;
+        const std::string defaultDie = fallback.empty() ? "D" + std::to_string(faces) : fallback;
+
+        int turns = 1;
+        size_t digits = 0;
+        while (digits < text.size() && std::isdigit(static_cast<unsigned char>(text[digits]))) ++digits;
+        if (digits > 0 && digits < text.size() && text[digits] == '#') {
+            turns = parseIntOr(text.substr(0, digits), 11);
+            text = trim(text.substr(digits + 1));
+            compact = true;
+            if (turns > 10) return i18n_.tr(loc, "dice.roll.too_many", {{"max", "10"}, {"n", std::to_string(turns)}});
+            if (turns < 1 && !script) return i18n_.tr(loc, "dice.roll.too_few");
+            turns = (std::max)(turns, 1);
+        }
+
+        if (!script && turns > 1 && view == RollView::kRounds) view = RollView::kShort;   // 青果骰连掷骰池时只列结果
+
+        std::string expr = text, reason, shown;
+        if (const std::string bound = boundExpression(msg, text); !bound.empty()) {
+            expr = bound; reason = text;
+        } else if (text.empty()) {
+            auto preset = cards_.getValueByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)), "__DefaultDiceExp");
+            expr = fallback.empty() && preset && preset->is_string() ? preset->get<std::string>() : defaultDie;
+        } else if (compact && (text[0] == '+' || text[0] == '-') && text.find_first_of("dD") == std::string::npos
+                   && text.size() > 1 && std::isdigit(static_cast<unsigned char>(text[1]))) {
+            expr = defaultDie + text;            // .r-5 / .r+5：默认骰 ± 修正
+        } else if (compact && (roll_command::isBareDieWithWord(text)
+                   || (script && std::tolower(static_cast<unsigned char>(text[0])) == 'd' && command_spacing::nonAscii(text, 1)
+                       && text.compare(1, 6, "优势") != 0 && text.compare(1, 6, "劣势") != 0))) {
+            expr = defaultDie; reason = text.substr(1);   // .rd测试
+        } else if (!script) {
+            // 数字、运算符和人物卡上的名称组成算式，遇到别的内容为止；名称代入数值。
+            const std::string source = roll_command::oneDiceAdvantage(text, faces);
+            size_t at = 0;
+            expr.clear();
+            while (at < source.size()) {
+                if (const size_t run = onedice::prefixLength(source.substr(at))) {
+                    expr += source.substr(at, run); shown += source.substr(at, run); at += run;
+                    continue;
+                }
+                size_t stop = at;
+                while (command_spacing::nonAscii(source, stop)) ++stop;
+                std::optional<int> value;
+                for (; stop > at && !(value = aiGetAttr(msg, source.substr(at, stop - at))); )
+                    do --stop; while (stop > at && (static_cast<unsigned char>(source[stop]) & 0xc0u) == 0x80u);
+                if (!value) break;
+                expr += "(" + std::to_string(*value) + ")";
+                shown += source.substr(at, stop - at) + "(" + std::to_string(*value) + ")";
+                at = stop;
+            }
+            reason = trim(source.substr(at));
+            if (expr.empty()) { expr = defaultDie; reason = text; }
+        }
+
+        std::vector<std::string> results;
+        for (int turn = 0; turn < turns; ++turn) {
+            RoutedExpressionResult result;
+            std::string res;
+            const auto whole = [&] {
+                expr = defaultDie; shown.clear(); reason = text;
+            };
+            if (script) {
+                result = runDiceScript(msg, expr, faces, ScriptRun::kCommand);
+                if (!result.ok || !result.calculated) {
+                    if (!result.ok && !only) return std::nullopt;
+                    if (expr == defaultDie) return rollError(loc, result.error);
+                    whole();
+                    result = runDiceScript(msg, expr, faces, ScriptRun::kCommand);
+                    if (!result.ok) return rollError(loc, result.error);
+                } else if (expr == text) {
+                    const std::string rest = trim(result.rest);
+                    if (!only && !rest.empty() && result.rest[0] > ' ') return std::nullopt;
+                    reason = rest;
+                }
+                res = result.detail;
+            } else {
+                auto rolled = onedice::eval(expr, faces, secure_random::die);
+                if (!rolled.ok && rolled.errorKind == onedice::ErrorKind::UnsupportedSyntax && expr != defaultDie) {
+                    if (!only) return std::nullopt;
+                    // 「attack」这样的单词不是算式。
+                    if (expr.find_first_of("0123456789") == std::string::npos && std::isalpha(static_cast<unsigned char>(expr[0]))) {
+                        whole();
+                        rolled = onedice::eval(expr, faces, secure_random::die);
+                    }
+                }
+                if (!rolled.ok) return rollError(loc, rolled.error);
+                result.ok = true;
+                result.value = rolled.value;
+                result.matched = shown.empty() || shown == expr ? rolled.expression : shown;
+                const std::string head = result.matched + "=";
+                res = view == RollView::kRounds
+                    ? head + rolled.rounds + "=" + (rolled.brief != rolled.rounds ? rolled.brief + "=" : "") + rolled.result
+                    : result.matched + rolled.detail.substr((std::min)(rolled.expression.size(), rolled.detail.size()));
+                result.detail = head + rolled.result;
+            }
+            if (reasonsOff) reason.clear();
+            if (turns == 1) if (auto drawn = rouletteReply(loc, msg, result.matched, reason)) return drawn;
+            if (!result.individualResults.empty()) recordSimpleDiceResult(msg, result.matched, result.individualResults);
+            noteRollInfo(msg, result.matched, reason, shortRollDetail(result));
+            results.push_back(view == RollView::kShort ? shortRollDetail(result) : res);
+        }
+        return rollReply(loc, msg, reason, results);
+    }
+
     std::string handleRoll(Locale loc, const Message& msg, const std::string& restRaw,
                            bool shortForm = false, bool compact = false) {
         std::string rest = substituteFormulaAttrs(restRaw, msg);   // 展开 +db 等公式属性
+        if (auto reply = rollByLeadEngine(loc, msg, rest, compact, shortForm ? RollView::kShort : RollView::kFull))
+            return *reply;
+        const bool nativeOnly = expressionOrder(msg) == std::vector<std::string>{"dicenext"};
+        // `1d20优势` 与 `d20优势` 相同。
+        static const std::regex oneDieAdvantage("^(\\d+#)?1([dD]\\d*(优势|劣势|優勢|劣勢))");
+        if (!nativeOnly) rest = std::regex_replace(rest, oneDieAdvantage, "$1$2");
         // Split before selecting an expression engine. In particular, `.rd测试`
         // is the historic compact spelling for default die + reason, not a
         // Unicode DiceScript identifier.
-        auto parsedRoll = roll_command::parse(rest, compact);
+        auto parsedRoll = nativeOnly ? roll_command::parseNative(rest, compact) : roll_command::parse(rest, compact);
         std::string expr = std::move(parsedRoll.expression);
         std::string reason = std::move(parsedRoll.reason);
         std::string attributeSource;
@@ -1327,10 +1655,17 @@ private:
         int turns = 1;
         auto hashPos = expr.find('#');
         if (hashPos != std::string::npos) {
-            turns = parseIntOr(expr.substr(0, hashPos), 1);
+            const std::string count = expr.substr(0, hashPos);
+            turns = parseIntOr(count, 1);
+            // 轮数也可以掷骰：1d6#1d6。
+            if (roll_command::hasNonDigit(count)) {
+                const auto rolled = rollFor(msg, count);
+                if (!rolled.ok()) return rollError(loc, rolled.error);
+                turns = rolled.modifiedTotal;
+            }
             expr = expr.substr(hashPos + 1);
         }
-        if (turns < 1) turns = 1;
+        if (turns < 1) return i18n_.tr(loc, "dice.roll.too_few");
         userExpression = expr;
         const std::string userText = trim(hashPos == std::string::npos ? restRaw : restRaw.substr(restRaw.find('#') + 1));
         // Multi-roll is capped at 10. Tell the user when they exceed it rather
@@ -1341,11 +1676,7 @@ private:
         // COC weapon binding: ".r 手枪" rolls the damage expression saved via
         // ".st &手枪=1d6" (kept as a string, rolled fresh each time).
         if (expr.empty() && !reason.empty()) {
-            std::string wexpr = getUserSetting(msg, "wpn:" + trim(reason));
-            if (wexpr.empty()) {
-                auto expressions = cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)));
-                if (auto it = expressions.find(CharacterCardStore::canonical(trim(reason))); it != expressions.end()) wexpr = it->second;
-            }
+            std::string wexpr = boundExpression(msg, trim(reason));
             if (!wexpr.empty()) expr = wexpr;     // reason stays as the weapon name label
         }
         if (reasonsOff) reason.clear();
@@ -1370,7 +1701,9 @@ private:
         };
         // 算式里有名称却没有骰子（`.r 手枪`、`.r手枪+1`）时整段是原因，不取人物卡上的数值；
         // 用 `.st &名称=…` 绑定过的名称除外。
-        if (containsText(expr) && !containsLetter(expr)
+        const bool bonusWord = !expr.empty() && std::string("bBpP").find(expr[0]) != std::string::npos
+            && command_spacing::nonAscii(expr, 1);   // b力量
+        if (containsText(expr) && (!containsLetter(expr) || bonusWord)
             && !cards_.getExpressionsByName(msg.senderId, cards_.boundCard(msg.senderId, cardScope(msg)))
                 .contains(CharacterCardStore::canonical(expr)))
             textAsReason();
@@ -1382,8 +1715,10 @@ private:
             // 而不是把 -5 当作负数面数报错。
             const bool dWithMod = (expr[0] == 'd' || expr[0] == 'D') && expr.size() >= 2
                 && (expr[1] == '+' || expr[1] == '-');
+            // `.r -1d6` 是算式本身；`.r-5`、`.r +5` 是默认骰加修正。
             const bool bareMod = (expr[0] == '+' || expr[0] == '-') && expr.size() >= 2
-                && std::isdigit(static_cast<unsigned char>(expr[1]));
+                && std::isdigit(static_cast<unsigned char>(expr[1]))
+                && expr.find_first_of("dD") == std::string::npos && (compact || !nativeOnly);
             if (dWithMod || bareMod) {
                 std::string df = personalDefaultDice(msg);
                 if (df.empty()) df = getGroupSetting(msg, "groupDefaultDice");
@@ -1392,64 +1727,26 @@ private:
             }
         }
 
-        const std::string nick = displayName(msg);
-
-        // 轮盘骰——GM 用 .game rou N 启用后，本群纯 1dN/dN 掷骰改为袋中
-        // 不放回抽取（防「重骰刷点」，原版 DiceRoulette）。仅拦单骰、单轮。
-        if (turns == 1 && msg.type == MessageType::kGroup) {
-            std::string le = toLower(expr);
-            if (le.rfind("1d", 0) == 0) le = le.substr(1);
-            if (le.size() > 1 && le[0] == 'd' && le.find_first_not_of("0123456789", 1) == std::string::npos) {
-                int face = parseIntOr(le.substr(1), 0);
-                if (face > 0) if (auto rv = rouletteDraw(msg, face)) {
-                    recordDiceSamples(msg, face, {*rv});
-                    noteRollInfo(msg, "1D" + std::to_string(face), reason, std::to_string(*rv));
-                    std::string res = "1D" + std::to_string(face) + "=" + std::to_string(*rv);
-                    return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason",
-                        {{"nick", nick}, {"reason", reason}, {"res", res}});
-                }
-            }
-        }
-
-        if (turns == 1) {
-            auto result = evaluateExpression(msg, expr);
-            if (!result.ok && expr == userExpression
-                && (result.errorKey == "dice.error.non_numeric" || attributeMissing(msg, expr))) {
-                textAsReason();
-                result = evaluateExpression(msg, expr);
-            }
-            if (!result.ok) return result.errorKey.empty()
-                ? i18n_.tr(loc, "dice.error.roll", {{"error", result.error}})
-                : i18n_.tr(loc, result.errorKey);
-            if (!result.individualResults.empty())
-                recordSimpleDiceResult(msg, expr, result.individualResults);
-            noteRollInfo(msg, expr, reason, shortRollDetail(result));
-            return i18n_.tr(loc, reason.empty() ? "dice.roll.result" : "dice.roll.result_reason",
-                {{"nick", nick}, {"reason", reason},
-                 {"res", shortForm ? shortRollDetail(result) : attributeSource + result.detail}});
-        }
+        if (turns == 1) if (auto drawn = rouletteReply(loc, msg, expr, reason)) return *drawn;
 
         // Multi-roll uses the same configured engine chain for every round.
-        std::ostringstream res;
+        std::vector<std::string> results;
         for (int i = 0; i < turns; ++i) {
             auto result = evaluateExpression(msg, expr);
+            // 内置表达式单独使用时，认不出的括号写法与原版一样整段算原因。
             if (i == 0 && !result.ok && expr == userExpression
-                && (result.errorKey == "dice.error.non_numeric" || attributeMissing(msg, expr))) {
+                && (result.errorKey == "dice.error.non_numeric" || attributeMissing(msg, expr)
+                    || (nativeOnly && result.unsupported && expr.find('(') != std::string::npos))) {
                 textAsReason();
                 result = evaluateExpression(msg, expr);
             }
-            if (!result.ok) return result.errorKey.empty()
-                ? i18n_.tr(loc, "dice.error.roll", {{"error", result.error}})
-                : i18n_.tr(loc, result.errorKey);
+            if (!result.ok) return result.errorKey.empty() ? rollError(loc, result.error) : i18n_.tr(loc, result.errorKey);
             if (!result.individualResults.empty())
                 recordSimpleDiceResult(msg, expr, result.individualResults);
             noteRollInfo(msg, expr, reason, shortRollDetail(result));
-            if (i > 0) res << ", \n";
-            res << (shortForm ? shortRollDetail(result) : attributeSource + result.detail);
+            results.push_back(shortForm ? shortRollDetail(result) : attributeSource + result.detail);
         }
-        return i18n_.tr(loc, reason.empty() ? "dice.roll.multi" : "dice.roll.multi_reason",
-            {{"nick", nick}, {"reason", reason},
-             {"turn", std::to_string(turns)}, {"res", "\n" + res.str()}});
+        return rollReply(loc, msg, reason, results);
     }
 
 
@@ -1555,32 +1852,41 @@ private:
         return "dice.rx.msg.failure";
     }
 
-    /// 命运骰 NdF: N fudge dice each {-1,0,+1}. Returns formatted "NdF=[+ - 0]=sum".
-    std::optional<std::string> tryFate(const std::string& expr) {
-        static const std::regex re(R"(^(\d*)[dD][fF]$)");
-        std::smatch m;
-        if (!std::regex_match(expr, m, re)) return std::nullopt;
-        int n = m[1].str().empty() ? 4 : parseIntOr(m[1].str(), 4);
-        if (n < 1) n = 1; if (n > 100) n = 100;
-        int sum = 0;
-        std::ostringstream ss;
-        ss << n << "dF=[";
-        for (int i = 0; i < n; ++i) {
-            int v = engine_.roll("1d3").modifiedTotal - 2;   // 1..3 → -1..+1
-            sum += v;
-            if (i) ss << " ";
-            ss << (v > 0 ? "+" : v < 0 ? "-" : "0");
-        }
-        ss << "]=" << sum;
-        return ss.str();
+    /// `.wwh`、`.wh`、`.dxh`：骰池暗骰，结果私聊告知。
+    std::optional<std::string> tryHandleHiddenPool(Locale loc, const Message& msg, const std::string& cmd, const Message& origin) {
+        static const std::regex form("^(ww|w|dx)h(\\s*\\d[\\s\\S]*|\\s*)$", std::regex::icase);
+        std::smatch match;
+        if (!std::regex_match(cmd, match, form)) return std::nullopt;
+        const std::string open = match[1].str() + match[2].str();
+        auto out = std::tolower(static_cast<unsigned char>(open[0])) == 'w' ? tryHandleWW(loc, msg, open) : tryHandleDX(loc, msg, open);
+        if (!out || out->empty()) return out;
+        s_cmdInfo = nullptr;
+        sendPrivate(origin, *out, msg);
+        return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}});
     }
 
     // ─── Dice pool: .ww (success pool, d10, configurable explosion) ──
 
     std::optional<std::string> tryHandleWW(Locale loc, const Message& msg, const std::string& cmd) {
-        if (toLower(cmd).rfind("ww", 0) != 0) return std::nullopt;
+        // `.w` 与 `.ww` 相同，只显示结果。
+        const std::string lower = toLower(cmd);
+        const bool full = lower.rfind("ww", 0) == 0;
+        if (!full) {
+            const size_t first = lower[0] == 'w' ? lower.find_first_not_of(' ', 1) : std::string::npos;
+            if (first == std::string::npos || !std::isdigit(static_cast<unsigned char>(lower[first]))) return std::nullopt;
+        }
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
-        std::string rest = trim(cmd.substr(2));
+        std::string rest = trim(cmd.substr(full ? 2 : 1));
+        if (auto reply = rollPoolByLeadEngine(loc, msg, rest, 'a', full ? RollView::kRounds : RollView::kShort)) return *reply;
+        // `.ww 3#5`：同一骰池连掷。
+        int turns = 1;
+        if (const size_t hash = rest.find('#'); hash != std::string::npos && hash > 0
+            && rest.find_first_not_of("0123456789") == hash) {
+            turns = parseIntOr(rest.substr(0, hash), 11);
+            rest = trim(rest.substr(hash + 1));
+            if (turns > 10) return i18n_.tr(loc, "dice.roll.too_many", {{"max", "10"}, {"n", std::to_string(turns)}});
+            if (turns < 1) return i18n_.tr(loc, "dice.roll.too_few");
+        }
         const auto parsedPool = roll_command::parsePoolInput(rest);
         const std::string& poolSpec = parsedPool.expression;
         const std::string& reason = parsedPool.reason;
@@ -1590,7 +1896,7 @@ private:
         // extended form, so `.ww 10 a8 c7 +2` equals `.ww 10a8c7+2`.
         int n = 0, addLine = 10, successLine = 8, bonus = 0;
         bool explicitAdd = false, explicitSuccess = false, explicitBonus = false;
-        const bool extended = poolSpec.find_first_of("aAcC+") != std::string::npos;
+        const bool extended = poolSpec.find_first_of("aAcCkK+") != std::string::npos;
         if (!extended) {
             std::istringstream iss(poolSpec);
             iss >> n;
@@ -1617,7 +1923,7 @@ private:
                 int value = 0;
                 if (part == 'a' && !explicitAdd && readNumber(value)) {
                     addLine = value; explicitAdd = true;
-                } else if (part == 'c' && !explicitSuccess && readNumber(value)) {
+                } else if ((part == 'c' || part == 'k') && !explicitSuccess && readNumber(value)) {
                     successLine = value; explicitSuccess = true;
                 } else if (part == '+' && !explicitBonus && readNumber(value)) {
                     bonus = value; explicitBonus = true;
@@ -1642,49 +1948,70 @@ private:
         static constexpr const char* kCircled[] = {
             "", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"
         };
-        std::vector<std::vector<int>> rounds;
-        std::vector<int> roundSuccesses;
-        int successes = bonus, pool = n, rolled = 0;
-        for (int round = 0; pool > 0 && round < 50 && rolled < 100000; ++round) {
-            std::vector<int> dice;
-            int explode = 0, thisRound = 0;
-            for (int i = 0; i < pool && rolled < 100000; ++i, ++rolled) {
-                int v = engine_.roll("1d10").modifiedTotal;  // 1..10
-                dice.push_back(v);
-                if (v >= successLine) { ++thisRound; ++successes; }
-                if (v >= addLine) ++explode;
+        std::vector<std::string> results;
+        for (int turn = 0; turn < turns; ++turn) {
+            std::vector<std::vector<int>> rounds;
+            std::vector<int> roundSuccesses;
+            int successes = bonus, pool = n, rolled = 0;
+            for (int round = 0; pool > 0 && round < 50 && rolled < 100000; ++round) {
+                std::vector<int> dice;
+                int explode = 0, thisRound = 0;
+                for (int i = 0; i < pool && rolled < 100000; ++i, ++rolled) {
+                    int v = engine_.roll("1d10").modifiedTotal;  // 1..10
+                    dice.push_back(v);
+                    if (v >= successLine) { ++thisRound; ++successes; }
+                    if (v >= addLine) ++explode;
+                }
+                rounds.push_back(std::move(dice));
+                roundSuccesses.push_back(thisRound);
+                pool = explode;
             }
-            rounds.push_back(std::move(dice));
-            roundSuccesses.push_back(thisRound);
-            pool = explode;
+
+            std::ostringstream expr;
+            expr << notation.str() << "=";
+            for (size_t r = 0; r < rounds.size(); ++r) {
+                if (r) expr << "+";
+                expr << "{";
+                for (size_t i = 0; i < rounds[r].size(); ++i) {
+                    if (i) expr << ",";
+                    const int v = rounds[r][i];
+                    expr << (v >= successLine ? kCircled[v] : std::to_string(v));
+                }
+                expr << "}";
+            }
+            if (bonus) expr << "+" << bonus;
+            expr << "=";
+            for (size_t r = 0; r < roundSuccesses.size(); ++r) {
+                if (r) expr << "+";
+                expr << roundSuccesses[r];
+            }
+            if (bonus) expr << "+" << bonus;
+            expr << "=" << successes;
+            results.push_back(full ? expr.str() : notation.str() + "=" + std::to_string(successes));
         }
 
-        std::ostringstream expr;
-        expr << notation.str() << "=";
-        for (size_t r = 0; r < rounds.size(); ++r) {
-            if (r) expr << "+";
-            expr << "{";
-            for (size_t i = 0; i < rounds[r].size(); ++i) {
-                if (i) expr << ",";
-                const int v = rounds[r][i];
-                expr << (v >= successLine ? kCircled[v] : std::to_string(v));
-            }
-            expr << "}";
-        }
-        if (bonus) expr << "+" << bonus;
-        expr << "=";
-        for (size_t r = 0; r < roundSuccesses.size(); ++r) {
-            if (r) expr << "+";
-            expr << roundSuccesses[r];
-        }
-        if (bonus) expr << "+" << bonus;
-        expr << "=" << successes;
-
-        if (!reason.empty())
-            return i18n_.tr(loc, "dice.roll.result_reason",
-                {{"nick", displayName(msg)}, {"reason", reason}, {"res", expr.str()}});
+        if (!reason.empty() || turns > 1) return rollReply(loc, msg, reason, results);
         return i18n_.tr(loc, "dice.pool.result",
-            {{"nick", displayName(msg)}, {"expr", expr.str()}});
+            {{"nick", displayName(msg)}, {"expr", results.front()}});
+    }
+
+    /// OneDice 或 DiceScript 排在最前时，骰池就是它们的普通算式；只写骰数时补上加骰线。
+    std::optional<std::string> rollPoolByLeadEngine(Locale loc, const Message& msg, std::string text, char kind, RollView view) {
+        const std::string lead = expressionOrder(msg).front();
+        if (lead == "dicenext") return std::nullopt;
+        const bool script = lead == "dicescript";
+        const std::string line = kind == 'c' ? "c10" : script ? "a10k8m10" : "a10";
+        size_t begin = 0;
+        const auto digits = [&](size_t i) { while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i; return i; };
+        if (const size_t hash = digits(0); hash > 0 && hash < text.size() && text[hash] == '#') begin = text.find_first_not_of(' ', hash + 1);
+        if (begin == std::string::npos) begin = text.size();
+        const size_t end = digits(begin);
+        const char next = end < text.size() ? static_cast<char>(std::tolower(static_cast<unsigned char>(text[end]))) : ' ';
+        if (end > begin && (script ? std::string("dca").find(next) == std::string::npos
+                                   : next == ' ' || std::string("+-*x/").find(next) != std::string::npos || (next & 0x80)))
+            text.insert(end, line);
+        if (script && view == RollView::kRounds) view = RollView::kFull;
+        return rollByLeadEngine(loc, msg, text, false, view, (kind == 'c' && script ? "1" : "10") + line);
     }
 
     // ─── Double cross: .dx (routes to OneDice 'c' operator) ──
@@ -1700,6 +2027,8 @@ private:
         if (toLower(cmd).rfind("dx", 0) != 0) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.substr(2));
+        if (rest.empty() || std::isdigit(static_cast<unsigned char>(rest[0])))
+            if (auto reply = rollPoolByLeadEngine(loc, msg, rest, 'c', RollView::kRounds)) return *reply;
         const auto parsedPool = roll_command::parsePoolInput(rest, true);
         const std::string& poolSpec = parsedPool.expression;
         const std::string& reason = parsedPool.reason;
@@ -2009,15 +2338,24 @@ private:
     }
     /// Evaluates a check expression. "力量60+10" uses the inline 60 instead of the card
     /// value; other names resolve through checkAttribute (card, derived, defaults, coc7r).
-    std::optional<arith::Result> evaluateCheckExpression(const Message& msg, const std::string& expr) const {
+    std::optional<arith::Result> evaluateCheckExpression(const Message& msg, const std::string& expr) {
         std::string formula = expr;
         const size_t digit = expr.find_first_of("0123456789");
         const size_t op = expr.find_first_of("+-*/%^()");
         if (digit != std::string::npos && digit > 0 && digit < op
             && expr.substr(0, digit).find_first_of("+-*/%^()") == std::string::npos)
             formula = expr.substr(digit);
-        return arith::evaluate(formula, [&](const std::string& name) { return checkAttribute(msg, name); },
-                               arithRoller());
+        auto outcome = arith::evaluate(formula, [&](const std::string& name) { return checkAttribute(msg, name); },
+                                       arithRoller());
+        // 取高、奖励骰等写法交给所选的表达式引擎，如 侦查+2d10k1。
+        static const std::regex dice("\\d*[dD]\\d+[A-Za-z]");
+        if (!outcome.value && std::regex_search(formula, dice)) {
+            if (const auto rolled = rollFor(msg, formula); rolled.ok()) {
+                outcome.value = rolled.modifiedTotal;
+                outcome.missing.clear();
+            }
+        }
+        return outcome;
     }
     /// "(7)" or "(7,3)" after a label whose expression rolled dice; empty otherwise.
     static std::string checkDiceNote(const arith::Result& outcome) {
@@ -3421,12 +3759,19 @@ private:
 
         // 只有真正掷出死亡豁免时才进入 roll；stat/手动调整等状态操作不润色。
         s_replyCat = "roll";
-        int bonus = 0;
+        int bonus = 0, advantage = 0;
+        if (a.starts_with("优势") || a.starts_with("優勢")) advantage = 1;
+        else if (a.starts_with("劣势") || a.starts_with("劣勢")) advantage = -1;
+        if (advantage != 0) a = trim(a.substr(6));
         if (!a.empty() && (a[0] == '+' || a[0] == '-')) {
-            auto r = engine_.roll("0" + a);   // "+1d4" → "0+1d4"
+            auto r = rollFor(msg, "0" + a);   // "+1d4" → "0+1d4"
             if (r.ok()) bonus = r.modifiedTotal;
         }
         int d20 = engine_.roll("1d20").modifiedTotal;
+        if (advantage != 0) {
+            const int other = engine_.roll("1d20").modifiedTotal;
+            if (advantage > 0 ? other > d20 : other < d20) d20 = other;
+        }
         int total = d20 + bonus;
         int s = cards_.getAttr(user, group, "dssuccess").value_or(0);
         int f = cards_.getAttr(user, group, "dsfail").value_or(0);
@@ -3539,6 +3884,30 @@ private:
         if (!saved.empty()) return parseIntOr(saved, 0);
         // Compatibility for cards recorded before DND skills were split out.
         return cards_.getAttr(msg.senderId, cardScope(msg), canonical);
+    }
+    /// 卡上没有直接录入时由属性推算：`力量调整值`、`力量豁免`、`运动`；
+    /// 录入过 `运动*`、`力量豁免*` 的加上熟练加值。
+    std::optional<int> dndDerivedValue(const Message& msg, const std::string& name) const {
+        static const std::map<std::string, const char*> skills{
+            {"运动", "力量"}, {"体操", "敏捷"}, {"巧手", "敏捷"}, {"隐匿", "敏捷"}, {"调查", "智力"}, {"奥秘", "智力"},
+            {"历史", "智力"}, {"自然", "智力"}, {"宗教", "智力"}, {"察觉", "感知"}, {"洞悉", "感知"}, {"驯兽", "感知"},
+            {"医药", "感知"}, {"求生", "感知"}, {"游说", "魅力"}, {"欺瞒", "魅力"}, {"威吓", "魅力"}, {"表演", "魅力"}};
+        const auto stored = dndSkillValue(msg, name);
+        if (stored) return stored;
+        std::string ability;
+        bool proficient = true;
+        if (const auto skill = skills.find(name); skill != skills.end()) ability = skill->second;
+        else if (name.ends_with("豁免")) ability = name.substr(0, name.size() - std::string("豁免").size());
+        else if (name.ends_with("调整值")) {
+            ability = name.substr(0, name.size() - std::string("调整值").size());
+            proficient = false;
+        }
+        if (ability.empty() || !isDndAbility(ability)) return std::nullopt;
+        const auto score = effectiveAttr(msg, ability);
+        if (!score) return std::nullopt;
+        int value = dndAbilityModifier(*score);
+        if (proficient) if (const auto extra = dndSkillValue(msg, name + "*")) value += *extra + dndSkillValue(msg, "熟练").value_or(2);
+        return value;
     }
     std::map<std::string, int> listDndSkills(const Message& msg) const {
         std::map<std::string, int> out;
@@ -3816,8 +4185,8 @@ private:
             std::string valStr = adjust ? tok.substr(sp) : tok.substr(sp + 1);
             if (valStr.empty()) continue;
             int val;
-            if (adjust) { auto r = engine_.roll("0" + valStr); if (!r.ok()) continue; val = getBuff(msg, name) + r.modifiedTotal; }
-            else { auto r = engine_.roll(valStr); val = r.ok() ? r.modifiedTotal : parseIntOr(valStr, 0); }
+            if (adjust) { auto r = rollFor(msg, "0" + valStr); if (!r.ok()) continue; val = getBuff(msg, name) + r.modifiedTotal; }
+            else { auto r = rollFor(msg, valStr); val = r.ok() ? r.modifiedTotal : parseIntOr(valStr, 0); }
             std::string key = "buff:" + CharacterCardStore::canonical(name);
             if (val == 0) clearUserSetting(msg, key); else setUserSetting(msg, key, std::to_string(val));
             changes[CharacterCardStore::canonical(name)] = val;
@@ -3848,16 +4217,20 @@ private:
             adjExpr += token;
             remainder = trim(after);
         }
+        const auto modifierOf = [&](const std::string& name) -> std::optional<int> {
+            const auto v = effectiveAttr(msg, name);
+            if (!v) return dndDerivedValue(msg, name);
+            return isDndAbility(name) ? dndAbilityModifier(*v) : dndSkillValue(msg, name).value_or(*v);
+        };
         int mod = 0;
+        const bool startsWithDice = std::isdigit(static_cast<unsigned char>(namePart[0])) || namePart[0] == '(';
         if (isAllDigits(namePart)) { mod = parseIntOr(namePart, 0); }
-        else {
-            auto v = effectiveAttr(msg, namePart);
-            if (!v) return i18n_.tr(loc, "dice.check.no_card", {{"attr", namePart}});
-            mod = isDndAbility(namePart) ? dndAbilityModifier(*v) : dndSkillValue(msg, namePart).value_or(*v);
-        }
+        else if (startsWithDice && !adjExpr.empty()) {}   // 1d4+力量：整段一起算
+        else if (const auto v = modifierOf(namePart)) mod = *v;
+        else return i18n_.tr(loc, "dice.check.no_card", {{"attr", namePart}});
         std::string adjNote;
         if (!adjExpr.empty()) {
-            auto outcome = arith::evaluate("(" + std::to_string(mod) + ")" + adjExpr, {}, arithRoller());
+            auto outcome = arith::evaluate((startsWithDice ? namePart : "(" + std::to_string(mod) + ")") + adjExpr, modifierOf, arithRoller());
             if (!outcome.value)
                 return i18n_.tr(loc, "dice.check.bad_expression", {{"expr", namePart + adjExpr}});
             mod = *outcome.value;
@@ -4011,8 +4384,8 @@ private:
             }
             int rolledExtra = 0;
             if (!diceExtra.empty()) {
-                auto extraRoll = engine_.roll("0" + diceExtra);  // "+1d4" → "0+1d4"
-                if (!extraRoll.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", extraRoll.error}});
+                auto extraRoll = rollFor(msg, "0" + diceExtra);  // "+1d4" → "0+1d4"
+                if (!extraRoll.ok()) return rollError(loc, extraRoll.error);
                 rolledExtra = extraRoll.modifiedTotal;
             }
             int total = chosen + rolledExtra + staticExtra + abilityModifier;
@@ -4435,27 +4808,41 @@ private:
                 char c = p[i];
                 if (std::isdigit(static_cast<unsigned char>(c)) ||
                     c == '+' || c == '-' || c == '=' || c == ':' || c == ' ' || c == '|') break;
+                // 「力量*2」「力量/2」：在现有数值上乘除。
+                if ((c == '*' || c == '/') && i > nameStart && roll_command::amountEnd(p, i + 1, true) > i + 1) break;
                 ++i;
             }
-            std::string attr = profileAttribute(msg, p.substr(nameStart, i - nameStart));
+            const size_t nameEnd = i;
+            std::string attr = profileAttribute(msg, p.substr(nameStart, nameEnd - nameStart));
             if (attr.empty()) { ++i; continue; }
+            // 名称与运算符之间可以有空格：「hp -1d4」。
+            if (const size_t op = p.find_first_not_of(' ', i); op != std::string::npos && op > i
+                && std::string("+-=:").find(p[op]) != std::string::npos) i = op;
+            const bool assigned = i < p.size() && (p[i] == '=' || p[i] == ':');
             while (i < p.size() && (p[i] == '=' || p[i] == ':')) ++i;
+            if (assigned) while (i < p.size() && p[i] == ' ') ++i;
             bool modifier = false; int sign = 1;
+            char scale = 0;
             if (i < p.size() && (p[i] == '+' || p[i] == '-')) {
                 modifier = true; if (p[i] == '-') sign = -1; ++i;
+                while (i < p.size() && p[i] == '=') ++i;   // hp+=1d4
+            } else if (!assigned && i < p.size() && (p[i] == '*' || p[i] == '/')) {
+                scale = p[i++];
             }
+            while (modifier && i < p.size() && p[i] == ' ') ++i;
+            std::optional<int> computed;
             // 关联/表达式属性：值以引号开头（'dex+1'），或以字母/中文开头的属性引用
             // 算式（敏捷+1）——把整段当表达式存为字符串属性，读取时按引用的属性求值。
             // 'd'+数字 仍当骰子（交给下方数字路径），如 .st x=d4。
             {
-                char c0 = (i < p.size()) ? p[i] : '\0';
+                char c0 = (i < p.size() && !scale) ? p[i] : '\0';
                 bool quoted = (c0 == '\'' || c0 == '"');
                 bool attrRef = false;
                 if (!quoted && c0 != '\0' && !std::isdigit(static_cast<unsigned char>(c0))) {
                     unsigned char uc = static_cast<unsigned char>(c0);
                     bool diceLike = (uc == 'd' || uc == 'D') && (i + 1 < p.size())
                                     && std::isdigit(static_cast<unsigned char>(p[i + 1]));
-                    if (!diceLike && (uc >= 0x80 || std::isalpha(uc))) attrRef = true;
+                    if (!diceLike && uc != '(' && (uc >= 0x80 || std::isalpha(uc))) attrRef = true;
                 }
                 if (quoted || attrRef) {
                     std::string expr;
@@ -4466,39 +4853,25 @@ private:
                         while (i < p.size() && p[i] != ' ' && p[i] != '|') ++i;
                         expr = p.substr(s, i - s); }
                     expr = trim(expr);
-                    if (!expr.empty()) {
+                    if (modifier && !quoted && !assigned && !isFormulaAttr(CharacterCardStore::canonical(attr))) {
+                        // 「hp+力量」「力量-min(3,5)」：按当前数值算出增减量。
+                        const auto amount = cardChange(msg, expr, sign < 0);
+                        if (!amount) return i18n_.tr(loc, "dice.check.bad_expression", {{"expr", attr + (sign < 0 ? "-" : "+") + expr}});
+                        computed = *amount;
+                    } else if (!expr.empty()) {
                         std::string scanon = CharacterCardStore::canonical(attr);
                         std::string full = (modifier && sign < 0 ? "-" : "") + expr;
                         cards_.eraseAttr(msg.senderId, cardScope(msg), scanon);  // 清掉同名数值，避免歧义
                         setStrAttr(msg, scanon, full);
                         strChanges[scanon] = full;
                     }
-                    continue;
+                    if (!computed) continue;
                 }
             }
             size_t valStart = i;
-            // Integer part.
-            while (i < p.size() && std::isdigit(static_cast<unsigned char>(p[i]))) ++i;
-            // Optional dice/arithmetic continuation (e.g. "1d3", "2d6+1"). Only
-            // consume a 'd'/operator when it is genuinely part of the expression
-            // — i.e. followed by a digit (or another 'd'). Otherwise it belongs
-            // to the NEXT attribute's name, so "敏捷55dex55" does NOT eat the 'd'
-            // of "dex" into "55d" (which would drop 敏捷 and invent an "ex").
-            while (i < p.size()) {
-                char c = p[i];
-                // NOTE: '/' is intentionally NOT an operator here — it separates
-                // current/max ("hp4/10"), handled right after this loop.
-                if (c == 'd' || c == 'D' || c == '+' || c == '-' || c == '*') {
-                    char nxt = (i + 1 < p.size()) ? p[i + 1] : '\0';
-                    if (std::isdigit(static_cast<unsigned char>(nxt)) || nxt == 'd' || nxt == 'D') {
-                        ++i; continue;
-                    }
-                    break;
-                }
-                if (std::isdigit(static_cast<unsigned char>(c))) { ++i; continue; }
-                break;
-            }
-            std::string valTok = p.substr(valStart, i - valStart);
+            // 数字、骰子、括号与运算符；「敏捷55dex55」的 dex 属于下一项。
+            if (!computed) i = roll_command::amountEnd(p, i, modifier);
+            std::string valTok = computed ? std::to_string(*computed) : p.substr(valStart, i - valStart);
             if (valTok.empty()) continue;
             // 公式属性（伤害加值 DB）：存投掷公式原文，不摇成数。.st db=+1d4 带 + 不报错。
             if (std::string fcanon = CharacterCardStore::canonical(attr); isFormulaAttr(fcanon)) {
@@ -4511,28 +4884,31 @@ private:
                 formulaChanges[fcanon] = formula;
                 continue;
             }
-            // Everything after "+"/"-" is ONE amount, as in original Dice!: players paste
-            // weapon damage, so ".st hp-1d6+2" loses (1d6+2) and can never heal on a low
-            // roll; ".st hp-20+5" loses 25. Full arithmetic works inside the amount, and
-            // ".st 力量30*2" (no sign) sets 60.
-            const bool diceValue = valTok.find_first_of("dD") != std::string::npos;
-            auto evaluated = arith::evaluate(valTok, {}, arithRoller());
-            if (!evaluated.value && diceValue) continue;
-            int value = sign * (evaluated.value ? *evaluated.value : parseIntOr(valTok, 0));
+            // 与原版 Dice! 一样把原数值和后面的内容接成一条算式，从左到右计算：
+            // 「hp-1d6+2」先减 1d6 再加 2，「hp-20+5」共减 15，「hp-(1d6+2)」才是减整段。
+            const bool diceValue = valTok.find_first_of("dD(") != std::string::npos;
+            std::optional<int> evaluated = computed;
+            if (scale) {
+                const int old = cards_.getAttr(user, group, attr).value_or(0);
+                evaluated = cardChange(msg, "(" + std::to_string(old) + ")" + scale + valTok, false);
+                if (!evaluated) return i18n_.tr(loc, "dice.check.bad_expression", {{"expr", attr + scale + valTok}});
+            } else if (!evaluated) evaluated = cardChange(msg, valTok, sign < 0);
+            if (!evaluated && diceValue) continue;
+            int value = evaluated ? *evaluated : sign * parseIntOr(valTok, 0);
             std::string key = CharacterCardStore::canonical(attr);
             // Keep DND ability labels stable in replies even when another active
             // rule pack has registered a different global alias for the same word.
             if (dndModeOn(msg)) if (auto ability = dndAbilityName(attr)) key = *ability;
             // Optional "/<max>" companion: ".st hp4/10" / "生命值13/13" stores the
             // cap so .sn can render "<cur>/<max>". (Common in 车卡 tool output.)
-            if (i < p.size() && p[i] == '/') {
+            if (i < p.size() && p[i] == '/' && !scale) {
                 ++i; size_t ms = i;
                 while (i < p.size() && (std::isdigit((unsigned char)p[i]) || p[i] == 'd' || p[i] == 'D')) ++i;
                 std::string maxTok = p.substr(ms, i - ms);
                 if (!maxTok.empty()) {
                     int mx;
                     if (maxTok.find('d') != std::string::npos || maxTok.find('D') != std::string::npos) {
-                        auto rr = engine_.roll(maxTok); mx = rr.ok() ? rr.modifiedTotal : parseIntOr(maxTok, 0);
+                        auto rr = rollFor(msg, maxTok); mx = rr.ok() ? rr.modifiedTotal : parseIntOr(maxTok, 0);
                     } else mx = parseIntOr(maxTok, 0);
                     setUserSetting(msg, "max:" + key, std::to_string(mx));
                 }
@@ -4862,6 +5238,10 @@ private:
             }
         }
 
+        // 海豹的 `.sc 1d6` 只写失败损失，成功不扣。
+        if (!rest.empty() && rest.find('/') == std::string::npos && expressionOrder(msg).front() == "dicescript"
+            && (std::isdigit(static_cast<unsigned char>(rest[0])) || std::tolower(static_cast<unsigned char>(rest[0])) == 'd'))
+            rest = "0/" + rest;
         if (rest.empty() || rest.find('/') == std::string::npos)
             return i18n_.tr(loc, "card.sc.usage");
 
@@ -4911,18 +5291,22 @@ private:
         if (lv == SuccessLevel::kFumble) {
             // Fumble = maximum possible loss of the failure expression.
             auto m = maxOfSimpleExpr(failExpr);
-            const auto fallback = m ? DiceResult{} : engine_.roll(failExpr);
-            if (!m && !fallback.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", fallback.error}});
+            if (!m) {   // 每颗骰子都取最大面
+                const auto highest = onedice::eval(failExpr, 100, [](long long faces) { return faces; });
+                if (highest.ok && highest.value >= 0 && highest.value <= 1000000) m = static_cast<int>(highest.value);
+            }
+            const auto fallback = m ? DiceResult{} : rollFor(msg, failExpr);
+            if (!m && !fallback.ok()) return rollError(loc, fallback.error);
             loss = m ? *m : fallback.modifiedTotal;
             legacyChange = "Max{" + failExpr + "}=" + std::to_string(loss);
         } else if (lv == SuccessLevel::kFailure) {
-            const auto cost = engine_.roll(failExpr);
-            if (!cost.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", cost.error}});
+            const auto cost = rollFor(msg, failExpr);
+            if (!cost.ok()) return rollError(loc, cost.error);
             loss = cost.modifiedTotal;
             legacyChange = cost.formattedOutput;
         } else {
-            const auto cost = engine_.roll(sucExpr);
-            if (!cost.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", cost.error}});
+            const auto cost = rollFor(msg, sucExpr);
+            if (!cost.ok()) return rollError(loc, cost.error);
             loss = cost.modifiedTotal;
             legacyChange = cost.formattedOutput;
         }
@@ -9508,28 +9892,22 @@ private:
     }
     void saveInit(const Message& msg, const json& list) { setGroupSetting(msg, "init", list.dump()); }
 
-    DiceResult rollLegacyDice(const std::string& expression, int defaultFaces = 100) {
-        auto native = engine_.roll(expression);
-        if (native.ok() || native.failureKind != DiceFailureKind::kUnsupportedSyntax) return native;
-        // Legacy k/p and omitted-face dice need OneDice. Never reroll an
-        // evaluation failure (such as a randomly produced zero denominator).
-        const auto result = onedice::eval(expression, defaultFaces, secure_random::die);
-        if (!result.ok) return DiceResult::failure(expression, result.error, 2001,
-            result.errorKind == onedice::ErrorKind::Evaluation
-                ? DiceFailureKind::kEvaluation : DiceFailureKind::kUnsupportedSyntax);
-        if (result.value < (std::numeric_limits<int>::min)() || result.value > (std::numeric_limits<int>::max)())
-            return DiceResult::failure(expression, "result outside integer range", 2001, DiceFailureKind::kEvaluation);
-        return DiceResult::success(expression, {}, static_cast<int>(result.value),
-            false, false, result.detail, result.detail);
-    }
-
     std::string handleRi(Locale loc, const std::string& args, const Message& msg) {
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "init.group_only");
-        auto parsed = legacy_args::initiative(args);
+        std::string text = trim(args);
+        if (!text.empty() && text[0] == '=') text = trim(text.substr(1));   // =10 希亚
+        // 「优势+2 希亚」：掷两颗 D20 取高（劣势取低）。内置表达式单独使用时没有这种写法。
+        const char* keep = nullptr;
+        if (expressionOrder(msg) != std::vector<std::string>{"dicenext"})
+            keep = text.starts_with("优势") || text.starts_with("優勢") ? "kh1"
+                 : text.starts_with("劣势") || text.starts_with("劣勢") ? "kl1" : nullptr;
+        auto parsed = legacy_args::initiative(keep ? text.substr(6) : text);
+        if (keep && parsed.expression.starts_with("1d20"))
+            parsed.expression = std::string("2d20") + keep + parsed.expression.substr(4);
         if (parsed.name.empty()) parsed.name = displayNameRaw(msg);
-        auto count = rollLegacyDice(parsed.count, 20);
-        if (!count.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", count.error}});
+        auto count = rollFor(msg, parsed.count, 20);
+        if (!count.ok()) return rollError(loc, count.error);
         if (count.modifiedTotal <= 0) return i18n_.tr(loc, "init.count_err");
         if (count.modifiedTotal > 10) return i18n_.tr(loc, "init.count_exceeded", {{"max", "10"}});
         json list = loadInit(msg);
@@ -9537,8 +9915,8 @@ private:
         int lastTotal = 0;
         // Do not persist any entries until every roll succeeds.
         for (int no = 1; no <= count.modifiedTotal; ++no) {
-            auto result = rollLegacyDice(parsed.expression, 20);
-            if (!result.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", result.error}});
+            auto result = rollFor(msg, parsed.expression, 20);
+            if (!result.ok()) return rollError(loc, result.error);
             lastTotal = result.modifiedTotal;
             const auto name = parsed.name + (parsed.multiple ? std::to_string(no) : "");
             bool found = false;
@@ -11483,7 +11861,7 @@ private:
         if (tok == "date") return utils::formatTimeInTimezone(std::time(nullptr), "%Y-%m-%d");
         if (tok == "time") return utils::formatTimeInTimezone(std::time(nullptr), "%H:%M:%S");
         if (tok.rfind("roll:", 0) == 0) {
-            auto r = engine_.roll(trim(tok.substr(5)));
+            auto r = rollFor(msg, trim(tok.substr(5)));
             return r.ok() ? std::to_string(r.modifiedTotal) : std::string("?");
         }
         if (tok.rfind("draw:", 0) == 0) {
@@ -11543,7 +11921,7 @@ private:
             if (legacyReferences) if (auto h = replyHelpEntryContent(tok, &msg)) return *h;
             std::string dx = tok;
             while (!dx.empty() && (dx.front() == '%' || dx.front() == '_')) dx.erase(dx.begin());
-            if (looksDiceExpr(dx)) { auto r = engine_.roll(dx); if (r.ok()) return std::to_string(r.modifiedTotal); }
+            if (looksDiceExpr(dx)) { auto r = rollFor(msg, dx); if (r.ok()) return std::to_string(r.modifiedTotal); }
         }
         return "{" + tok + "}";   // unknown → leave as-is
     }
@@ -12590,8 +12968,13 @@ private:
         if (t == "group") return msg.targetId;
         // {属性} → character-card value, if it resolves.
         if (auto v = cards_.getAttr(msg.senderId, cardScope(msg), t)) return std::to_string(*v);
+        // DiceScript 排在最前时 {…} 就是它的模板语法：文字、赋值、多条语句都可以。
+        if (expressionOrder(msg).front() == "dicescript")
+            if (auto run = runDiceScript(msg, t, rollOptions(msg).defaultFaces, ScriptRun::kText); run.ok) return run.detail;
         // Otherwise treat as a dice/arithmetic expression ({1d16}, {2+3}…).
-        auto r = engine_.roll(t);
+        // A lone letter ({b}, {d}) is a placeholder, not a die.
+        if (t.find_first_of("0123456789") == std::string::npos && !(containsText(t) && arith::hasArithmetic(t))) return "{" + tok + "}";
+        auto r = rollFor(msg, t);
         if (r.ok()) return std::to_string(r.modifiedTotal);
         return "{" + tok + "}";   // leave unrecognized tokens untouched
     }
@@ -13145,8 +13528,8 @@ private:
                 } else {                     // Dicexp
                     if (cards_.getAttr(user, group, canon)) continue;       // 已有值跳过（原版）
                     int v = 0;
-                    if (auto res = engine_.roll(it.src); res.ok()) v = res.modifiedTotal;
-                    else { auto od = onedice::eval(it.src, 100, secure_random::die); if (!od.ok) continue; v = (int)od.value; }
+                    if (auto res = rollFor(msg, it.src); res.ok()) v = res.modifiedTotal;
+                    else continue;
                     cards_.setAttr(user, group, canon, v);
                 }
             }
@@ -14203,9 +14586,9 @@ private:
         };
         if (expression.empty()) return renderGrowth("card.en.fail", "dice.compat.growth.unchanged");
         // Each side keeps its own sign: -1/+1 means lose on failure, gain on success.
-        const auto growth = rollLegacyDice(
+        const auto growth = rollFor(msg,
             expression.front() == '+' || expression.front() == '-' ? "0" + expression : expression);
-        if (!growth.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", growth.error}});
+        if (!growth.ok()) return rollError(loc, growth.error);
         const int64_t final = static_cast<int64_t>(skill) + growth.modifiedTotal;
         if (final < (std::numeric_limits<int>::min)() || final > (std::numeric_limits<int>::max)())
             return i18n_.tr(loc, "card.en.usage");

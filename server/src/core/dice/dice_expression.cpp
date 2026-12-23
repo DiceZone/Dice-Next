@@ -2,6 +2,8 @@
 #include "dice_result.h"
 #include "../../common/errors.h"
 
+#include <algorithm>
+#include <map>
 #include <sstream>
 #include <cctype>
 #include <iomanip>
@@ -55,6 +57,19 @@ std::string bracketed(const std::string& text) { return "(" + text + ")"; }
 // "5-(-1)", never "5--1".
 bool leadingMinus(const std::string& text) { return !text.empty() && text.front() == '-'; }
 
+constexpr int kMaxDice = 1000;
+constexpr size_t kSortAbove = 20;       // the original lists larger rolls in ascending order
+constexpr size_t kMaxExpansion = 256;   // and leaves out expansions longer than this
+
+void requireDiceCount(int count) {
+    if (count < 0)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "dice count cannot be negative: " + std::to_string(count));
+    if (count > kMaxDice)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "cannot roll more than 1000 dice: " + std::to_string(count));
+}
+
 }  // namespace
 
 
@@ -91,6 +106,16 @@ std::unique_ptr<ASTNode> ASTNode::makeBinaryOp(
     return n;
 }
 
+std::unique_ptr<ASTNode> ASTNode::makeSpecial(Kind kind, char op, std::unique_ptr<ASTNode> l,
+                                              std::unique_ptr<ASTNode> r) {
+    auto n = std::make_unique<ASTNode>();
+    n->kind = kind;
+    n->op = op;
+    n->left = std::move(l);
+    n->right = std::move(r);
+    return n;
+}
+
 std::unique_ptr<ASTNode> ASTNode::makeUnaryMinus(
     std::unique_ptr<ASTNode> operand) {
     auto n = std::make_unique<ASTNode>();
@@ -116,16 +141,16 @@ int DiceExpression::checkedValue(int64_t value) const {
 
 // ─── Public API ──────────────────────────────────────────────
 
-DiceResult DiceExpression::evaluate(const std::string& input) {
+DiceResult DiceExpression::evaluate(const std::string& input, const DiceExpressionOptions& options) {
     lastExpression_ = input;
+    options_ = options;
 
-    // Display form keeps what the user typed (uppercased D); the parser sees a
-    // version with implicit "1" inserted before a bare leading 'd'.
-    const std::string display = normalizeDisplay(input);
+    // The parser sees the display form with an implicit "1" before a bare 'd'.
+    const std::string display = normalizeDisplay(input, options.defaultFaces);
 
     // Lex (must not throw — return a failure so callers can fall back, e.g. to OneDice)
     try {
-        tokens_ = tokenize(preprocessForParse(input));
+        tokens_ = tokenize(preprocessForParse(display));
     } catch (const AppException& e) {
         return DiceResult::failure(input, e.userMessage(), e.errorCodeInt());
     } catch (const std::exception& e) {
@@ -192,6 +217,8 @@ DiceResult DiceExpression::evaluate(const std::string& input) {
 
         // FormCompleteString: chain the stages, dropping any that repeat the previous.
         std::string formatted = evaluatedDisplay.empty() ? display : evaluatedDisplay;
+        // Too long to read: like the original, leave out the individual dice.
+        if (sep.size() > kMaxExpansion) sep = combined;
         if (formatted != sep)      formatted += "=" + sep;
         if (sep != combined)       formatted += "=" + combined;
         if (combined != totalStr)  formatted += "=" + totalStr;
@@ -275,54 +302,144 @@ DiceExpression::RenderResult DiceExpression::renderEval(
             return out;
         }
 
-        case ASTNode::Kind::kDiceRoll: {
-            const RenderResult countResult = renderEval(node->left.get(), true, results);
-            const RenderResult sidesResult = renderEval(node->right.get(), true, results);
-            const int count = countResult.value;
-            const int sides = sidesResult.value;
-            if (count < 0)
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "dice count cannot be negative: " + std::to_string(count));
-            if (sides < 1)
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "dice sides must be >= 1: " + std::to_string(sides));
-            if (count > 1000)
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "cannot roll more than 1000 dice: " + std::to_string(count));
-
-            int sum = 0;
-            std::string inner;
-            for (int i = 0; i < count; ++i) {
-                const int roll = randomFn_(sides);
-                results.push_back(roll);
-                sum = checkedValue(int64_t(sum) + roll);
-                if (i > 0) inner += "+";
-                inner += std::to_string(roll);
-            }
-            out.value = sum;
-            const bool dynamicDice = node->left->kind != ASTNode::Kind::kNumber
-                                  || node->right->kind != ASTNode::Kind::kNumber;
-            if (dynamicDice) out.displayOverride = std::to_string(count) + "D" + std::to_string(sides);
-            if (count == 0) {
-                out.sep = "0";
-            } else if (dynamicDice) {
-                out.sep = "{" + inner + "}(" + std::to_string(sum) + ")";
-            } else {
-                out.sep = (count > 1 && parenDice) ? ("(" + inner + ")") : inner;
-                if (count > 1 && !parenDice) out.precedence = kAdditive;
-            }
-            return out;
-        }
+        case ASTNode::Kind::kDiceRoll:
+            return renderDice(node, nullptr, parenDice, results);
+        case ASTNode::Kind::kKeepHighest:
+            return renderDice(node->left.get(), node->right.get(), parenDice, results);
+        case ASTNode::Kind::kBonusPenalty:
+            return renderBonusPenalty(node, results);
+        case ASTNode::Kind::kFudge:
+            return renderFudge(node, results);
     }
     return out;
 }
 
-std::string DiceExpression::normalizeDisplay(const std::string& input) {
-    std::string s = input;
-    for (auto& c : s) {
-        if (c == 'd') c = 'D';
+DiceExpression::RenderResult DiceExpression::renderDice(
+        const ASTNode* node, const ASTNode* keep, bool parenDice, std::vector<int>& results) {
+    RenderResult out;
+    const int count = renderEval(node->left.get(), true, results).value;
+    const int sides = renderEval(node->right.get(), true, results).value;
+    const int kept = keep ? renderEval(keep, true, results).value : count;
+    requireDiceCount(count);
+    if (sides < 1)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "dice sides must be >= 1: " + std::to_string(sides));
+    if (keep && kept < 1)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "must keep at least 1 die: " + std::to_string(kept));
+
+    // A later, higher die takes the place of the lowest one kept so far.
+    std::vector<int> dice;
+    for (int i = 0; i < count; ++i) {
+        const int roll = randomFn_(sides);
+        results.push_back(roll);
+        if (dice.size() < static_cast<size_t>(kept)) { dice.push_back(roll); continue; }
+        const auto lowest = std::min_element(dice.begin(), dice.end());
+        if (roll > *lowest) *lowest = roll;
     }
-    return s;
+    if (dice.size() > kSortAbove) std::sort(dice.begin(), dice.end());
+
+    int sum = 0;
+    std::string inner;
+    for (const int die : dice) {
+        sum = checkedValue(int64_t(sum) + die);
+        if (!inner.empty()) inner += "+";
+        inner += std::to_string(die);
+    }
+    out.value = sum;
+    const auto literal = [](const ASTNode* part) { return part->kind == ASTNode::Kind::kNumber; };
+    const bool dynamicDice = !literal(node->left.get()) || !literal(node->right.get()) || (keep && !literal(keep));
+    if (dynamicDice)
+        out.displayOverride = std::to_string(count) + "D" + std::to_string(sides)
+            + (keep ? "K" + std::to_string(kept) : "");
+    if (dice.empty()) {
+        out.sep = "0";
+    } else if (dynamicDice) {
+        out.sep = "{" + inner + "}(" + std::to_string(sum) + ")";
+    } else {
+        out.sep = (dice.size() > 1 && parenDice) ? bracketed(inner) : inner;
+        if (dice.size() > 1 && !parenDice) out.precedence = kAdditive;
+    }
+    return out;
+}
+
+DiceExpression::RenderResult DiceExpression::renderBonusPenalty(
+        const ASTNode* node, std::vector<int>& results) {
+    const bool bonus = node->op == 'b';
+    const int count = renderEval(node->left.get(), true, results).value;
+    requireDiceCount(count);
+    if (count < 1)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "needs at least 1 bonus or penalty die: " + std::to_string(count));
+
+    const int base = randomFn_(100);
+    int value = base;
+    std::string extras;
+    for (int i = 0; i < count; ++i) {
+        const int roll = randomFn_(10);
+        const int tens = base % 10 == 0 ? roll : roll - 1;
+        extras += (i ? " " : "") + std::to_string(tens);
+        if (bonus ? tens < value / 10 : tens > value / 10) value = tens * 10 + base % 10;
+    }
+    results.push_back(value);
+    RenderResult out;
+    out.value = value;
+    out.sep = std::to_string(base) + "[" + (bonus ? options_.bonusLabel : options_.penaltyLabel) + ":" + extras + "]";
+    return out;
+}
+
+DiceExpression::RenderResult DiceExpression::renderFudge(
+        const ASTNode* node, std::vector<int>& results) {
+    const int count = renderEval(node->left.get(), true, results).value;
+    requireDiceCount(count);
+    if (count < 1)
+        throw AppException(ApiErrorCode::kDiceInvalidExpression,
+            "needs at least 1 fudge die: " + std::to_string(count));
+    RenderResult out;
+    std::string inner;
+    for (int i = 0; i < count; ++i) {
+        const int value = randomFn_(3) - 2;
+        results.push_back(value);
+        out.value += value;
+        if (i) inner += " ";
+        inner += value > 0 ? "+" : value < 0 ? "-" : "0";
+    }
+    out.sep = "[" + inner + "]";
+    return out;
+}
+
+std::string DiceExpression::normalizeDisplay(const std::string& input, int defaultFaces) {
+    const auto next = [&](size_t i) {
+        while (++i < input.size() && std::isspace(static_cast<unsigned char>(input[i]))) {}
+        return i < input.size() ? static_cast<char>(std::toupper(static_cast<unsigned char>(input[i]))) : '\0';
+    };
+    // A part may be omitted only where the expression ends or an operator follows,
+    // so text the parser does not know ("dd6", "4d6kh3") stays unknown to it.
+    const auto omitted = [](char ch) { return ch == '\0' || std::string("+-*/X)").find(ch) != std::string::npos; };
+    std::string out;
+    char previous = '\0';
+    bool dieBefore = false;   // the number just read belongs to `XdY`
+    for (size_t i = 0; i < input.size(); ++i) {
+        const char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(input[i])));
+        const bool operandStart = previous == '\0' || std::string("+-*/(").find(previous) != std::string::npos;
+        std::string piece(1, input[i]);
+        if (ch == 'X') piece = "*";
+        else if (ch == 'D') {
+            const char after = next(i);
+            piece = after == 'F' && operandStart ? "4D" : "D";
+            // `4d6d` has no faces to fall back on: the original rejects it.
+            if (dieBefore && previous != ')') {}
+            else if (omitted(after) || (after == 'K' && !std::isalpha(static_cast<unsigned char>(next(input.find_first_of("kK", i))))))
+                piece += std::to_string(defaultFaces);
+        } else if (ch == 'K') piece = omitted(next(i)) ? "K1" : "K";
+        else if (ch == 'F') piece = operandStart ? "4DF" : previous == 'D' ? "F" : "DF";
+        else if (ch == 'B' || ch == 'P') piece = std::string(1, ch);
+        if (ch == 'D') dieBefore = true;
+        else if (!std::isdigit(static_cast<unsigned char>(ch)) && !std::isspace(static_cast<unsigned char>(ch))) dieBefore = false;
+        out += piece;
+        if (!std::isspace(static_cast<unsigned char>(piece.back()))) previous = piece.back();
+    }
+    return out;
 }
 
 std::string DiceExpression::preprocessForParse(const std::string& input) {
@@ -376,9 +493,11 @@ std::vector<DiceToken> DiceExpression::tokenize(const std::string& input) {
             continue;
         }
 
-        // Bonus operator
-        if (ch == 'b' || ch == 'B') {
-            tokens.emplace_back(TokenType::BONUS, std::string(1, 'b'));
+        // Bonus, penalty, keep-highest and fudge operators
+        static const std::map<char, TokenType> letters = {{'B', TokenType::BONUS}, {'P', TokenType::PENALTY},
+                                                          {'K', TokenType::KEEP}, {'F', TokenType::FUDGE}};
+        if (const auto letter = letters.find(ch); letter != letters.end()) {
+            tokens.emplace_back(letter->second, std::string(1, ch));
             ++i;
             continue;
         }
@@ -498,21 +617,38 @@ std::unique_ptr<ASTNode> DiceExpression::parseFactor() {
         return ASTNode::makeUnaryMinus(std::move(operand));
     }
 
+    const auto unexpected = [this] {
+        return AppException(ApiErrorCode::kDiceInvalidExpression, "unexpected token '" + peek().value + "'");
+    };
+    if (peek().type == TokenType::BONUS || peek().type == TokenType::PENALTY) {
+        const char op = advance().type == TokenType::BONUS ? 'b' : 'p';
+        const bool counted = peek().type == TokenType::NUMBER || peek().type == TokenType::LPAREN;
+        auto roll = ASTNode::makeSpecial(ASTNode::Kind::kBonusPenalty, op,
+            counted ? parsePrimary() : ASTNode::makeNumber(1));
+        if (peek().type == TokenType::DICE_OP) throw unexpected();
+        return roll;
+    }
+
     // Dice operators share one precedence level and therefore fold from left
     // to right: 10d10d1 is (10d10)d1, never 10d(10d1).
     auto left = parsePrimary();
+    bool rolled = false;
     while (peek().type == TokenType::DICE_OP) {
         advance();
-
-        // Consume a sign for this operand without recursively consuming a
-        // following dice operator (which would restore right associativity).
-        bool negative = false;
-        while (peek().type == TokenType::PLUS || peek().type == TokenType::MINUS) {
-            if (advance().type == TokenType::MINUS) negative = !negative;
+        if (peek().type == TokenType::FUDGE) {
+            if (rolled) throw unexpected();
+            advance();
+            left = ASTNode::makeSpecial(ASTNode::Kind::kFudge, 'f', std::move(left));
+            if (peek().type == TokenType::DICE_OP) throw unexpected();
+            return left;
         }
-        auto right = parsePrimary();
-        if (negative) right = ASTNode::makeUnaryMinus(std::move(right));
-        left = ASTNode::makeDiceRoll(std::move(left), std::move(right));
+        left = ASTNode::makeDiceRoll(std::move(left), parsePrimary());
+        rolled = true;
+        if (match(TokenType::KEEP)) {
+            left = ASTNode::makeSpecial(ASTNode::Kind::kKeepHighest, 'k', std::move(left), parsePrimary());
+            if (peek().type == TokenType::DICE_OP) throw unexpected();
+            return left;
+        }
     }
     return left;
 }
@@ -537,70 +673,6 @@ std::unique_ptr<ASTNode> DiceExpression::parsePrimary() {
     std::ostringstream oss;
     oss << "unexpected token '" << tok.value << "'";
     throw AppException(ApiErrorCode::kDiceInvalidExpression, oss.str());
-}
-
-// ─── Evaluator ───────────────────────────────────────────────
-
-int DiceExpression::evalNode(const ASTNode* node, std::vector<int>& results) {
-    if (!node) return 0;
-
-    switch (node->kind) {
-        case ASTNode::Kind::kNumber:
-            return node->value;
-
-        case ASTNode::Kind::kUnaryMinus:
-            return checkedValue(-int64_t(evalNode(node->left.get(), results)));
-
-        case ASTNode::Kind::kBinaryOp: {
-            int leftVal = evalNode(node->left.get(), results);
-            int rightVal = evalNode(node->right.get(), results);
-
-            switch (node->op) {
-                case '+': return checkedValue(int64_t(leftVal) + rightVal);
-                case '-': return checkedValue(int64_t(leftVal) - rightVal);
-                case '*': return checkedValue(int64_t(leftVal) * rightVal);
-                case '/': {
-                    if (rightVal == 0) {
-                        throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                            "division by zero");
-                    }
-                    // Integer division (floor toward zero in C++)
-                    return checkedValue(int64_t(leftVal) / rightVal);
-                }
-                default:
-                    throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                        std::string("unknown operator: ") + node->op);
-            }
-        }
-
-        case ASTNode::Kind::kDiceRoll: {
-            int count = evalNode(node->left.get(), results);
-            int sides = evalNode(node->right.get(), results);
-
-            if (count < 0) {
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "dice count cannot be negative: " + std::to_string(count));
-            }
-            if (sides < 1) {
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "dice sides must be >= 1: " + std::to_string(sides));
-            }
-            if (count > 1000) {
-                throw AppException(ApiErrorCode::kDiceInvalidExpression,
-                    "cannot roll more than 1000 dice: " + std::to_string(count));
-            }
-
-            int sum = 0;
-            for (int i = 0; i < count; ++i) {
-                int roll = randomFn_(sides);
-                results.push_back(roll);
-                sum = checkedValue(int64_t(sum) + roll);
-            }
-            return sum;
-        }
-    }
-
-    return 0;
 }
 
 }  // namespace dice

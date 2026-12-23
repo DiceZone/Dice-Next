@@ -51,7 +51,7 @@ public:
      * @param expression  Raw expression string (e.g., "2d6+3").
      * @return DiceResult with full roll details.
      */
-    DiceResult roll(const std::string& expression);
+    DiceResult roll(const std::string& expression, const DiceExpressionOptions& options = {});
 
     /**
      * @brief Roll X dice with Y sides each (low-level).

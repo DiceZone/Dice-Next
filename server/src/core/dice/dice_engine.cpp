@@ -56,15 +56,15 @@ DiceEngine::DiceEngine(ConfigManager& configMgr)
 // Primary API
 // ═══════════════════════════════════════════════════════════════
 
-DiceResult DiceEngine::roll(const std::string& expression) {
+DiceResult DiceEngine::roll(const std::string& expression, const DiceExpressionOptions& options) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     DICE_LOG_DEBUG("正在计算掷骰表达式「{}」。", expression);
 
-    DiceResult result = expression_.evaluate(expression);
+    DiceResult result = expression_.evaluate(expression, options);
 
     if (!result.ok()) {
         // DEBUG, not WARN: the caller routinely retries via the OneDice fallback
-        // engine (kh/kl, 骰池, bare "d", etc.), so a first-try miss is expected,
+        // engine (kh/kl, 骰池, etc.), so a first-try miss is expected,
         // not an error. The real user-facing failure is reported by the caller.
         DICE_LOG_DEBUG("当前引擎未能解析表达式，将尝试 OneDice 回退：{}", result.error);
         return result;

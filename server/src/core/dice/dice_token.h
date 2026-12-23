@@ -16,7 +16,10 @@ enum class TokenType {
     SLASH,      // '/'
     LPAREN,     // '('
     RPAREN,     // ')'
-    BONUS,      // 'b' (bonus dice for some systems)
+    BONUS,      // 'b' (COC bonus dice: b, b2)
+    PENALTY,    // 'p' (COC penalty dice: p, p2)
+    KEEP,       // 'k' (keep highest: 4d6k3)
+    FUDGE,      // 'f' after 'd' (fudge dice: 4dF)
     EOF_TOKEN,  // End of input
 };
 
@@ -31,6 +34,9 @@ inline const char* tokenTypeName(TokenType t) {
         case TokenType::LPAREN:   return "LPAREN";
         case TokenType::RPAREN:   return "RPAREN";
         case TokenType::BONUS:    return "BONUS";
+        case TokenType::PENALTY:  return "PENALTY";
+        case TokenType::KEEP:     return "KEEP";
+        case TokenType::FUDGE:    return "FUDGE";
         case TokenType::EOF_TOKEN: return "EOF";
         default:                  return "UNKNOWN";
     }
