@@ -38,7 +38,7 @@ struct InfoFixture {
     Database db;
     ConfigManager cfg{u8str(dir.path / "config")};
     DiceEngine engine{cfg};
-    I18n i18n{"unused-log-cmdinfo-test-i18n"};
+    I18n i18n{u8str(std::filesystem::path(__FILE__).parent_path().parent_path() / "i18n")};
     LocaleResolver resolver{db, cfg};
     CharacterCardStore cards{db};
     CardDeck deck;
@@ -263,4 +263,61 @@ TEST(LogCommandInfo, AddingTheColumnKeepsExistingTranscripts) {
     ASSERT_EQ(rows.size(), size_t(1));
     ASSERT_EQ(rows[0].content, "升级前的一句");
     ASSERT_EQ(rows[0].commandInfo, "");
+}
+
+TEST(LogRollStats, CollectsChecksPerCharacterFromStructuredResults) {
+    const auto found = log_roll_stats::collect({
+        R"({"cmd":"ra","rule":"coc7","pcName":"阿尔法","items":[{"expr2":"侦查60","rank":1},{"expr2":"侦察","rank":-1},{"expr2":"聆听","rank":4}]})",
+        R"({"cmd":"sc","rule":"coc7","pcName":"阿尔法","items":[{"rank":-2,"sanOld":60,"sanNew":55}]})",
+        R"({"cmd":"sc","rule":"coc7","pcName":"阿尔法","items":[{"rank":1,"sanOld":55,"sanNew":54}]})",
+        R"({"cmd":"roll","pcName":"贝塔","items":[{"expr":"d20","result":7},{"expr":"d20","result":9}]})",
+        R"({"cmd":"st","rule":"coc7","pcName":"伽马","items":[{"attr":"力量"}]})",
+        "not json", R"({"cmd":"ra","pcName":"","items":[{"rank":1}]})", R"({"cmd":"ra","pcName":"德尔塔","items":"x"})",
+    }, [](const std::string& s) { return s == "侦察" ? std::string("侦查") : s; });
+    ASSERT_EQ(found.size(), size_t(2));
+    const auto& a = found[0];
+    ASSERT_EQ(a.name, std::string("阿尔法"));
+    ASSERT_EQ(a.success, 3); ASSERT_EQ(a.critical, 1); ASSERT_EQ(a.failure, 2); ASSERT_EQ(a.fumble, 1);
+    ASSERT_EQ(a.rate(), std::string("60%"));
+    ASSERT_EQ(a.skills.size(), size_t(3));
+    ASSERT_EQ(a.skills[0].name, std::string("侦查"));
+    ASSERT_EQ(a.skills[0].success, 1); ASSERT_EQ(a.skills[0].failure, 1);
+    ASSERT_EQ(a.sanBefore.value_or(0), 60); ASSERT_EQ(a.sanAfter.value_or(0), 54);
+    ASSERT_EQ(found[1].rolls, 2); ASSERT_EQ(found[1].checks(), 0);
+}
+
+TEST(LogRollStats, StatShowsOwnCharacterAndWholePartyOnRequest) {
+    InfoFixture f;
+    ASSERT_TRUE(f.i18n.load());
+    const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    std::string reply;
+    f.run(".log new 第一章");
+    f.exchange(".jrrp");
+    f.run(".log stat", &reply);
+    ASSERT_TRUE(has(reply, "该日志没有检定或掷骰记录"));
+
+    f.exchange(".ra(30)60");          // 预览不是检定，不应计入
+    f.exchange(".ra 3#侦查60");
+    f.exchange(".ra力量60");
+    f.run(".log stat", &reply);
+    ASSERT_TRUE(has(reply, "<希亚>"));
+    ASSERT_TRUE(has(reply, "检定 4 次"));
+    ASSERT_TRUE(has(reply, "侦查×"));
+    ASSERT_TRUE(has(reply, ".log stat --all"));
+
+    f.msg.senderId = "1001"; f.msg.senderName = "贝塔";
+    f.run(".log stat 第一章", &reply);
+    ASSERT_TRUE(has(reply, "<贝塔> 在该日志中没有检定或掷骰记录"));
+    ASSERT_TRUE(has(reply, ".log stat 第一章 --all"));
+    ASSERT_FALSE(has(reply, "检定 4 次"));
+    for (const char* text : {".log stat --all", ".log stat 第一章 --all", ".log stat 第一章 ——all", ".log stat all"}) {
+        f.run(text, &reply);
+        ASSERT_TRUE(has(reply, "检定 4 次"));
+        ASSERT_FALSE(has(reply, "成长检定"));   // 只给自己的角色列成长指令
+    }
+}
+
+TEST(LogRollStats, GrowthListSkipsCharacteristics) {
+    ASSERT_TRUE(log_roll_stats::canGrow("侦查"));
+    for (const char* fixed : {"力量", "幸运", "理智", "信用评级", "克苏鲁神话"}) ASSERT_FALSE(log_roll_stats::canGrow(fixed));
 }

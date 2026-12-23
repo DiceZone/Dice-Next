@@ -4,6 +4,7 @@
 #include "common/log_reply.h"
 #include "help_similarity.h"
 #include "core/identity/seal_id.h"
+#include "core/log_roll_stats.h"
 #include "core/command_spacing.h"
 #include "../common/legacy_conf_value.h"
 #include "../common/legacy_lua_event.h"
@@ -10875,6 +10876,51 @@ private:
             {{"current", fmtDuration(loc, cur)}, {"total", fmtDuration(loc, timerTotal(msg, id))}});
     }
 
+    /// .log stat 的检定统计。@p logName 是玩家写的日志名，空表示最近一份。
+    std::string logRollStats(Locale loc, const Message& msg, const std::vector<std::string>& infos,
+                             const std::string& logName, bool everyone) const {
+        auto characters = log_roll_stats::collect(infos,
+            [](const std::string& skill) { return CharacterCardStore::canonical(skill); });
+        if (characters.empty()) return i18n_.tr(loc, "log.stat_no_rolls");
+        const std::string self = displayNameRaw(msg);
+        if (!everyone) std::erase_if(characters, [&](const auto& c) { return c.name != self; });
+        const std::string more = i18n_.tr(loc, "log.stat_all_hint",
+            {{"command", ".log stat " + (logName.empty() ? std::string() : logName + " ") + "--all"}});
+        if (characters.empty())
+            return i18n_.tr(loc, "log.stat_no_self", {{"pc", nickWrap(self)}}) + "\n" + more;
+
+        std::string out;
+        for (const auto& c : characters) {
+            if (!out.empty()) out += "\n\n";
+            out += nickWrap(c.name);
+            if (c.checks() > 0)
+                out += "\n" + i18n_.tr(loc, "log.stat_checks", {{"checks", std::to_string(c.checks())},
+                    {"success", std::to_string(c.success)}, {"critical", std::to_string(c.critical)},
+                    {"failure", std::to_string(c.failure)}, {"fumble", std::to_string(c.fumble)}, {"rate", c.rate()}});
+            const auto list = [&](int log_roll_stats::Skill::*count) {
+                auto skills = c.skills;
+                std::stable_sort(skills.begin(), skills.end(), [&](const auto& a, const auto& b) { return a.*count > b.*count; });
+                std::string text;
+                for (const auto& skill : skills)
+                    if (skill.*count > 0) text += (text.empty() ? "" : " ") + skill.name + "×" + std::to_string(skill.*count);
+                return text;
+            };
+            if (const auto text = list(&log_roll_stats::Skill::success); !text.empty())
+                out += "\n" + i18n_.tr(loc, "log.stat_success", {{"skills", text}});
+            if (const auto text = list(&log_roll_stats::Skill::failure); !text.empty())
+                out += "\n" + i18n_.tr(loc, "log.stat_failure", {{"skills", text}});
+            if (c.sanBefore && c.sanAfter)
+                out += "\n" + i18n_.tr(loc, "log.stat_san", {{"from", std::to_string(*c.sanBefore)}, {"to", std::to_string(*c.sanAfter)}});
+            if (c.rolls > 0) out += "\n" + i18n_.tr(loc, "log.stat_rolls", {{"count", std::to_string(c.rolls)}});
+            std::string growth;
+            if (c.name == self)
+                for (const auto& skill : c.skills)
+                    if (skill.success > 0 && log_roll_stats::canGrow(skill.name)) growth += (growth.empty() ? "" : "|") + skill.name;
+            if (!growth.empty()) out += "\n" + i18n_.tr(loc, "log.stat_growth", {{"command", ".en " + growth}});
+        }
+        return everyone ? out : out + "\n\n" + more;
+    }
+
     std::string handleLog(Locale loc, const std::string& input, const Message& msg) {
         if (!groupFeatureEnabled(msg, "log")) return "";
         if (msg.type == MessageType::kPrivate)
@@ -11134,9 +11180,18 @@ private:
                 } catch (...) {}
                 return i18n_.tr(loc, "log.deleted", {{"name", nm}});
             }
-            // .log stat [名称]：条数/时段/参与者摘要（简版统计；海豹为骰点统计）。
+            // .log stat [名称] [--all]：条数/时段/参与者摘要 + 自己（或全团）的检定统计。
             if (sub == "stat") {
+                bool everyone = false;
+                // 手机输入法常把 -- 变成破折号。
+                for (const std::string flag : {"--all", "——all", "—all"}) {
+                    const auto at = toLower(name).find(flag);
+                    if (at == std::string::npos || (at > 0 && name[at - 1] != ' ')
+                        || at + flag.size() != trim(name).size()) continue;
+                    name = trim(name.substr(0, at)); everyone = true; break;
+                }
                 int id = findLog(msg.targetId, trim(name));
+                if (id <= 0 && toLower(trim(name)) == "all") { name.clear(); everyone = true; id = findLog(msg.targetId, name); }
                 if (id <= 0) return i18n_.tr(loc, "log.not_found", {{"name", trim(name)}});
                 auto msgs = st->get_all<GameLogMessageRow>(
                     orm::where(orm::c(&GameLogMessageRow::logId) == id),
@@ -11151,12 +11206,14 @@ private:
                 for (auto& [who, n] : v) { if (shown++ >= 5) break; tops += "\n  " + who + " × " + std::to_string(n); }
                 std::string nm; try { nm = st->get<GameLogRow>(id).name; } catch (...) {}
                 if (nm.empty()) nm = "log" + std::to_string(id);
+                std::vector<std::string> infos;
+                for (auto& m : msgs) if (!m.commandInfo.empty()) infos.push_back(m.commandInfo);
                 return i18n_.tr(loc, "log.stat", {{"name", nm},
                     {"count", std::to_string(msgs.size())},
                     {"players", std::to_string(per.size())},
                     {"from", logsvc::slashTime(msgs.front().createdAt)},
                     {"to", logsvc::slashTime(msgs.back().createdAt)},
-                    {"tops", tops}});
+                    {"tops", tops}}) + "\n\n" + logRollStats(loc, msg, infos, trim(name), everyone);
             }
             // .log export [名称]：直接把日志文件发到群文件，不上传日志站（海豹）。
             if (sub == "export") {

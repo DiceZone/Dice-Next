@@ -739,6 +739,25 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
             ex.number("from", 1);
             ex.number("to", 2);
             c.command = ".log list";
+            if (starts(key, "log.stat")) {
+                a["pc"] = "<" + ex.word("调查员", "Investigator") + ">";
+                a["skills"] = ex.word("侦查×2 聆听×1", "Spot Hidden×2 Listen×1");
+                ex.number("checks", 4);
+                ex.number("success", 3);
+                ex.number("critical", 1);
+                ex.number("failure", 1);
+                ex.number("fumble", 0);
+                a["rate"] = "75%";
+                c.command = ".log stat";
+                if (key == "log.stat_san") {
+                    ex.number("from", 60);
+                    ex.number("to", 55);
+                } else if (key == "log.stat_all_hint") {
+                    a["command"] = ".log stat --all";
+                } else if (key == "log.stat_growth") {
+                    a["command"] = ex.word(".en 侦查|聆听", ".en Spot Hidden|Listen");
+                }
+            }
         } else if (starts(key, "card.insane.")) {
             a["res"] = ex.word("恐惧症：暂时害怕黑暗，持续 ", "Phobia: temporarily afraid of the dark, duration: ") +
                        ex.roll("1d10").formattedOutput;
