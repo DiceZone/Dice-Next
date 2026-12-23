@@ -347,6 +347,14 @@ temp.solve = (ctx, msg) => {
   return seal.ext.newCmdExecuteResult(true);
 };
 ext.cmdMap.temp = temp;
+const named = seal.ext.newCmdItemInfo();
+named.name = 'named';
+named.solve = (ctx, msg) => {
+  seal.replyToSender(ctx, msg, `${ctx.player.name}|${seal.format(ctx, '{$t玩家_RAW}')}|` +
+    `${ctx.group.logOn}|${ctx.group.logCurName}|${msg.sender.nickname}`);
+  return seal.ext.newCmdExecuteResult(true);
+};
+ext.cmdMap.named = named;
 )JS";
         plugin.close();
 
@@ -441,6 +449,21 @@ ext.cmdMap.temp = temp;
         const auto passive = manager.handle(msg, "passive value");
         ASSERT_EQ(passive.reply,
                   std::string("command-hook:passive:RAW-CONTENT:true:true"));
+
+        // 省略空格：取最长的已注册指令名，不分大小写，并遵守分群开关。
+        ASSERT_EQ(manager.commandPrefix(msg, "PROBEabc"), std::string("probe"));
+        ASSERT_EQ(manager.commandPrefix(msg, "temp1"), std::string("temp"));
+        ASSERT_TRUE(manager.commandPrefix(msg, "prob").empty());
+        ASSERT_TRUE(manager.commandPrefix(blocked, "probeabc").empty());
+
+        // 插件看到的玩家名与骰娘回复一致；日志状态要按整条消息（含骰娘账号）查。
+        manager.setPlayerNameResolver([](const Message& m) { return m.senderId == "user-1" ? "阿尔法" : ""; });
+        manager.setLogStateResolver([](const Message& m) {
+            return std::make_pair(m.adapterId == "adapter-1", std::string("第一章"));
+        });
+        const auto named = manager.handle(msg, "named");
+        ASSERT_EQ(named.reply, std::string("阿尔法|阿尔法|true|第一章|Tester\ncommand-hook:named:RAW-CONTENT:true:true"));
+        manager.setPlayerNameResolver({});
 
         Message sent = msg;
         sent.senderId = "bot-1"; sent.senderName = "Dice"; sent.fromSelf = true;

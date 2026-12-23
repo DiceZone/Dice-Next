@@ -322,6 +322,19 @@ void signalHandler(int signal) {
     g_running.store(false);
 }
 
+// `.growall` → `grow all`：海豹允许省略插件指令与参数之间的空格。内置指令认得的
+// 前缀至少一样长时归内置指令。返回补上空格的正文；首词本身就是指令名或都对不上时为空。
+static std::string separatedPluginCommand(dice::JsPluginManager& jsMod,
+                                          const dice::CommandRouter& cmdRouter,
+                                          const dice::Message& msg, const std::string& body) {
+    const std::string word = body.substr(0, body.find_first_of(" \t"));
+    if (word.empty() || !jsMod.ready() || dice::plugin_command_priority::isReservedCoreCommand(word)
+        || cmdRouter.isLegacyTextCommandName(word) || jsMod.hasCommand(msg, word)) return {};
+    const std::string name = jsMod.commandPrefix(msg, word);
+    if (name.empty() || name.size() <= dice::plugin_command_priority::coreCommandPrefix(word).size()) return {};
+    return name + " " + dice::utils::trim(body.substr(name.size()));
+}
+
 // A message that @s another account is normally treated as "for another bot" and
 // ignored — but plugin commands may use that @ as a target/argument. Probe both
 // plugin runtimes without executing a rule, using the same gates as dispatch.
@@ -334,6 +347,7 @@ static bool pluginCommandMatches(dice::JsPluginManager& jsMod,
     std::string w = *body;
     if (auto sp = w.find_first_of(" \t"); sp != std::string::npos) w = w.substr(0, sp);
     if (jsMod.ready() && jsMod.hasCommand(msg, w)) return true;
+    if (!separatedPluginCommand(jsMod, cmdRouter, msg, *body).empty()) return true;
     if (!luaMod.ready()) return false;
     const bool isPrivate = msg.type == dice::MessageType::kPrivate;
     const std::string gid = isPrivate ? std::string() : msg.targetId;
@@ -948,11 +962,17 @@ static int realMain(int argc, char* argv[]) {
         return "";
     });
     // 日志暂停后 logOn=false，logCurName 保留到结束或清理。
-    jsMod.setLogStateResolver([&cmdRouter](const std::string& platform, const std::string& groupId) {
-        std::string id = cmdRouter.getGroupSettingFor(platform, groupId, "activeLog");
-        std::string name = cmdRouter.getGroupSettingFor(platform, groupId, "activeLogName");
+    jsMod.setLogStateResolver([&cmdRouter](const dice::Message& message) {
+        const auto setting = [&](const char* key) {
+            return cmdRouter.getGroupSettingFor(message.platform, message.targetId, key, message.adapterId);
+        };
+        const std::string id = setting("activeLog");
+        std::string name = setting("activeLogName");
         if (!id.empty() && name.empty()) name = "log" + id;
-        return std::make_pair(!id.empty(), name);
+        return std::make_pair(!id.empty() && cmdRouter.groupFeatureEnabled(message, "log"), name);
+    });
+    jsMod.setPlayerNameResolver([&cmdRouter](const dice::Message& message) {
+        return cmdRouter.replyNameOf(message);
     });
     // 计时器/异步回调里的 replyToSender → 通过对应平台适配器直接发出。
     jsMod.setIdentityResolver([&db, &adapterMgr](const std::string& platform, const std::string& adapterId,
@@ -1353,12 +1373,17 @@ static int realMain(int argc, char* argv[]) {
         // extra 可能是默认构造的 null json（poke/eventMsg/测试台自造的消息），
         // 对 null 调 .value() 会抛 type_error.306。
         const std::string card = m.extra.is_object() ? m.extra.value("card", std::string()) : std::string();
-        // JS 插件指令（海豹兼容）优先于自定义回复。
+        // JS 插件指令（海豹兼容）优先于自定义回复。省略了空格的写法排在自定义回复之后，
+        // 免得抢走骰主为「.抽卡十连」这类整句设的回复。
+        std::string separated;
         if (pluginsOn && jsMod.ready()) {
             if (auto body = cmdRouter.commandBody(m.content); body && !body->empty()) {
+                separated = separatedPluginCommand(jsMod, cmdRouter, m, *body);
+                if (separated.empty()) {
                 auto jr = jsMod.handle(m, *body, cmdRouter.jsPrivilegeLevel(m));
                 if (partial && (jr.failed || jr.pending)) *partial = true;
                 if (jr.matched && !jr.reply.empty()) { reply = jr.reply; replySrc = "plugin_command"; if (sources) *sources = jr.sources; }
+                }
             }
         }
         // Lua 模块的因果回复。
@@ -1412,6 +1437,11 @@ static int realMain(int argc, char* argv[]) {
                 reply = cmdRouter.renderReply(m, pk.notice, "", dice::MatchType::kKeyword, pk.noticeLegacyReferences);
                 if (!reply.empty()) { replySrc = "reply"; if (sources) *sources = {{"高级回复", "冷却或限额提示", "", ""}}; }
             }
+        }
+        if (reply.empty() && !separated.empty()) {
+            auto jr = jsMod.handle(m, separated, cmdRouter.jsPrivilegeLevel(m));
+            if (partial && (jr.failed || jr.pending)) *partial = true;
+            if (jr.matched && !jr.reply.empty()) { reply = jr.reply; replySrc = "plugin_command"; if (sources) *sources = jr.sources; }
         }
         // 仍无回复 → JS 插件的非指令消息钩子（自动回复 / 随机抓话等）。
         if (reply.empty() && pluginsOn && jsMod.ready()) {
@@ -1497,6 +1527,7 @@ static int realMain(int argc, char* argv[]) {
         if (word.empty() || dice::plugin_command_priority::isReservedCoreCommand(word)
             || cmdRouter.isLegacyTextCommandName(word)) return false;
         if (jsMod.ready() && jsMod.hasCommand(message, word)) return true;
+        if (!separatedPluginCommand(jsMod, cmdRouter, message, commandBody).empty()) return true;
         if (!luaMod.ready()) return false;
         const bool isPrivate = message.type == dice::MessageType::kPrivate;
         const std::string gid = isPrivate ? std::string() : message.targetId;
@@ -1521,8 +1552,9 @@ static int realMain(int argc, char* argv[]) {
         std::string word = body.substr(0, body.find_first_of(" \t"));
         if (dice::plugin_command_priority::isReservedCoreCommand(word) || cmdRouter.isLegacyTextCommandName(word))
             return std::nullopt;
-        if (jsMod.ready() && jsMod.hasCommand(message, word)) {
-            auto result = jsMod.handle(message, body, cmdRouter.jsPrivilegeLevel(message));
+        const std::string separated = separatedPluginCommand(jsMod, cmdRouter, message, body);
+        if (jsMod.ready() && (!separated.empty() || jsMod.hasCommand(message, word))) {
+            auto result = jsMod.handle(message, separated.empty() ? body : separated, cmdRouter.jsPrivilegeLevel(message));
             if (result.matched) { cmdRouter.rememberProcessingSources(result.sources, result.failed || result.pending); return result.reply; }
         }
         if (!luaMod.ready()) return std::nullopt;
@@ -1592,7 +1624,8 @@ static int realMain(int argc, char* argv[]) {
             dice::ProcessingScope scheduleScope(dice::ProcessingContext{{}, "定时任务调用插件指令：" + command, "正在执行", origin});
             if (jsMod.ready()) {
                 if (auto body = cmdRouter.commandBody(command); body && !body->empty()) {
-                    auto result = jsMod.handle(message, *body, 0);
+                    const auto separated = separatedPluginCommand(jsMod, cmdRouter, message, *body);
+                    auto result = jsMod.handle(message, separated.empty() ? *body : separated, 0);
                     matched = result.matched;
                     reply = result.reply;
                     sources = result.sources;
@@ -1926,7 +1959,9 @@ static int realMain(int argc, char* argv[]) {
         dice::JsPluginManager::Result commandHook;
         if (didCommand && !cmdRouter.lastShortcutWasPlugin() && jsMod.ready() && (!cmdRouter.isGroupDisabled(msg) || forcedByAt))
             if (auto body = cmdRouter.commandBody(msg.content); body && !body->empty())
-                commandHook = jsMod.handleCommandReceived(msg, *body, cmdRouter.jsPrivilegeLevel(msg));
+                // 规则包自带的指令词不在内置指令表里，不能照内置指令拆。
+                commandHook = jsMod.handleCommandReceived(msg, cmdRouter.lastReplyCategory() == "plugin"
+                    ? *body : dice::plugin_command_priority::separatedCoreCommand(*body), cmdRouter.jsPrivilegeLevel(msg));
 
         // 阶段3：回复来源分类（builtin/plugin/reply），供 AI 翻译按范围过滤。
         std::string replySrc = cmdRouter.lastShortcutWasPlugin() ? "plugin_command" : "builtin";

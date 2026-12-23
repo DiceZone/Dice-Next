@@ -1,6 +1,7 @@
 #include "core/mod/js_plugin_manager.h"
 #include "adapter/adapter_interface.h"
 #include "core/identity/seal_id.h"
+#include "core/plugin_command_priority.h"
 #include "common/logger.h"
 #include "common/utils.h"
 
@@ -1920,6 +1921,38 @@ bool JsPluginManager::hasCommand(const Message& message, const std::string& word
     return found;
 }
 
+std::string JsPluginManager::commandPrefix(const Message& message, const std::string& word) {
+    std::lock_guard<ScriptMutex> lk(mutex_);
+    if (!ctx_ || word.empty()) return {};
+    JS_UpdateStackTop(rt_);
+    const std::string groupId = message.type == MessageType::kPrivate ? std::string() : message.targetId;
+    const auto lowered = plugin_command_priority::lowerAscii(word);
+    std::string best;
+    for (auto& e : exts_) {
+        if (suspendedFiles_.count(e.second)) continue;
+        ScriptFaultScope fault(suspendedFiles_, e.second);
+        if (groupGate_ && !groupId.empty() && !e.second.empty()
+            && !groupGate_(message.platform, groupId, "js:" + e.second, message.adapterId)) continue;
+        JSValue cmdMap = JS_GetPropertyStr(ctx_, e.first, "cmdMap");
+        JSPropertyEnum* tab = nullptr; uint32_t len = 0;
+        if (JS_IsObject(cmdMap)
+            && JS_GetOwnPropertyNames(ctx_, &tab, &len, cmdMap, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+            for (uint32_t i = 0; i < len; ++i) {
+                const char* raw = JS_AtomToCString(ctx_, tab[i].atom);
+                std::string name = raw ? raw : "";
+                if (raw) JS_FreeCString(ctx_, raw);
+                for (const char* prefix : {".", "。", "!", "！"})
+                    if (name.rfind(prefix, 0) == 0) { name.erase(0, std::string(prefix).size()); break; }
+                if (name.size() > best.size() && lowered.rfind(plugin_command_priority::lowerAscii(name), 0) == 0)
+                    best = name;
+            }
+            JS_FreePropertyEnum(ctx_, tab, len);
+        }
+        JS_FreeValue(ctx_, cmdMap);
+    }
+    return best;
+}
+
 int JsPluginManager::compareVersions(const std::string& a, const std::string& b) {
     auto split = [](const std::string& s) {
         std::vector<std::string> out; std::string cur;
@@ -2333,12 +2366,13 @@ void JsPluginManager::buildCtxMsg(const Message& message, int privilege,
     JSValue jctx = JS_NewObject(ctx_);
     JS_SetPropertyStr(ctx_, jctx, "_replyTarget", JS_NewString(ctx_, (isPrivate ? sealUser : sealGroup).c_str()));
     JSValue player = JS_NewObject(ctx_);
-    // 群名片（沿用 SealDice 语义：player.name = 群名片/显示名，非群或无名片时回退 QQ 昵称）。
+    // player.name 沿用 SealDice 语义：与骰娘回复里的称呼一致。player.card 才是群名片。
     // OneBot 入站 sender.card 是当前消息的权威值；成员缓存只作为合成消息的兜底。
     std::string groupCard = incomingCard;
     if (groupCard.empty() && cardNameResolver_ && !groupId.empty())
         groupCard = cardNameResolver_(platform, groupId, userId);
-    std::string dispName = groupCard.empty() ? nickname : groupCard;
+    std::string dispName = playerNameResolver_ ? playerNameResolver_(message) : std::string();
+    if (dispName.empty()) dispName = groupCard.empty() ? nickname : groupCard;
     JS_SetPropertyStr(ctx_, player, "userId", JS_NewString(ctx_, sealUser.c_str()));
     JS_SetPropertyStr(ctx_, player, "publicId", JS_NewString(ctx_, messageField(message, "__identity_qualified_sender").c_str()));
     JS_SetPropertyStr(ctx_, player, "name",   JS_NewString(ctx_, dispName.c_str()));
@@ -2376,7 +2410,7 @@ void JsPluginManager::buildCtxMsg(const Message& message, int privilege,
     JS_SetPropertyStr(ctx_, group, "system", JS_NewString(ctx_, groupSystem.c_str()));
     bool logOn = false; std::string logCurName;
     if (!groupId.empty() && logStateResolver_) {
-        auto logState = logStateResolver_(platform, groupId);
+        auto logState = logStateResolver_(message);
         logOn = logState.first; logCurName = std::move(logState.second);
     }
     JS_SetPropertyStr(ctx_, group, "logOn", JS_NewBool(ctx_, logOn));

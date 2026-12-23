@@ -5743,6 +5743,9 @@ public:
             && std::find(msg.atList.begin(), msg.atList.end(), msg.selfId) != msg.atList.end();
     }
 
+    /// 骰娘回复里对发送者的称呼（不带包裹符号）。
+    std::string replyNameOf(const Message& msg) const { return displayNameRaw(msg); }
+
     std::string pluginMentionName(const Message& msg, const std::string& uid) const {
         if (uid.empty() || uid == "all" || uid == msg.selfId) return {};
         return personNameOf(msg, uid);

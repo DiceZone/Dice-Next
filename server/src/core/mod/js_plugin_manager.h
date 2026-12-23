@@ -214,6 +214,9 @@ public:
     JSValue findExt(const std::string& name) const;                    // seal.ext.find
     bool hasCommand(const std::string& word);                          // is `word` a registered JS cmd?
     bool hasCommand(const Message& message, const std::string& word);  // same, respecting per-group enable state
+    /// 海豹允许省略指令与参数之间的空格（`.grow all` 可写成 `.growall`）。
+    /// 返回 @p word 开头最长的一个已注册指令名；首词本身就是指令名时用 hasCommand。
+    std::string commandPrefix(const Message& message, const std::string& word);
 
     // 供内嵌的 C 函数回调使用（经 JS_GetContextOpaque 取到 this）。
     void appendReply(const std::string& s) {
@@ -283,10 +286,15 @@ public:
     // msg.sender.card / ctx.player.card / ctx.player.name(显示名) 靠它；未设则回退 QQ 昵称。
     using CardNameFn = std::function<std::string(const std::string&, const std::string&, const std::string&)>;
     void setCardNameResolver(CardNameFn f) { cardNameResolver_ = std::move(f); }
+    // 骰娘回复里对发送者的称呼（人物卡名 > .nn 昵称 > 群名片 > QQ 昵称），即海豹的
+    // ctx.player.name / $t玩家。两边不一致时，按名字找检定结果的插件会对不上。
+    using PlayerNameFn = std::function<std::string(const Message&)>;
+    void setPlayerNameResolver(PlayerNameFn f) { playerNameResolver_ = std::move(f); }
     using MentionNameFn = std::function<std::string(const Message&, const std::string&)>;
     void setMentionNameResolver(MentionNameFn f) { mentionNameResolver_ = std::move(f); }
     // 当前群日志状态，供 ctx.group.logOn / ctx.group.logCurName 兼容海豹字段。
-    using LogStateFn = std::function<std::pair<bool, std::string>(const std::string&, const std::string&)>;
+    // 群设置按骰娘账号分开保存，所以要传整条消息（含 adapterId），只给平台和群号会查不到。
+    using LogStateFn = std::function<std::pair<bool, std::string>(const Message&)>;
     void setLogStateResolver(LogStateFn f) { logStateResolver_ = std::move(f); }
     using GroupNameFn = std::function<std::string(const std::string&, const std::string&, const std::string&)>;
     void setGroupNameResolver(GroupNameFn f) { groupNameResolver_ = std::move(f); }
@@ -415,6 +423,7 @@ private:
     FavorSetFn favorSet_, favorAdd_;
     FavorGrowFn favorGrow_;
     CardNameFn cardNameResolver_;   // 群名片/显示名解析
+    PlayerNameFn playerNameResolver_;
     MentionNameFn mentionNameResolver_;
     LogStateFn logStateResolver_;   // 群日志状态/当前名称
     GroupNameFn groupNameResolver_;

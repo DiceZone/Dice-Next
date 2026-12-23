@@ -33,4 +33,33 @@ inline bool isReservedCoreCommand(std::string word) {
     return names.count(word) != 0;
 }
 
+inline std::string lowerAscii(std::string text) {
+    for (auto& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return text;
+}
+
+// The longest core name that @p word starts with (`ra侦查60` -> `ra`), or empty.
+inline std::string coreCommandPrefix(const std::string& word) {
+    const auto lowered = lowerAscii(word);
+    for (size_t length = lowered.size(); length > 0; --length)
+        if (isReservedCoreCommand(lowered.substr(0, length))) return lowered.substr(0, length);
+    return {};
+}
+
+// SealDice hands plugins the parsed command name and its arguments even when the
+// player left out the space, so `.ra侦查60` reaches a hook as `ra` + `侦查60`.
+// @p body is the text after the command prefix, of a command the core has handled.
+inline std::string separatedCoreCommand(const std::string& body) {
+    const auto word = body.substr(0, body.find_first_of(" \t\r\n"));
+    const auto lowered = lowerAscii(word);
+    // Names SealDice registers on their own while the core reads them as `r`.
+    std::string name;
+    for (const char* alias : {"roll", "rdh", "rd"})
+        if (lowered.rfind(alias, 0) == 0) { name = alias; break; }
+    if (const auto core = coreCommandPrefix(word); core.size() > name.size()) name = core;
+    if (name.empty()) return body;
+    const auto rest = body.find_first_not_of(" \t\r\n", name.size());
+    return rest == std::string::npos ? name : name + " " + body.substr(rest);
+}
+
 }  // namespace dice::plugin_command_priority
