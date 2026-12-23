@@ -1,4 +1,6 @@
 #include "test_framework.h"
+#include <string>
+#include <utility>
 #include "../src/core/dice/dice_expression.h"
 #include "../src/core/dice/dice_result.h"
 
@@ -140,4 +142,51 @@ TEST(ExpressionFallback, FullDiceScriptVmValidationDoesNotRoll) {
     ASSERT_TRUE(result.error_kind == DICESCRIPT_ERROR_UNSUPPORTED_SYNTAX);
     ASSERT_EQ(calls, 2u);
     dicescript_context_destroy(context);
+}
+
+TEST(ExpressionFallback, OneDiceDropsTheRequestedDice) {
+    const auto roll = [](const std::string& expression) {
+        int next = 0;
+        const int faces[] = {5, 1, 6, 3};
+        return onedice::eval(expression, 100, [&](long long) { return static_cast<long long>(faces[next++ % 4]); });
+    };
+    const std::pair<const char*, long long> cases[] = {
+        {"4d6dl1", 14}, {"4d6dl", 14}, {"4d6dl2", 11}, {"4d6dl3", 6}, {"4d6dl4", 15}, {"4d6dl9", 15},
+        {"4d6dh1", 9}, {"4d6dh", 9}, {"4d6dh3", 1}, {"4d6dl1dh1", 8}, {"4d6dl1+1", 15},
+        {"4d6kh3", 14}, {"4d6kl1", 1}, {"4d6k3", 14},
+    };
+    for (const auto& [expression, expected] : cases) {
+        const auto result = roll(expression);
+        ASSERT_TRUE(result.ok);
+        ASSERT_EQ(result.value, expected);
+    }
+    const auto invalid = roll("4d6dl0");
+    ASSERT_FALSE(invalid.ok);
+    ASSERT_TRUE(invalid.errorKind == onedice::ErrorKind::Evaluation);
+}
+
+TEST(ExpressionFallback, DiceScriptKeepsDiceInsideACommandContext) {
+    dicescript_runtime_options options{};
+    dicescript_default_runtime_options(&options);
+    int next = 0;
+    options.dice.random_userdata = &next;
+    options.dice.random = [](void* data, uint64_t) -> uint64_t {
+        const uint64_t faces[] = {4, 0, 5, 2};
+        return faces[(*static_cast<int*>(data))++ % 4];
+    };
+    const std::pair<const char*, const char*> cases[] = {
+        {"4d6kh3", "14"}, {"4d6kl1", "1"}, {"4d6kh", "6"}, {"4d6kh3+1", "15"}, {"4d(6)kh3", "14"},
+        {"4d6k3", "14"}, {"4d6dl1", "14"}, {"[5,1,6]kh2", "11"}, {"[5,1,6]kl", "1"},
+    };
+    for (const auto& [expression, expected] : cases) {
+        next = 0;
+        dicescript_context* context = dicescript_context_create(&options);
+        ASSERT_TRUE(context != nullptr);
+        dicescript_script_result result{};
+        const bool ok = dicescript_context_eval(context, expression, &result);
+        const std::string text = result.text;
+        dicescript_context_destroy(context);
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(text, std::string(expected));
+    }
 }

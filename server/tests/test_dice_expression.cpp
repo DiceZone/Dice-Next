@@ -109,3 +109,9 @@ TEST(DiceExpression, ExactRegroupingStaysFlat) {
     ASSERT_EQ(rendered("8/2*2"), std::string("8/2*2=8/2×2=8"));
     ASSERT_EQ(rendered("3d6"), std::string("3D6=4+4+4=12"));
 }
+
+TEST(DiceExpressionRendering, ZeroDiceShowsZero) {
+    ASSERT_EQ(rendered("0d6"), std::string("0D6=0"));
+    ASSERT_EQ(rendered("0d6+3"), std::string("0D6+3=0+3=3"));
+    ASSERT_EQ(rendered("(1-1)d6"), std::string("0D6=0"));
+}

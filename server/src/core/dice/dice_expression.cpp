@@ -302,8 +302,10 @@ DiceExpression::RenderResult DiceExpression::renderEval(
             out.value = sum;
             const bool dynamicDice = node->left->kind != ASTNode::Kind::kNumber
                                   || node->right->kind != ASTNode::Kind::kNumber;
-            if (dynamicDice) {
-                out.displayOverride = std::to_string(count) + "D" + std::to_string(sides);
+            if (dynamicDice) out.displayOverride = std::to_string(count) + "D" + std::to_string(sides);
+            if (count == 0) {
+                out.sep = "0";
+            } else if (dynamicDice) {
                 out.sep = "{" + inner + "}(" + std::to_string(sum) + ")";
             } else {
                 out.sep = (count > 1 && parenDice) ? ("(" + inner + ")") : inner;
