@@ -148,6 +148,8 @@ private:
         std::string prefix;
         std::string label;
         long long latencyMs = 0;
+        // Delivered the manifest during the last check from this machine.
+        bool answered = false;
         // Only GitHub, the DiceZone mirror and a mirror the owner typed in are
         // trusted to say which packages (and SHA-256) to install. Third-party
         // mirrors serve the manifest only when none of those answers.
@@ -183,7 +185,14 @@ private:
     std::int64_t now() const;
     void emitNotification(const std::string& event, const std::string& message) const;
 
-    std::vector<Source> configuredSources(const Settings& settings) const;
+    // [mirrors] replaces the third-party mirrors shipped with the package.
+    std::vector<Source> configuredSources(const Settings& settings,
+                                          const std::vector<std::string>& mirrors = {}) const;
+    // The third-party mirrors DiceZone's mirror maintains, recommended ones
+    // first; empty when the settings do not use them or it cannot be read.
+    std::vector<std::string> recommendedMirrors() const;
+    std::string fetchText(const std::string& url, std::uint64_t maxBytes, int timeoutSeconds,
+                          std::string& error, const CancellationCheck& cancelled) const;
     ProbeResult probeManifest(const Source& source,
                               const CancellationCheck& cancelled = {}) const;
     std::vector<ProbeResult> raceManifestSources(const std::vector<Source>& sources) const;

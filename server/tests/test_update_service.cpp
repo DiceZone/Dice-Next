@@ -1672,6 +1672,7 @@ TEST(UpdateService, OfficialMirrorDownloadsLastAndInParallelRanges) {
             writeResponse(output, manifest.dump());
             return true;
         }
+        if (url == "https://official.example/update-mirrors.json") return false;
         std::lock_guard<std::mutex> lock(mutex);
         wholeAttempts.push_back(url.substr(0, url.find("/https://")));
         error = "unreachable";
@@ -1720,6 +1721,175 @@ TEST(UpdateService, OfficialMirrorDownloadsLastAndInParallelRanges) {
         const std::string stored((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         ASSERT_EQ(stored, payload);
     }
+}
+
+namespace {
+
+// Downloads once through GitHub, an official mirror and three bundled mirrors,
+// all failing, and reports the order in which they were tried.
+struct MirrorOrderCase {
+    std::string source = "auto";
+    std::string served;                 // update-mirrors.json of the official mirror; empty = unreachable
+    std::vector<std::string> answering; // hosts that deliver the manifest, before GitHub does
+    bool githubAnswers = true;
+};
+
+std::vector<std::string> triedSources(const MirrorOrderCase& c, int* listRequests = nullptr) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", R"json({"official":"https://official.example",
+        "mirrors":["https://a.example","https://b.example","https://c.example"]})json");
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", c.source);
+    config.set<std::string>("update/custom_mirror", "https://custom.example");
+    std::mutex mutex;
+    std::vector<std::string> tried;
+    std::atomic<int> lists{0};
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck&) {
+        const std::string host = url.substr(8, url.find('/', 8) - 8);
+        error = "unreachable";
+        if (url == "https://official.example/update-mirrors.json") {
+            ++lists;
+            if (c.served.empty()) return false;
+            writeResponse(output, c.served);
+            return true;
+        }
+        if (url.find("update-manifest.json") != std::string::npos) {
+            const bool mirror = std::find(c.answering.begin(), c.answering.end(), host) != c.answering.end();
+            if (host == "github.com" ? !c.githubAnswers : host.size() == 9 && !mirror) return false;
+            if (!mirror) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            writeResponse(output, downloadManifest());
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        tried.push_back(host);
+        return false;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    if (service.requestCheck(true, error) &&
+        waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }, std::chrono::seconds(5)) &&
+        service.requestDownload(error)) {
+        waitUntil([&] { return downloadFinished(service); }, std::chrono::seconds(5));
+    }
+    if (listRequests) *listRequests = lists.load();
+    std::lock_guard<std::mutex> lock(mutex);
+    return tried;
+}
+
+using Hosts = std::vector<std::string>;
+const char* kServedMirrors =
+    R"json({"schema":1,"mirrors":["https://c.example","https://new.example/","http://plain.example","https://a.example"]})json";
+
+}  // namespace
+
+TEST(UpdateMirrorOrder, FollowsTheOfficialMirrorsRecommendation) {
+    MirrorOrderCase c;
+    c.served = kServedMirrors;
+    // "b" is no longer listed; GitHub and the official mirror keep their places.
+    ASSERT_TRUE(triedSources(c) == (Hosts{"github.com", "c.example", "new.example", "a.example", "official.example"}));
+    c.source = "mirror";
+    ASSERT_TRUE(triedSources(c) == (Hosts{"c.example", "new.example", "a.example", "official.example"}));
+}
+
+TEST(UpdateMirrorOrder, WhatThisMachineSawComesBeforeTheRecommendation) {
+    MirrorOrderCase c;
+    c.served = kServedMirrors;
+    // "a" answered here before GitHub while "c" did not; "new" was never asked.
+    c.answering = {"a.example"};
+    ASSERT_TRUE(triedSources(c) == (Hosts{"new.example", "a.example", "github.com", "c.example", "official.example"}));
+    c.githubAnswers = false;
+    ASSERT_TRUE(triedSources(c) == (Hosts{"new.example", "a.example", "github.com", "c.example", "official.example"}));
+}
+
+TEST(UpdateMirrorOrder, UsesTheBundledMirrorsWhenTheRecommendationIsUnusable) {
+    MirrorOrderCase c;
+    for (const char* served : {"", "<html>", "[]", R"({"mirrors":["https://c.example"]})",
+             R"({"schema":2,"mirrors":["https://c.example"]})", R"({"schema":"1","mirrors":["https://c.example"]})",
+             R"({"schema":1,"mirrors":"https://c.example"})", R"({"schema":1,"mirrors":[1,"http://c.example"]})"}) {
+        c.served = served;
+        ASSERT_TRUE(triedSources(c) == (Hosts{"github.com", "a.example", "b.example", "c.example", "official.example"}));
+    }
+}
+
+TEST(UpdateMirrorOrder, IsNotReadWhenMirrorsAreNotUsed) {
+    MirrorOrderCase c;
+    c.served = kServedMirrors;
+    int requests = 0;
+    c.source = "direct";
+    ASSERT_TRUE(triedSources(c, &requests) == (Hosts{"github.com"}));
+    ASSERT_EQ(requests, 0);
+    c.source = "custom";
+    ASSERT_TRUE(triedSources(c, &requests) == (Hosts{"custom.example"}));
+    ASSERT_EQ(requests, 0);
+}
+
+TEST(UpdateMirrorOrder, ARecommendedMirrorIsStillLeftWhenItIsSlowHere) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", R"json({"official":"https://official.example",
+        "mirrors":["https://b.example","https://a.example"]})json");
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "mirror");
+    std::atomic<bool> slowTried{false}, nextTried{false};
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string& error, const UpdateService::CancellationCheck& shouldCancel) {
+        if (url == "https://official.example/update-mirrors.json") {
+            writeResponse(output, R"({"schema":1,"mirrors":["https://a.example","https://b.example"]})");
+            return true;
+        }
+        if (url.find("update-manifest.json") != std::string::npos) {
+            writeResponse(output, largeDownloadManifest());
+            return url.rfind("https://official.example", 0) == 0;
+        }
+        if (url.rfind("https://a.example", 0) == 0) {
+            slowTried.store(!nextTried.load());
+            return trickle(output, shouldCancel);
+        }
+        if (url.rfind("https://b.example", 0) == 0) nextTried.store(slowTried.load());
+        error = "unreachable";
+        return false;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, slowDetectingPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }, std::chrono::seconds(5)));
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }, std::chrono::seconds(5)));
+    ASSERT_TRUE(slowTried.load());
+    ASSERT_TRUE(nextTried.load());
+    ASSERT_TRUE(service.status()["error"].get<std::string>().find("download too slow") != std::string::npos);
+}
+
+TEST(UpdateMirrorOrder, CancellingWhileTheListIsReadStopsTheDownload) {
+    DownloadFixture fixture;
+    writeResponse(fixture.root / "update-mirrors.json", kOfficialMirrors);
+    dice::ConfigManager config((fixture.root / "config").string());
+    config.set<std::string>("update/source", "auto");
+    std::atomic<bool> reading{false}, transferred{false};
+    auto fetch = [&](const std::string& url, const std::filesystem::path& output, std::uint64_t,
+                     int, std::string&, const UpdateService::CancellationCheck& shouldCancel) {
+        if (url == "https://official.example/update-mirrors.json") {
+            reading.store(true);
+            while (!shouldCancel()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return false;
+        }
+        if (url.find("update-manifest.json") == std::string::npos) {
+            transferred.store(true);
+            return false;
+        }
+        writeResponse(output, downloadManifest());
+        return true;
+    };
+    UpdateService service(config, [] {}, {}, ContainerEnvironment{}, fetch, quickDownloadPolicy());
+    std::string error;
+    ASSERT_TRUE(service.requestCheck(true, error));
+    ASSERT_TRUE(waitUntil([&] { return service.status()["updateAvailable"].get<bool>(); }));
+    ASSERT_TRUE(service.requestDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return reading.load(); }));
+    ASSERT_TRUE(service.requestCancelDownload(error));
+    ASSERT_TRUE(waitUntil([&] { return downloadFinished(service); }));
+    ASSERT_EQ(service.status()["phase"].get<std::string>(), std::string("cancelled"));
+    ASSERT_FALSE(transferred.load());
 }
 
 namespace {

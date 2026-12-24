@@ -230,12 +230,9 @@ struct MirrorList {
     std::vector<std::string> mirrors;
 };
 
-MirrorList loadMirrorList() {
+MirrorList parseMirrorList(const nlohmann::json& parsed) {
     constexpr std::size_t kMaxMirrors = 16;
     MirrorList list;
-    std::ifstream input("update-mirrors.json", std::ios::binary);
-    if (!input) return list;
-    const auto parsed = nlohmann::json::parse(input, nullptr, false);
     if (!parsed.is_object()) return list;
     if (const auto official = parsed.find("official");
         official != parsed.end() && official->is_string()) {
@@ -249,6 +246,12 @@ MirrorList loadMirrorList() {
         if (list.mirrors.size() >= kMaxMirrors) break;
     }
     return list;
+}
+
+MirrorList loadMirrorList() {
+    std::ifstream input("update-mirrors.json", std::ios::binary);
+    if (!input) return {};
+    return parseMirrorList(nlohmann::json::parse(input, nullptr, false));
 }
 
 // Files and directories the updater leaves in updates/ and never needs again.
@@ -1540,7 +1543,8 @@ void UpdateService::workerLoop() {
     }
 }
 
-std::vector<UpdateService::Source> UpdateService::configuredSources(const Settings& current) const {
+std::vector<UpdateService::Source> UpdateService::configuredSources(
+    const Settings& current, const std::vector<std::string>& mirrors) const {
     std::vector<Source> result;
     auto add = [&](std::string prefix, bool trusted, bool official) {
         while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
@@ -1572,7 +1576,7 @@ std::vector<UpdateService::Source> UpdateService::configuredSources(const Settin
                 if (source.official) source.startDelayMs = 2500;
             }
         }
-        for (const auto& mirror : list.mirrors) {
+        for (const auto& mirror : mirrors.empty() ? list.mirrors : mirrors) {
             if (!mirror.empty()) add(mirror, false, false);
         }
     }
@@ -1787,12 +1791,9 @@ bool UpdateService::fetchSegmented(const std::string& url, const fs::path& outpu
     return true;
 }
 
-UpdateService::ProbeResult UpdateService::probeManifest(
-    const Source& source, const CancellationCheck& cancelled) const {
-    ProbeResult result;
-    result.source = source;
-    const auto started = std::chrono::steady_clock::now();
-    const std::string url = buildMirroredUrl(kLatestManifestUrl, source.prefix);
+std::string UpdateService::fetchText(const std::string& url, std::uint64_t maxBytes,
+                                     int timeoutSeconds, std::string& error,
+                                     const CancellationCheck& cancelled) const {
     fs::path temporaryRoot = fs::path("updates") / "tmp";
     if (container_.detected) {
         std::error_code ec;
@@ -1807,25 +1808,48 @@ UpdateService::ProbeResult UpdateService::probeManifest(
             (cancelled && cancelled());
     };
 
-    std::string fetchError;
     const bool fetched = fetch_
-        ? fetch_(url, temporary, kManifestLimit, 12, fetchError, shouldCancel)
-        : fetchToFile(url, temporary, kManifestLimit, 12, fetchError, shouldCancel);
-    if (!fetched) {
-        std::error_code ec;
-        fs::remove(temporary, ec);
-        result.error = fetchError;
-        return result;
-    }
-
-    std::string readError;
-    const std::string body = readFileLimited(temporary, kManifestLimit, readError);
+        ? fetch_(url, temporary, maxBytes, timeoutSeconds, error, shouldCancel)
+        : fetchToFile(url, temporary, maxBytes, timeoutSeconds, error, shouldCancel);
+    std::string body;
+    if (fetched) body = readFileLimited(temporary, maxBytes, error);
     std::error_code ec;
     fs::remove(temporary, ec);
-    if (body.empty()) {
-        result.error = readError;
-        return result;
+    return body;
+}
+
+std::vector<std::string> UpdateService::recommendedMirrors() const {
+    if (!downloadSupported()) return {};
+    const auto sources = configuredSources(settings());
+    const auto official = std::find_if(sources.begin(), sources.end(),
+        [](const Source& source) { return source.official; });
+    if (official == sources.end()) return {};
+
+    std::string error;
+    const std::string body = fetchText(official->prefix + "/update-mirrors.json", 64 * 1024, 6,
+        error, [this] { return downloadCancelled_.load(std::memory_order_acquire); });
+    const auto parsed = nlohmann::json::parse(body, nullptr, false);
+    std::vector<std::string> mirrors;
+    if (parsed.is_object() && parsed.contains("schema") && parsed["schema"] == 1) {
+        mirrors = parseMirrorList(parsed).mirrors;
+        std::erase_if(mirrors, [](const std::string& mirror) { return !safeHttpsUrl(mirror); });
     }
+    if (mirrors.empty()) {
+        DICE_LOG_DEBUG("未能从 {} 读取镜像推荐顺序（{}），改用随程序附带的镜像清单。",
+            official->label, error.empty() ? "内容无效" : error);
+    }
+    return mirrors;
+}
+
+UpdateService::ProbeResult UpdateService::probeManifest(
+    const Source& source, const CancellationCheck& cancelled) const {
+    ProbeResult result;
+    result.source = source;
+    result.source.answered = false;
+    const auto started = std::chrono::steady_clock::now();
+    const std::string body = fetchText(buildMirroredUrl(kLatestManifestUrl, source.prefix),
+        kManifestLimit, 12, result.error, cancelled);
+    if (body.empty()) return result;
 
 #if defined(__ANDROID__)
     const bool flutterAndroid = environmentValue("DICENEXT_ANDROID_APP_VARIANT") == "flutter";
@@ -1839,6 +1863,7 @@ UpdateService::ProbeResult UpdateService::probeManifest(
     }
     result.source.latencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
+    result.source.answered = true;
     result.ok = true;
     return result;
 }
@@ -2617,7 +2642,8 @@ bool UpdateService::prepareStage(const fs::path& archive,
 
 void UpdateService::doDownload() {
     ReleaseManifest manifest;
-    const auto configured = configuredSources(settings());
+    const auto recommended = recommendedMirrors();
+    const auto configured = configuredSources(settings(), recommended);
     std::vector<Source> sources;
     bool automatic = false;
     std::string initialError;
@@ -2644,6 +2670,28 @@ void UpdateService::doDownload() {
             }
             std::stable_partition(sources.begin(), sources.end(),
                 [](const Source& source) { return !source.official; });
+            // The recommendation was measured elsewhere, so it only orders the
+            // mirrors among themselves. What the last check saw from here still
+            // decides whether GitHub goes before them, and mirrors that did not
+            // answer while others did go last. downloadAsset still leaves any
+            // of them that turns out to be slow here.
+            if (!recommended.empty() && !sources.empty()) {
+                const bool githubFirst = sources.front().trusted;
+                const bool compared = std::any_of(sourceOrder_.begin(), sourceOrder_.end(),
+                    [](const Source& source) { return !source.trusted && source.answered; });
+                const auto tier = [&](const Source& source) {
+                    if (source.official) return 3;
+                    if (source.trusted) return githubFirst ? 0 : 1;
+                    const bool silent = compared && std::any_of(sourceOrder_.begin(),
+                        sourceOrder_.end(), [&](const Source& seen) {
+                            return seen.prefix == source.prefix && !seen.answered;
+                        });
+                    return silent ? 2 : githubFirst ? 1 : 0;
+                };
+                sources = configured;
+                std::stable_sort(sources.begin(), sources.end(),
+                    [&](const Source& left, const Source& right) { return tier(left) < tier(right); });
+            }
         }
     }
 
