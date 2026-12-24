@@ -583,7 +583,8 @@ jobs:
           - arch: arm64
             target_arch: arm64
             triplet: arm64-osx
-            runner: macos-15
+            # Must be Apple silicon: this job also runs the arm64 core's tests.
+            runner: ${{ vars.MACOS_ARM64_RUNNER || 'macos-15' }}
           - arch: amd64
             target_arch: x86_64
             triplet: x64-osx
@@ -968,7 +969,8 @@ jobs:
             runner: ubuntu-24.04
           - os: macos
             arch: arm64
-            runner: macos-15
+            # Packaging only, so an Intel machine works as well.
+            runner: ${{ vars.MACOS_PACKAGING_RUNNER || 'macos-15' }}
           - os: macos
             arch: amd64
             runner: macos-15-intel

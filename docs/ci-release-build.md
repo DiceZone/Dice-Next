@@ -29,6 +29,20 @@ End-Release-Notes
 使用脚本 CLI 做只读预览时，传入两个仓库的完整构建 SHA、目标 tag，以及
 独立的 `--output` / `--sources-output` 路径；该操作仅生成文件，不触发 Release。
 
+## macOS 构建机型
+
+GitHub 的 macOS arm64 机器不足时，任务排队满 15 分钟会被取消。机型由仓库变量（Settings › Secrets and variables › Actions › Variables）决定，更换时不需要修改流程文件：
+
+| 仓库 | 变量 | 用途 | 未设置时 |
+| --- | --- | --- | --- |
+| Dice-Next | `MACOS_ARM64_RUNNER` | 编译 arm64 核心并运行测试，必须是 Apple 芯片的机器 | `macos-15` |
+| Dice-Next | `MACOS_PACKAGING_RUNNER` | 打包 arm64 桌面整合包，Intel 机器也可以 | `macos-15` |
+| Dice-Next-App | `MACOS_ARM64_RUNNER` | 编译 arm64 客户端，Intel 机器也可以 | `macos-15` |
+
+发布运行期间不要向 main 推送 `.github/workflows` 的改动。GitHub 不允许流程自带的令牌为工作流文件与默认分支不同的提交创建或更新 Release，最后的发布步骤会以 403 失败，重跑也无效。
+
+`retry-unassigned-runners.yml` 会在发布结束后检查：如果未成功的任务全部是因为没有分到机器而取消，等待 5 分钟后重跑这些任务，一次运行最多执行 6 轮。只要有任务因其他原因失败或取消、运行已被手动重跑，或同一分支已有更新的运行，就不会重跑。Dice-Next-App 的构建使用同一流程。
+
 ## 独立前端检查（本轮本地新增）
 
 WebUI 仓的 `.github/workflows/checks.yml` 在 push / pull_request / 手动运行时执行 `npm ci`、`npm test`、类型检查、生产构建和 PWA 产物检查。固定 Ubuntu 24.04，Node 使用 `26.x` 与 `check-latest: true`，构建前拒绝低于 26.15.1 的运行时并输出实际版本。缓存 npm 下载，旧任务可被新提交取消。只读权限、不保留检出凭据、不使用发布密钥、不部署。首次 GH 执行须等提交后验证。

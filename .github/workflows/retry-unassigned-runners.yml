@@ -1,0 +1,72 @@
+name: Retry jobs without a runner
+
+# GitHub cancels a job that no hosted machine picks up within 15 minutes. This
+# mostly hits macOS arm64 while GitHub is short of Macs. Nothing has run at that
+# point, so the job is started again after a pause. A run in which any job
+# failed or was cancelled for another reason is left alone.
+#
+# Dice-Next-App calls this workflow for its own builds. In a called workflow the
+# github context, including the workflow_run event, is the caller's.
+
+on:
+  workflow_run:
+    workflows: ['Release Dice!Next']
+    types: [completed]
+  workflow_call:
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Start unassigned jobs again
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 6 &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check why the run stopped and start it again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          jobs=$(gh api --paginate "$run/attempts/$ATTEMPT/jobs?per_page=100" --jq '
+            .jobs[] | select(.conclusion | IN("success", "skipped", "neutral") | not)
+            | [.id, (.runner_id // 0), (.steps | length), .name] | @tsv')
+          if [[ -z "$jobs" ]]; then
+            echo 'No job failed or was cancelled.'
+            exit 0
+          fi
+          while IFS=$'\t' read -r id runner steps name; do
+            reason=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message')
+            if [[ "$runner" != 0 || "$steps" != 0 || "$reason" != *'was not acquired by Runner'* ]]; then
+              echo "::notice::$name stopped for another reason. The run is left as it is."
+              exit 0
+            fi
+            echo "No machine was available for $name."
+          done <<< "$jobs"
+
+          sleep 300
+          # Someone may have started it again, or a later run may have replaced it.
+          if [[ "$(gh api "$run" --jq '"\(.status) \(.run_attempt)"')" != "completed $ATTEMPT" ]]; then
+            echo 'The run has already been started again.'
+            exit 0
+          fi
+          newest=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_ID/runs" \
+            -f event="$EVENT" -f branch="$BRANCH" -f per_page=1 --jq '.workflow_runs[0].id')
+          if [[ "$newest" != "$RUN_ID" ]]; then
+            echo 'A later run has replaced this one.'
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --failed
+          echo "::notice::Started the jobs that had no machine again (attempt $((ATTEMPT + 1)))."
