@@ -537,6 +537,30 @@ bool looksLikeAndroidApk(const fs::path& path) {
     return name.size() >= 4 && name.compare(name.size() - 4, 4, ".apk") == 0;
 }
 
+std::error_code renameUpdateDirectory(const fs::path& from, const fs::path& to,
+                                      const std::function<bool()>& cancelled,
+                                      std::chrono::milliseconds patience) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+#if defined(_WIN32)
+    const auto started = std::chrono::steady_clock::now();
+    while ((ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION) &&
+           std::chrono::steady_clock::now() - started < patience && !(cancelled && cancelled())) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        fs::rename(from, to, ec);
+        if (!ec) {
+            DICE_LOG_INFO("更新文件曾被其他程序占用，等待 {} 毫秒后继续。",
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started).count());
+        }
+    }
+#else
+    (void)cancelled;
+    (void)patience;
+#endif
+    return ec;
+}
+
 bool prepareApkUpdateStage(const fs::path& archive, const ReleaseManifest& manifest,
                            std::string& error) {
     std::error_code ec;
@@ -2604,7 +2628,7 @@ bool UpdateService::prepareStage(const fs::path& archive,
         }
     }
 
-    fs::rename(packageRoot, pendingNew, ec);
+    ec = renameUpdateDirectory(packageRoot, pendingNew, shouldCancel);
     if (ec) {
         error = "cannot prepare staged update: " + ec.message();
         fs::remove_all(extractRoot, ec);
@@ -2620,7 +2644,7 @@ bool UpdateService::prepareStage(const fs::path& archive,
     }
     bool hadPending = fs::exists(pending, ec);
     if (hadPending) {
-        fs::rename(pending, pendingOld, ec);
+        ec = renameUpdateDirectory(pending, pendingOld, shouldCancel);
         if (ec) {
             error = "cannot rotate previous staged update: " + ec.message();
             fs::remove_all(pendingNew, ec);
@@ -2628,7 +2652,7 @@ bool UpdateService::prepareStage(const fs::path& archive,
         }
     }
 
-    fs::rename(pendingNew, pending, ec);
+    ec = renameUpdateDirectory(pendingNew, pending, shouldCancel);
     if (ec) {
         std::error_code restoreError;
         if (hadPending) fs::rename(pendingOld, pending, restoreError);

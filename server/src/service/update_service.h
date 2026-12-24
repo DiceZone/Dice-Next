@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -54,6 +55,13 @@ std::string currentArch();
 bool looksLikeAndroidApk(const std::filesystem::path& path);
 bool prepareApkUpdateStage(const std::filesystem::path& archive,
                            const ReleaseManifest& manifest, std::string& error);
+// Renames a directory. Windows refuses that while another program has any file
+// inside open, as antivirus software does with files that were just extracted,
+// so there it is tried again for up to [patience].
+std::error_code renameUpdateDirectory(const std::filesystem::path& from,
+                                      const std::filesystem::path& to,
+                                      const std::function<bool()>& cancelled = {},
+                                      std::chrono::milliseconds patience = std::chrono::seconds(10));
 
 struct ContainerDetectionInput {
     std::string diceNextMarker;

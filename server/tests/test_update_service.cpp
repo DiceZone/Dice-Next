@@ -409,6 +409,53 @@ TEST(UpdateSchedule, ExplicitScheduleAlsoHoldsLegacyStagedPackage) {
     ASSERT_TRUE(service.status()["scheduledInstallAt"].get<std::int64_t>() > 0);
 }
 
+#if defined(_WIN32)
+namespace {
+// What an antivirus scan does: opens the file without locking anyone out.
+HANDLE openShared(const std::filesystem::path& file) {
+    return CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       nullptr, OPEN_EXISTING, 0, nullptr);
+}
+}  // namespace
+
+TEST(UpdateStage, RenamingADirectoryWaitsUntilItsFilesAreReleased) {
+    DownloadFixture fixture;
+    const auto from = fixture.root / "from", to = fixture.root / "to";
+    writeResponse(from / "app" / "core.exe", "x");
+    HANDLE file = openShared(from / "app" / "core.exe");
+    ASSERT_TRUE(file != INVALID_HANDLE_VALUE);
+    std::error_code ec;
+    std::filesystem::rename(from, to, ec);
+    ASSERT_EQ(ec.value(), static_cast<int>(ERROR_ACCESS_DENIED)); // the failure this works around
+
+    // Gives up in the end, and at once when cancelled.
+    ASSERT_TRUE(static_cast<bool>(renameUpdateDirectory(from, to, {}, std::chrono::milliseconds(250))));
+    auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(static_cast<bool>(renameUpdateDirectory(from, to, [] { return true; })));
+    ASSERT_TRUE(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+    ASSERT_TRUE(std::filesystem::exists(from / "app" / "core.exe"));
+
+    std::thread release([file] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CloseHandle(file);
+    });
+    ec = renameUpdateDirectory(from, to);
+    release.join();
+    ASSERT_FALSE(static_cast<bool>(ec));
+    ASSERT_TRUE(std::filesystem::exists(to / "app" / "core.exe"));
+    ASSERT_FALSE(std::filesystem::exists(from));
+}
+#endif
+
+TEST(UpdateStage, RenamingADirectoryDoesNotWaitForOtherErrors) {
+    DownloadFixture fixture;
+    std::filesystem::create_directories(fixture.root / "from");
+    ASSERT_FALSE(static_cast<bool>(renameUpdateDirectory(fixture.root / "from", fixture.root / "to")));
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(static_cast<bool>(renameUpdateDirectory(fixture.root / "missing", fixture.root / "other")));
+    ASSERT_TRUE(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+}
+
 TEST(UpdateSchedule, VerifiedManagedDownloadHonorsScheduledImmediateAndDownloadOnlyModes) {
     for (const auto* mode : {"scheduled", "immediate", "download"}) {
         ScheduledUpdateFixture fixture;
@@ -463,11 +510,36 @@ TEST(UpdateSchedule, VerifiedManagedDownloadHonorsScheduledImmediateAndDownloadO
         };
         UpdateService service(config, [&] { ++restarts; }, {}, ContainerEnvironment{}, fetch, {}, [] { return 86400 + 19 * 3600; });
         std::string error;
+#if defined(_WIN32)
+        // Another program opens a file as soon as it is extracted and keeps it for a while.
+        std::atomic<bool> opened{false};
+        std::thread scanner([&] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!opened.load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+                try {
+                    for (const auto& entry : std::filesystem::directory_iterator(fixture.root / "updates")) {
+                        if (entry.path().filename().string().rfind("extract-", 0) != 0) continue;
+                        HANDLE file = openShared(entry.path() / "package" / "app" / "dice-next-core.exe");
+                        if (file == INVALID_HANDLE_VALUE) continue;
+                        opened.store(true);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                        CloseHandle(file);
+                        break;
+                    }
+                } catch (const std::filesystem::filesystem_error&) {} // not there yet
+            }
+        });
+        struct Join { std::thread& thread; ~Join() { thread.join(); } } joinScanner{scanner};
+#endif
         ASSERT_TRUE(service.requestCheck(true, error));
         ASSERT_TRUE(waitUntil([&] {
             const auto phase = service.status()["phase"].get<std::string>();
             return phase == "scheduled" || phase == "staged" || phase == "error" || restarts.load() > 0;
         }, std::chrono::seconds(5)));
+#if defined(_WIN32)
+        ASSERT_TRUE(opened.load());
+#endif
         ASSERT_TRUE(service.status()["error"].get<std::string>().empty());
         ASSERT_TRUE(service.status()["pending"].get<bool>());
         ASSERT_EQ(restarts.load(), immediate ? 1 : 0);
