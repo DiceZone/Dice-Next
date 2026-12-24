@@ -4,6 +4,7 @@
 //   · 同步：GET {url}/api/v1/blacklist（增量游标 since=上次 server_time，分页取完）
 //       status=active 且 danger>=阈值 → 并入本地黑名单，reason 统一前缀 "[云黑#<id>]"；
 //       status=revoked（墓碑）→ 仅移除带该前缀的本地条目，绝不动骰主手动拉黑的行；
+//       移除前用 GET {url}/api/v1/check 核对：同一对象另有生效记录时改记那一条，不解除；
 //   · 上报：本地拉黑时（分享开启）POST /api/v1/report，token 复用 heart 绑定 token；
 //       reason 已带 "[云黑#" 前缀的条目**跳过上报**（防止同步下来的记录再回声上云）；
 //   · 失败一律静默退避（下个周期重试），所有出站请求走 curl 分离线程。
@@ -81,6 +82,7 @@ public:
     using AddFn    = std::function<void(int type, int list, const std::string& id, const std::string& reason)>;
     using RemoveFn = std::function<bool(int type, int list, const std::string& id)>;
     using AllFn    = std::function<std::vector<BanlistRow>()>;
+    using GetFn    = std::function<std::string(const std::string& url, int timeoutSec, int& status)>;
 
     static CloudbanService& instance() { static CloudbanService s; return s; }
 
@@ -91,6 +93,9 @@ public:
         banRemove_ = std::move(remove);
         banAll_ = std::move(all);
     }
+
+    /// 替换出站 GET（测试用，默认 httpGetJson）。
+    void setHttpGet(GetFn get) { httpGet_ = std::move(get); }
 
     // ── 配置读取（每次现读 → 热更即生效）────────────────────
     bool enabled() const { return cfg_ && cfg_->get<bool>("dice/cloudban_enabled", false); }
@@ -169,23 +174,15 @@ public:
         const int maxPages = 200;      // 兜底：单轮最多 10 万条
         bool netOk = true;
         bool drained = false;          // 是否真正取完（未取完不推进游标，否则尾部记录永久漏拉）
+        bool unverified = false;       // 有撤销记录没能核对（保留原状且不推进游标，下轮重来）
 
         while (true) {
             std::string u = base + "/api/v1/blacklist?page=" + std::to_string(page)
                           + "&page_size=" + std::to_string(pageSize);
             if (!cursor.empty()) u += "&since=" + urlEncode(cursor);
             int st = 0;
-            std::string body = httpGetJson(u, 20, st);
-            if (st == 429) {
-                // 撞频控：退避后重试同一页（最多两次），仍失败则本轮中止且不推进游标，下轮再来
-                bool recovered = false;
-                for (int retry = 0; retry < 2; ++retry) {
-                    std::this_thread::sleep_for(std::chrono::seconds(6));
-                    st = 0; body = httpGetJson(u, 20, st);
-                    if (st == 200) { recovered = true; break; }
-                }
-                if (!recovered) { netOk = false; r.error = "HTTP 429"; break; }
-            } else if (st != 200) {
+            std::string body = getWithBackoff(u, st);
+            if (st != 200) {   // 本轮中止且不推进游标，下轮再来
                 netOk = false;
                 r.error = st == 0 ? "\xe7\xbd\x91\xe7\xbb\x9c\xe8\xaf\xb7\xe6\xb1\x82\xe5\xa4\xb1\xe8\xb4\xa5" : ("HTTP " + std::to_string(st));   // 网络请求失败
                 break;
@@ -197,13 +194,14 @@ public:
                 total = j.value("total", 0);
                 if (j.contains("entries") && j["entries"].is_array()) {
                     entryCount = (int)j["entries"].size();
-                    for (const auto& e : j["entries"]) applyEntry(e, mind, r);
+                    for (const auto& e : j["entries"]) applyEntry(e, base, mind, r, unverified);
                 }
             } catch (...) { netOk = false; r.error = "\xe5\x93\x8d\xe5\xba\x94\xe8\xa7\xa3\xe6\x9e\x90\xe5\xa4\xb1\xe8\xb4\xa5"; break; }   // 响应解析失败
             if (entryCount < pageSize || page * pageSize >= total) { drained = true; break; }
             if (++page > maxPages) break;   // 未取完但达上限：drained=false，不推进游标（下轮从当前 since 继续）
             std::this_thread::sleep_for(std::chrono::milliseconds(200));   // 页间轻节流，进一步避开频控
         }
+        if (netOk && unverified) { netOk = false; r.error = "部分撤销记录核对失败，下次同步时重试"; }
 
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -309,12 +307,60 @@ private:
     }
     static std::string todayUtc() { return nowUtcIso().substr(0, 10); }
 
-    /// 应用一条同步记录：active → 并入；revoked → 按 "[云黑#id]" 前缀解除。
-    /// 整体 try/catch —— 单条脏数据（字段类型异常等）跳过，不拖垮整轮同步。
-    void applyEntry(const json& e, int mind, SyncResult& r) {
-        try { applyEntryImpl(e, mind, r); } catch (...) {}
+    /// GET 一次；撞频控时退避后重试（最多两次），仍不成功则 status 保持 429。
+    std::string getWithBackoff(const std::string& u, int& status) {
+        status = 0;
+        std::string body = httpGet_(u, 20, status);
+        if (status != 429) return body;
+        for (int retry = 0; retry < 2; ++retry) {
+            std::this_thread::sleep_for(std::chrono::seconds(6));
+            int st = 0;
+            body = httpGet_(u, 20, st);
+            if (st == 200) { status = st; return body; }
+        }
+        return {};
     }
-    void applyEntryImpl(const json& e, int mind, SyncResult& r) {
+
+    /// 本地黑名单里云黑条目的 reason。
+    static std::string banReason(const json& e) {
+        std::string reason = entryPrefix(e.value("id", (long long)0)) + " " + e.value("ban_type", std::string("other"));
+        std::string why = e.value("reason", std::string());
+        if (!why.empty()) reason += " " + why;
+        return reason;
+    }
+
+    enum class Remaining { none, found, unknown };
+
+    /// 某条记录撤销后，查该对象是否还有别的骰娘上报、仍生效且达到门槛的记录（取危险等级最高的一条）。
+    /// 并入时一个对象只记了先到的那条，本地无从得知其余记录，只能向服务端核对。
+    Remaining findRemaining(const std::string& base, const BanlistRow& row, long long revokedId, int mind,
+                            std::string& reason) {
+        int st = 0;
+        const std::string body = getWithBackoff(base + "/api/v1/check?target_type=" + (row.targetType == 1 ? "group" : "user")
+                                                + "&target_id=" + urlEncode(row.targetId), st);
+        // 服务端没有单查接口或不接受这个号码：无从核对，按撤销处理
+        if (st == 400 || st == 404 || st == 422) return Remaining::none;
+        if (st != 200) return Remaining::unknown;
+        try {
+            const json j = json::parse(body);
+            int best = 0;
+            for (const auto& e : j.at("entries")) {
+                const long long id = e.value("id", (long long)0);
+                const int danger = e.value("danger", 2);
+                if (id <= 0 || id == revokedId || danger < mind || danger <= best) continue;
+                best = danger;
+                reason = banReason(e);
+            }
+            return best > 0 ? Remaining::found : Remaining::none;
+        } catch (...) { return Remaining::unknown; }
+    }
+
+    /// 应用一条同步记录：active → 并入；revoked → 按 "[云黑#id]" 前缀解除（另有生效记录则改记那一条）。
+    /// 整体 try/catch —— 单条脏数据（字段类型异常等）跳过，不拖垮整轮同步。
+    void applyEntry(const json& e, const std::string& base, int mind, SyncResult& r, bool& unverified) {
+        try { applyEntryImpl(e, base, mind, r, unverified); } catch (...) {}
+    }
+    void applyEntryImpl(const json& e, const std::string& base, int mind, SyncResult& r, bool& unverified) {
         if (!e.is_object()) return;
         long long id = e.value("id", (long long)0);
         if (id <= 0) return;
@@ -328,17 +374,20 @@ private:
             if (tid.empty()) return;
             int type = (tt == "group") ? 1 : 0;
             if (banHas_(type, 0, tid)) return;   // 已在黑名单（含骰主手动拉的）→ 不重复计数
-            std::string reason = prefix + " " + e.value("ban_type", std::string("other"));
-            std::string why = e.value("reason", std::string());
-            if (!why.empty()) reason += " " + why;
-            banAdd_(type, 0, tid, reason);
+            banAdd_(type, 0, tid, banReason(e));
             ++r.added;
         } else if (status == "revoked") {
             // 墓碑：仅解除 reason 以 "[云黑#<id>]" 开头的行，绝不动无前缀条目。
             for (const auto& row : banAll_()) {
                 if (row.listType != 0) continue;
                 if (row.reason.rfind(prefix, 0) != 0) continue;
-                if (banRemove_(row.targetType, row.listType, row.targetId)) ++r.removed;
+                std::string other;
+                // 已有一次核对失败就不再逐条等超时，其余的一并留到下轮
+                const Remaining rest = unverified ? Remaining::unknown : findRemaining(base, row, id, mind, other);
+                if (rest == Remaining::unknown) { unverified = true; continue; }
+                if (!banRemove_(row.targetType, row.listType, row.targetId)) continue;
+                if (rest == Remaining::found) banAdd_(row.targetType, row.listType, row.targetId, other);
+                else ++r.removed;
             }
         }
     }
@@ -348,6 +397,7 @@ private:
     AddFn banAdd_;
     RemoveFn banRemove_;
     AllFn banAll_;
+    GetFn httpGet_ = httpGetJson;
 
     mutable std::mutex mu_;
     std::atomic<bool> busy_{false};
