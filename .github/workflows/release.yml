@@ -1338,16 +1338,25 @@ jobs:
             artifacts/app-release-selection/app-release-manifest.json
             update-manifest.json
             release-sources.json
+      # DOCS_SYNC_TOKEN: fine-grained token limited to Dice-Next-Doc, Actions write.
+      # Kept apart from the checkout tokens so that its expiry cannot break a release.
       - name: Refresh documentation release feed
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.DICEZONE_CI_TOKEN }}
+          GH_TOKEN: ${{ secrets.DOCS_SYNC_TOKEN }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo '::warning::DICEZONE_CI_TOKEN is unavailable; the documentation schedule will refresh the release feed.'
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::warning::DOCS_SYNC_TOKEN 未配置，文档站更新记录将由定时任务同步。'
             exit 0
           fi
-          gh api --method POST repos/DiceZone/Dice-Next-Doc/dispatches -f event_type=release-published
+          for attempt in 1 2 3; do
+            if gh api --method POST repos/DiceZone/Dice-Next-Doc/actions/workflows/release-feed.yml/dispatches -f ref=main; then
+              echo '已通知文档站同步更新记录。'
+              exit 0
+            fi
+            sleep 10
+          done
+          echo '::warning::通知文档站失败，请检查 DOCS_SYNC_TOKEN 是否过期；更新记录将由定时任务同步。'
 
   mirror:
     name: Sync official download mirror
