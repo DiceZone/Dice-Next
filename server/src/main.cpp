@@ -564,16 +564,6 @@ static int realMain(int argc, char* argv[]) {
             return 1;
         }
     }
-    // ── 3.45. 解析可用的 WebUI 端口（被占用则自动 +1 并写回配置）──
-    if (configLoaded) {
-        int wantPort = configMgr.get<int>("server/port", 18088);
-        uint16_t got = dice::findAvailablePort(static_cast<uint16_t>(wantPort));
-        if (got != wantPort) {
-            DICE_LOG_WARN("WebUI 端口 {} 已被占用，自动改用 {} 并写入配置文件。", wantPort, got);
-            configMgr.set<int>("server/port", static_cast<int>(got));
-            configMgr.save();
-        }
-    }
 
     // ── 4. Open database ─────────────────────────────────────
     dice::crashdiag::setPhase("database");
@@ -625,6 +615,18 @@ static int realMain(int argc, char* argv[]) {
         }
         try { dice::mcp::resetRestoredAccess(configMgr, persistConfigSnapshot); }
         catch (const std::exception& e) { DICE_LOG_ERROR_M("MCP", "备份恢复后的访问保护未完成：{}；本次启动中止。", e.what()); return 1; }
+    }
+
+    // ── 4.45. 解析可用的 WebUI 端口（被占用则自动 +1 并写回配置）──
+    // 放在配置恢复之后：安卓首次启动时 config 目录已存在但为空，配置由上面补建。
+    {
+        int wantPort = configMgr.get<int>("server/port", 18088);
+        uint16_t got = dice::findAvailablePort(static_cast<uint16_t>(wantPort));
+        if (got != wantPort) {
+            DICE_LOG_WARN("WebUI 端口 {} 已被占用，自动改用 {} 并写入配置文件。", wantPort, got);
+            configMgr.set<int>("server/port", static_cast<int>(got));
+            configMgr.save();
+        }
     }
 
     // ── 4.5. Initialize i18n from the validated/recovered config ──
