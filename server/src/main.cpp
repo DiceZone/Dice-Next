@@ -3396,13 +3396,9 @@ static int realMain(int argc, char* argv[]) {
             // Poke is a unique event, never an artificial text keyword.
             if (e.selfId.empty() || e.userId != e.selfId) return;
             if (runLegacyHook("Poke")) return;
-            dice::Message pm;
-            pm.platform = e.platform; pm.adapterId = e.adapterId; pm.selfId = e.selfId;
-            pm.senderId = e.operatorId;
+            auto pm = dice::poke_reply::replyMessage(e);
             pm.senderName = resolveUserNick(e.operatorId, e.groupId);
             const bool pv = e.groupId.empty();
-            pm.type = pv ? dice::MessageType::kPrivate : dice::MessageType::kGroup;
-            pm.targetId = pv ? e.operatorId : e.groupId;
             if (cmdRouter.isGroupDisabled(pm) || !cmdRouter.groupFeatureEnabled(pm, "reply")) return;
 
             const auto definition = dice::poke_reply::definition(ev, i18n.tr(loc, "event.poke"));

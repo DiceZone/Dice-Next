@@ -1,8 +1,30 @@
 #pragma once
 #include "reply_definition.h"
+#include "../../adapter/adapter_interface.h"
 #include "../../config/scoped_settings.h"
 
 namespace dice::poke_reply {
+
+inline Message replyMessage(const BotEvent& e) {
+    Message m;
+    m.platform = e.platform;
+    m.adapterId = e.adapterId;
+    m.selfId = e.selfId;
+    m.senderId = e.operatorId;
+    const bool direct = e.groupId.empty();
+    m.type = direct ? MessageType::kPrivate : MessageType::kGroup;
+    m.targetId = direct ? e.operatorId : e.groupId;
+    if (e.platform == "qq_official" && e.extra.is_object()) {
+        // 官方的戳一戳是一条可被动回复的消息，发起人是事件中的 operator。
+        m.id = e.extra.value("message_id", std::string());
+        m.timestamp = e.timestamp;
+        m.extra = e.extra;
+        const auto actor = e.extra.value("__identity_native_operator", e.operatorId);
+        m.extra["__identity_native_sender"] = actor;
+        if (direct) m.extra["__identity_native_target"] = actor;
+    }
+    return m;
+}
 
 // A closer legacy text/command override must not be shadowed by an inherited
 // new reply definition. Enabled-only overrides still inherit the reply itself.

@@ -2,6 +2,7 @@
 #include "../src/adapter/qq_official_adapter.h"
 #include "../src/adapter/adapter_manager.h"
 #include "../src/service/notice_event_text.h"
+#include "../src/core/reply/poke_reply.h"
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -63,6 +64,62 @@ struct NameFixture {
         return rows.empty() ? PlayerProfileRow{} : rows.front();
     }
 };
+}
+
+TEST(OfficialNames, NudgePreservesSenderAndPassiveReplyWithoutExecutingDisplayText) {
+    NameFixture f;
+    json d = {{"id", "group-message"}, {"group_openid", "group-A"}, {"content", ".r"},
+              {"message_type", 104}, {"author", {{"member_openid", "member"}}},
+              {"nudge", {{"from", {{"member_openid", "member"}, {"username", "小华"}}},
+                         {"to", {{"member_openid", "bot-member"}, {"is_you", true}}}, {"action", "戳一戳"}}}};
+    f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", d, "event-1");
+    f.adapter->dispatchForTest("GROUP_AT_MESSAGE_CREATE", d, "event-2");
+    ASSERT_EQ(f.events.size(), size_t(1));
+    const auto& event = f.events.front();
+    ASSERT_TRUE(event.type == EventType::kPoke);
+    ASSERT_TRUE(!event.selfId.empty() && event.userId == event.selfId);
+    ASSERT_EQ(event.extra.at("operator_name"), "小华");
+    const auto group = poke_reply::replyMessage(event);
+    ASSERT_EQ(group.id, "group-message");
+    ASSERT_EQ(group.senderId, event.operatorId);
+    ASSERT_EQ(group.targetId, event.groupId);
+    ASSERT_EQ(group.extra.at("__identity_native_sender"), "member");
+    ASSERT_EQ(group.extra.at("__identity_native_target"), "group-A");
+    ASSERT_TRUE(group.content.empty() && group.type == MessageType::kGroup);
+
+    d["id"] = "other";
+    d["nudge"]["to"]["is_you"] = false;
+    f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", d);
+    d["nudge"]["to"]["is_you"] = true;
+    d["nudge"]["from"]["member_openid"] = "different";
+    f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", d);
+    d.erase("nudge");
+    f.adapter->dispatchForTest("GROUP_MESSAGE_CREATE", d);
+    ASSERT_EQ(f.events.size(), size_t(1));
+
+    f.adapter->dispatchForTest("C2C_MESSAGE_CREATE", {{"id", "private-message"}, {"message_type", 104},
+        {"nudge", {{"from", {{"user_openid", "friend"}}}, {"to", {{"user_openid", "bot"}}}}}}, "event-3");
+    ASSERT_EQ(f.events.size(), size_t(2));
+    const auto direct = poke_reply::replyMessage(f.events.back());
+    ASSERT_TRUE(direct.type == MessageType::kPrivate);
+    ASSERT_EQ(direct.id, "private-message");
+    ASSERT_EQ(direct.targetId, direct.senderId);
+    ASSERT_EQ(direct.extra.at("__identity_native_target"), "friend");
+    ASSERT_EQ(direct.extra.at("__identity_native_sender"), "friend");
+    ASSERT_TRUE(f.messages.empty());
+
+    std::string path;
+    json sent;
+    f.adapter->setApiTransportForTest([&](drogon::HttpMethod, const std::string& uri, const json& body, IAdapter::ActionCallback cb) {
+        path = uri;
+        sent = body;
+        cb(QQOfficialAdapter::apiResponseForTest(200, {{"id", "sent"}}));
+    });
+    ASSERT_TRUE(f.adapter->sendPanelGroupText(group, "收到", [](json){}));
+    ASSERT_EQ(path, "/v2/groups/group-A/messages");
+    ASSERT_EQ(sent.at("msg_id"), "group-message");
+    ASSERT_EQ(sent.at("msg_seq"), 1);
+    ASSERT_FALSE(sent.contains("event_id"));
 }
 
 TEST(OfficialNames, GroupAndPrivateMessagesPublishActualNames) {

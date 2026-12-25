@@ -614,7 +614,7 @@ public:
         if (!parts.media.empty()) return false;
         markNameActivity();
         const auto plain = trimMediaText(parts.text);
-        sendTextTo(original, plain.empty() ? text : plain, ContentFormat::kPlainText, 0, std::move(cb));
+        sendTextTo(original, plain.empty() ? text : plain, ContentFormat::kPlainText, std::move(cb));
         return true;
     }
 
@@ -1426,9 +1426,14 @@ private:
                 DICE_LOG_ERROR("QQOfficial '{}': {} 回调未知异常", self->name(), path);
             }
         };
-        if (testApi_) { testApi_(method, path, body, std::move(finish)); return; }
-        cb = std::move(finish);
-        catofficial::api::call(method, path, body, token(), std::move(cb), nameRequest ? 10.0 : 0.0, logger());
+        callPlatform(method, path, body, std::move(finish), nameRequest ? 10.0 : 0.0);
+    }
+
+    void callPlatform(drogon::HttpMethod method, const std::string& path, const json& body, ActionCallback cb, double timeout = 0) {
+        if (testApi_) { testApi_(method, path, body, std::move(cb)); return; }
+        const auto connection = currentSession();
+        if (!connection) { cb(apiResult(false, 0, "QQ 官方机器人尚未连接")); return; }
+        connection->call(method, path, body, std::move(cb), timeout);
     }
     catofficial::Logger logger() const {
         return [name = this->name()](catofficial::LogLevel level, const std::string& message) {
@@ -1539,9 +1544,36 @@ private:
         if(!d.is_object())return;
         using catofficial::event::Scene;
         const auto parsed=catofficial::event::parseMessage(t,d,eventId,loginId_,appId_);
-        if(!parsed){ dispatchEvent(t,d,eventId); return; }
+        if(!parsed){ if(!catofficial::event::isMessage(t)) dispatchEvent(t,d,eventId); return; }
         const auto& e=*parsed;
         if(!e.dedupKey.empty()&&!acceptOfficialOnce(e.dedupKey))return;
+        if (e.nudge) {
+            if (!e.nudge->toSelf || !eventCb_) return;
+            BotEvent ev;
+            ev.type = EventType::kPoke;
+            ev.platform = platform();
+            ev.adapterId = id_;
+            ev.timestamp = e.time;
+            // Webhook 可能早于登录资料返回，群成员 OpenID 也可能与登录 ID 不同。
+            ev.selfId = loginId_.empty() ? e.nudge->recipientId : loginId_;
+            ev.userId = ev.selfId;
+            ev.operatorId = e.senderId;
+            std::string name;
+            if (e.scene == Scene::group) {
+                ev.groupId = e.targetId;
+                rememberNameGroup(ev.groupId);
+                names_.rememberGroup(appId_, ev.groupId, e.groupName);
+                name = rememberMember(ev.groupId, e.author);
+            } else {
+                name = rememberAuthor(e.author, false);
+            }
+            ev.extra = {{"event_id", eventId}, {"event_type", t}, {"data", d}, {"message_id", e.id},
+                        {"official_bot_id", appId_}, {"official_bot_uin", displayQQ_}, {"operator_name", name}};
+            if (!e.messageIndex.empty()) ev.extra["message_reference_id"] = e.messageIndex;
+            if (!e.role.empty()) ev.extra["role"] = e.role;
+            eventCb_(ev);
+            return;
+        }
         Message m; m.platform=platform();m.adapterId=id_;m.selfId=loginId_;m.id=e.id;m.timestamp=e.time;
         m.extra={{"event_id",eventId},{"event_type",t},{"official_bot_id",appId_},{"official_bot_uin",displayQQ_}};
         m.senderId=e.senderId;m.targetId=e.targetId;
@@ -1591,6 +1623,8 @@ private:
         using catofficial::event::Scene;
         const auto n=catofficial::event::parseNotice(type,data,eventId,loginId_,appId_);
         if(!n.dedupKey.empty()&&!acceptOfficialOnce(n.dedupKey))return;
+        if (type == "GROUP_DEL_ROBOT") takePassiveEvent(MessageType::kGroup, n.groupId);
+        if (type == "FRIEND_DEL") takePassiveEvent(MessageType::kPrivate, n.userId);
         if(!n.replyTarget.empty())rememberPassiveEvent(n.replyScene==Scene::group?MessageType::kGroup:MessageType::kPrivate,n.replyTarget,eventId);
         BotEvent ev; ev.platform=platform(); ev.adapterId=id_; ev.selfId=loginId_; ev.timestamp=n.time; ev.extra={{"event_id",eventId},{"event_type",type},{"data",data}};
         ev.extra["official_bot_uin"] = displayQQ_;
@@ -1693,12 +1727,6 @@ private:
     // 也可用来私聊回复发送者（须是机器人好友），
     // 与群回复共用次数。暗骰等「群里触发、私聊回结果」的场景因此能走被动回复，不占主动消息额度。
     static constexpr std::time_t kGroupReplyWindowSeconds = 60 * 60;
-    static bool exhaustedReply(const drogon::HttpResponsePtr& response) {
-        if (!response || response->statusCode() < 400 || response->statusCode() >= 500) return false;
-        const auto data = json::parse(response->body(), nullptr, false);
-        const auto code = checkedApiResponse(static_cast<int>(response->statusCode()), data).value("error_code", 0);
-        return code == 40034128 || code == 40034005 || code == 304103;
-    }
     struct GroupSenderMessage { std::string messageId; std::time_t at = 0; };
     void rememberGroupSender(const std::string& user, const std::string& messageId, int64_t timestamp) {
         if (user.empty() || messageId.empty()) return;
@@ -2118,9 +2146,9 @@ private:
 
     /// 富媒体消息发送：拿到 file_info 后 POST /messages (msg_type=7)。
     /// png/jpeg 优先把同条文字放进 content（图文混排）；官方丢掉 content 的类型、
-    /// 或混排被拒时，再拆成图片 + 文字两条。空 content 官方会拒；纯空格会显示成「0」。
+    /// 在请求前拆成图片和文字两条。发送失败后不再补发，避免重复投递。
     void sendFileInfoTo(const Message& m, const std::string& target, const std::string& fileInfo,
-                        int fileType, bool allowMixed = true, std::string eventId = {}) {
+                        int fileType) {
         OutboundScope logScope(m.logOutput, m.logPart, m.logParts);
         auto outgoing = OutboundAttempt::prepare("QQ 官方「" + this->name() + "」", (m.type == MessageType::kPrivate ? "私聊 " : "群 ") + m.targetId,
             m.logMediaSummary.empty() ? "[富媒体消息]" : m.logMediaSummary);
@@ -2132,8 +2160,8 @@ private:
         if (token().empty()) { lastError_ = "QQ 官方机器人尚未取得 AccessToken"; outgoing.failed(lastError_); sendCaptionFallback(m, lastError_); return; }
         const bool priv = m.type == MessageType::kPrivate;
         const std::string msgPath = (priv ? "/v2/users/" : "/v2/groups/") + target + "/messages";
-        const bool tryMix = allowMixed && canMixCaption(fileType);
-        if (!tryMix && allowMixed && hasSplitCaption(m))
+        const bool tryMix = canMixCaption(fileType);
+        if (!tryMix && hasSplitCaption(m))
             DICE_LOG_INFO("QQOfficial '{}': 该文件类型不支持图文混排，改为图文分离发送", this->name());
         json body = {{"content", tryMix ? mixedMediaContent(m) : std::string(kMediaPlaceholder)},
                      {"msg_type", 7}, {"media", {{"file_info", fileInfo}}}};
@@ -2144,39 +2172,21 @@ private:
             body["msg_seq"] = seq;
         }
         else {
-            if (eventId.empty()) eventId = takePassiveEvent(m.type, target);
+            const auto eventId = takePassiveEvent(m.type, target);
             if (!eventId.empty()) body["event_id"] = eventId;
         }
-        auto r2 = drogon::HttpRequest::newHttpRequest();
-        r2->setMethod(drogon::Post); r2->setPath(msgPath);
-        r2->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-        r2->addHeader("Host", "api.bot.qq.com");
-        r2->addHeader("Authorization", "QQBot " + token());
-        r2->setBody(body.dump());
-        auto self = shared_from_this();
         outgoing.submitted();
-        catofficial::api::httpsSend(catofficial::api::kHost, r2, [self, m, target, fileInfo, fileType, tryMix, eventId, msgPath, outgoing](drogon::ReqResult rr2, const drogon::HttpResponsePtr& resp2) {
+        callPlatform(drogon::Post, msgPath, body, [self = shared_from_this(), m, tryMix, outgoing](json result) {
             self->safeMediaStep("发送富媒体消息回调", [&] {
-                if (rr2 != drogon::ReqResult::Ok || !resp2 || resp2->statusCode() >= 300) {
+                if (!result.value("ok", false)) {
                     self->lastError_ = "QQ 官方富媒体消息发送失败";
-                    outgoing.failed(fmt::format("平台请求未成功：HTTP {}；{}", resp2 ? static_cast<int>(resp2->statusCode()) : 0,
-                        resp2 ? std::string(resp2->body()) : drogon::to_string(rr2)));
-                    DICE_LOG_DEBUG("QQOfficial '{}': POST {} failed: HTTP {} {}", self->name(), msgPath,
-                                  resp2 ? static_cast<int>(resp2->statusCode()) : 0, resp2 ? std::string(resp2->body()) : std::string("网络请求未完成"));
-                    if (m.type == MessageType::kGroup && !m.id.empty() && exhaustedReply(resp2)) {
+                    outgoing.failed(result.value("message", self->lastError_));
+                    if (m.type == MessageType::kGroup && !m.id.empty()
+                        && catofficial::api::exhaustedReply(result.value("error_code", int64_t(0))))
                         self->passive_.exhaustGroup(m.id);
-                        return;
-                    }
-                    if (tryMix && hasSplitCaption(m)) {
-                        DICE_LOG_WARN("QQOfficial '{}': 图文混排失败，改为图文分离发送", self->name());
-                        self->sendFileInfoTo(m, target, fileInfo, fileType, false, eventId);
-                        return;
-                    }
-                    self->sendCaptionFallback(m, "富媒体消息发送失败");
                     return;
                 }
-                const auto response = json::parse(resp2->body(), nullptr, false);
-                outgoing.accepted(response.is_object() ? logJsonId(response, "id") : "");
+                outgoing.accepted(qqprotocol::text(qqprotocol::object(result, "data"), "id"));
                 if (!tryMix) self->sendSplitCaption(m);
             });
         });
@@ -2342,10 +2352,6 @@ private:
     void sendMixedMarkdownOrMedia(Message m, MediaItem item) {
         m.mediaCaption = item.caption;
         if (!m.extra.is_object()) m.extra = json::object();
-        m.extra["__qq_mix_md_fallback"] = true;
-        m.extra["__qq_mix_kind"] = item.kind;
-        m.extra["__qq_mix_ref"] = item.ref;
-        m.extra["__qq_mix_name"] = item.name;
         m.extra["__qq_force_markdown"] = true;
         ensureMaterialUrl(item, [self = shared_from_this(), m, item](std::string url) mutable {
             self->safeMediaStep("素材混排发送", [&] {
@@ -2359,21 +2365,6 @@ private:
                 self->sendTextTo(m, mixedMarkdownBody(item.caption, url), ContentFormat::kMarkdown);
             });
         });
-    }
-
-    void fallbackMixedMarkdown(Message m) {
-        MediaItem item;
-        if (m.extra.is_object()) {
-            item.kind = qqprotocol::integer(m.extra, "__qq_mix_kind", 1);
-            item.ref = qqprotocol::text(m.extra, "__qq_mix_ref");
-            item.name = qqprotocol::text(m.extra, "__qq_mix_name");
-            m.extra.erase("__qq_mix_md_fallback");
-            m.extra.erase("__qq_force_markdown");
-            m.extra.erase("__qq_native_media");
-        }
-        item.caption = m.mediaCaption;
-        DICE_LOG_WARN("QQOfficial '{}': Markdown 图文混排被拒，改为 msg_type=7", this->name());
-        sendMediaTo(m, item);
     }
 
     /// 富媒体入口：远程 URL 直传，本地文件走分片上传。
@@ -2474,9 +2465,9 @@ public:
     }
 private:
     /// QQ 官方机器人支持 Markdown，但它仍受机器人后台能力开关约束。卡片模式
-    /// 下优先以 Markdown 发送；收到明确 HTTP 拒绝后自动用传统文本重试一次。
+    /// 下优先以 Markdown 发送，明确的格式拒绝只影响后续消息。
     void sendTextTo(const Message& m, const std::string& text, ContentFormat format,
-                    int fallbackLevel = 0, ActionCallback panel = {}) {
+                    ActionCallback panel = {}) {
         OutboundScope logScope(m.logOutput, m.logPart, m.logParts);
         const std::string destination = (m.type == MessageType::kPrivate ? "私聊 " : m.type == MessageType::kChannel ? "频道 " : "群 ") + m.targetId;
         if (token().empty() && !(panel && testApi_)) {
@@ -2498,13 +2489,12 @@ private:
 
         // Only explicit Markdown is rich text. Card mode can place literal text
         // in a Markdown container, but escapes it first so punctuation survives.
-        json body = textPayload(m, text, format, fallbackLevel);
+        json body = textPayload(m, text, format);
         const bool useMarkdown = body.contains("markdown");
         std::string replyId = m.id;
         bool viaGroup = false;
         int seq = 0;
-        if (replyId.empty() && m.type == MessageType::kPrivate
-            && !(m.extra.is_object() && m.extra.value("__qq_group_private_retry", false))) {
+        if (replyId.empty() && m.type == MessageType::kPrivate) {
             replyId = groupMessageForPrivateReply(target, seq);
             viaGroup = !replyId.empty();
         }
@@ -2522,82 +2512,42 @@ private:
             const auto eventId = takePassiveEvent(m.type, target);
             if (!eventId.empty()) body["event_id"] = eventId;
         }
+        // 只允许会话层用完全相同的消息体重试。平台拒绝时不换序号、不改成主动消息。
+        auto finish = [self = shared_from_this(), useMarkdown, replyId, groupReply = viaGroup || m.type == MessageType::kGroup]
+                      (const json& result) {
+            if (result.value("ok", false)) {
+                if (useMarkdown) self->markdownRejectStreak_.store(0);
+                return;
+            }
+            const auto code = result.value("error_code", int64_t(0));
+            if (groupReply && !replyId.empty() && catofficial::api::exhaustedReply(code))
+                self->passive_.exhaustGroup(replyId);
+            // 真正的格式或模板权限问题才影响后续消息，不将限流或拒收误判为 Markdown 故障。
+            if (useMarkdown && ((code >= 40034007 && code <= 40034013) || code == 40034124
+                || code == 40034127 || (code >= 304036 && code <= 304040))
+                && self->markdownRejectStreak_.fetch_add(1) + 1 >= kMarkdownRejectThreshold) {
+                self->markdownDisabledUntil_.store(static_cast<int64_t>(std::time(nullptr)) + kMarkdownCooldownSeconds);
+                self->markdownRejectStreak_.store(0);
+                DICE_LOG_WARN_M("消息", "QQ 官方「{}」连续拒绝 Markdown，未来 10 分钟使用预渲染纯文本。", self->name());
+            }
+        };
         if (panel) {
-            officialApi(drogon::Post, path, body,
-                [self = shared_from_this(), m, text, format, useMarkdown, panel = std::move(panel)](json result) mutable {
-                    const auto status = result.value("httpStatus", 0);
-                    const auto code = result.value("error_code", 0);
-                    if (!m.id.empty() && (code == 40034128 || code == 40034005 || code == 304103))
-                        self->passive_.exhaustGroup(m.id);
-                    else if (useMarkdown && (status == 400 || status == 403 || status == 422)) {
-                        self->sendTextTo(m, text, format, 2, std::move(panel));
-                        return;
-                    }
-                    panel(std::move(result));
-                });
+            officialApi(drogon::Post, path, body, [finish, panel = std::move(panel)](json result) mutable {
+                finish(result);
+                panel(std::move(result));
+            });
             return;
         }
         const auto actual = useMarkdown ? body["markdown"].value("content", body["markdown"].dump()) : body.value("content", std::string());
         auto outgoing = OutboundAttempt::prepare("QQ 官方「" + this->name() + "」", destination, actual);
-
-        auto request = drogon::HttpRequest::newHttpRequest();
-        request->setMethod(drogon::Post); request->setPath(path);
-        request->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-        request->addHeader("Host", "api.bot.qq.com");
-        request->addHeader("Authorization", "QQBot " + token());
-        request->setBody(dumpJsonUtf8Safe(body));
         outgoing.submitted();
-        catofficial::api::httpsSend(catofficial::api::kHost, request, [self = shared_from_this(), path, message = m, text, format, useMarkdown, fallbackLevel, outgoing, viaGroup, replyId](drogon::ReqResult result, const drogon::HttpResponsePtr& response) {
-            const bool httpRejected = response && response->statusCode() >= 300;
-            if ((viaGroup || message.type == MessageType::kGroup) && !replyId.empty() && exhaustedReply(response)) {
-                self->passive_.exhaustGroup(replyId);
-                if (!viaGroup) { outgoing.failed("群消息被动回复已过期或额度已用尽"); return; }
-            }
-            if (viaGroup && response && (response->statusCode() == 400 || response->statusCode() == 403)) {
-                // 借用群消息私聊要求对方是机器人好友；被拒时改按主动消息再发一次。
-                Message retry = message;
-                if (!retry.extra.is_object()) retry.extra = json::object();
-                retry.extra["__qq_group_private_retry"] = true;
-                self->sendTextTo(retry, text, format, fallbackLevel);
-                return;
-            }
-            if (useMarkdown && !httpRejected && result == drogon::ReqResult::Ok && response)
-                self->markdownRejectStreak_.store(0);
-            // Only explicit validation/permission rejection is safe to retry.
-            // Timeouts/5xx may already have delivered the message; don't duplicate it.
-            const bool rejectedFormat = response && (response->statusCode() == 400
-                || response->statusCode() == 403 || response->statusCode() == 422);
-            if (useMarkdown && rejectedFormat) {
-                if (message.extra.is_object() && message.extra.value("__qq_mix_md_fallback", false)) {
-                    self->fallbackMixedMarkdown(message);
-                    return;
-                }
-                if (fallbackLevel == 0 && ((message.qqRichReply && self->richStyle_ != "off")
-                    || qq_sn::styled(message.snBanner, message.snBannerStyle))) {
-                    DICE_LOG_WARN_M("消息", "QQ 官方「{}」富文本请求被拒绝，移除公式与交互后重试。{}", self->name(), outgoing.suffix());
-                    self->sendTextTo(message, text, format, 1); // Drop TeX/interaction first, preserve the card.
-                    return;
-                }
-                const int streak = self->markdownRejectStreak_.fetch_add(1) + 1;
-                if (streak >= kMarkdownRejectThreshold) {
-                    self->markdownDisabledUntil_.store(
-                        static_cast<int64_t>(std::time(nullptr)) + kMarkdownCooldownSeconds);
-                    self->markdownRejectStreak_.store(0);
-                    DICE_LOG_WARN_M("消息", "QQ 官方「{}」连续 {} 次拒绝 Markdown／卡片，未来 10 分钟使用预渲染纯文本。{}", self->name(), streak, outgoing.suffix());
-                } else {
-                    DICE_LOG_WARN_M("消息", "QQ 官方「{}」拒绝 Markdown／卡片，本次改用纯文本重试。{}", self->name(), outgoing.suffix());
-                }
-                self->sendTextTo(message, text, format, 2);
-                return;
-            }
-            if (result != drogon::ReqResult::Ok || !response || httpRejected) {
-                std::string detail = "网络请求未完成";
-                if (response) { const auto responseBody = response->body(); detail.assign(responseBody.data(), responseBody.size()); }
+        callPlatform(drogon::Post, path, body, [self = shared_from_this(), finish, outgoing](json result) {
+            finish(result);
+            if (!result.value("ok", false)) {
                 self->lastError_ = "QQ 官方消息发送失败";
-                outgoing.failed(fmt::format("平台请求未成功：{}；{}", response ? std::to_string(static_cast<int>(response->statusCode())) : drogon::to_string(result), detail));
+                outgoing.failed(result.value("message", self->lastError_));
             } else {
-                const auto resultBody = json::parse(response->body(), nullptr, false);
-                outgoing.accepted(resultBody.is_object() ? logJsonId(resultBody, "id") : "");
+                outgoing.accepted(qqprotocol::text(qqprotocol::object(result, "data"), "id"));
             }
         });
     }

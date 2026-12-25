@@ -507,6 +507,56 @@ TEST(OfficialProtocol, BorrowedGroupRepliesUseEventTimeAndNeverSwitchSenders) {
     ASSERT_TRUE(f.adapter->reservePrivateReplyForTest("sender",seq).empty());
 }
 
+TEST(OfficialProtocol, SuggestionsOnlyReachValidDirectMessagesAndFinalStreamParts) {
+    OfficialProtocolFixture f;
+    const auto prompts = json::array({json{{"text",".r"}},json{{"text","继续"}},json{{"text","一二三四五六七八九十一二三四五六七八九十"}}});
+    for (int type : {0, 2}) {
+        json body{{"msg_type",type},{"suggest_prompt",prompts}};
+        if (type == 0) body["content"] = "hello"; else body["markdown"] = {{"content","hi"}};
+        f.call("qq_send_message", {{"userOpenId","u"},{"body",body}});
+        ASSERT_TRUE(f.result.value("ok",false));
+        ASSERT_EQ(f.requests.back().body,body);
+        f.call("qq_send_message", {{"groupId","g"},{"body",body}});
+        ASSERT_FALSE(f.result.value("ok",true));
+    }
+    for (int state : {1, 10, 11, 20}) {
+        json body{{"input_state",state},{"content_raw",""},{"index",2},{"stream_msg_id","stream"},{"suggest_prompt",prompts}};
+        f.call("qq_stream_message", {{"userOpenId","u"},{"body",body}});
+        ASSERT_EQ(f.result.value("ok",false), state == 20);
+        if (state == 20) ASSERT_EQ(f.requests.back().body, body);
+    }
+    json tooMany = prompts;
+    tooMany.push_back({{"text","four"}});
+    for (const auto& bad : {json("a"), json::array(), tooMany, json::array({json{{"text","  "}}}),
+                            json::array({json{{"text",123}}}), json::array({json{{"text","一二三四五六七八九十一二三四五六七八九十多"}}})}) {
+        f.call("qq_send_message", {{"userOpenId","u"},{"body",{{"content","hi"},{"suggest_prompt",bad}}}});
+        ASSERT_FALSE(f.result.value("ok",true));
+    }
+    f.call("qq_send_message", {{"userOpenId","u"},{"body",{{"msg_type",7},{"suggest_prompt",prompts}}}});
+    ASSERT_FALSE(f.result.value("ok",true));
+    ASSERT_EQ(f.requests.size(),size_t(3));
+}
+
+TEST(OfficialProtocol, ScopeChangeCanBeUsedOnlyOnceAndOnlyInItsGroup) {
+    OfficialProtocolFixture f;
+    const json data{{"group_openid","g"},{"recv_msg_setting","mention_and_context"}};
+    f.adapter->dispatchForTest("GROUP_BOT_RECV_SCOPE_CHANGE",data,"scope");
+    Message m; m.type = MessageType::kGroup; m.platform = "qq_official";
+    auto send = [&](const std::string& group) {
+        m.targetId = group;
+        f.adapter->sendPanelGroupText(m, "hi", [](json){});
+        return f.requests.back().body;
+    };
+    ASSERT_FALSE(send("other").contains("event_id"));
+    ASSERT_EQ(send("g").value("event_id",std::string()),"scope");
+    f.adapter->dispatchForTest("GROUP_BOT_RECV_SCOPE_CHANGE",data,"scope");
+    f.adapter->dispatchForTest("GROUP_MSG_RECEIVE",data,"retired");
+    ASSERT_FALSE(send("g").contains("event_id"));
+    f.adapter->dispatchForTest("GROUP_BOT_RECV_SCOPE_CHANGE",data,"new-scope");
+    f.adapter->dispatchForTest("GROUP_DEL_ROBOT",data,"removed");
+    ASSERT_FALSE(send("g").contains("event_id"));
+}
+
 TEST(OfficialProtocol, PanelTextWaitsForQQMessageIdAndReportsRejection) {
     OfficialProtocolFixture f;
     Message original;

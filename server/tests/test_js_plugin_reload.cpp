@@ -520,6 +520,19 @@ seal.ext.register(ext);
         const auto pokeState = manager.evalString("globalThis.__lastEvent");
         ASSERT_TRUE(pokeState && *pokeState == "poke:QQ-Group:g:QQ:u:QQ:bot:false");
 
+        poke.platform = "qq_official";
+        poke.selfId = poke.userId;
+        poke.extra = {{"official_bot_uin", "9988"}, {"__identity_native_operator", "actor"},
+                      {"__identity_native_target", "room"}};
+        manager.handleEvent(poke);
+        const auto officialGroup = manager.evalString("globalThis.__lastEvent");
+        ASSERT_TRUE(officialGroup && *officialGroup == "poke:OpenQQ-Group:9988-room:OpenQQ:9988-actor:OpenQQ:9988:false");
+        poke.groupId.clear();
+        poke.extra.erase("__identity_native_target");
+        manager.handleEvent(poke);
+        const auto officialDirect = manager.evalString("globalThis.__lastEvent");
+        ASSERT_TRUE(officialDirect && *officialDirect == "poke::OpenQQ:9988-actor:OpenQQ:9988:true");
+
         BotEvent leave;
         leave.type = EventType::kGroupDecrease; leave.platform = "onebot"; leave.groupId = "g";
         leave.userId = "kicked"; leave.operatorId = "admin";
