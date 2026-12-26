@@ -27,6 +27,7 @@ struct KickDecision {
     bool banOperator = false;
     bool banInviter = false;
     bool clearCleanupExempt = false;
+    bool logOnly = false;
 };
 
 struct MuteDecision {
@@ -39,6 +40,11 @@ struct MuteDecision {
 enum class KickSubject { None, Self, OtherDice };
 
 enum class CleanupLeave { Idle, BlackMember, BlackAdmin, Oversize };
+
+// 只限制群事件触发的自动拉黑。手动管理黑名单不受此限制。
+inline bool allowsAutoBlacklist(const BotEvent& event) {
+    return event.platform == "onebot_v11" || event.platform == "milky";
+}
 
 inline KickSubject kickSubject(const BotEvent& observed, bool kickedUserIsDiceBot) {
     if (observed.type != EventType::kGroupDecrease) return KickSubject::None;
@@ -88,6 +94,12 @@ inline KickDecision decideKick(const BotEvent& observed, KickSubject subject,
                                const Flags& flags, const Parties& parties) {
     KickDecision out;
     if (!flags.listen || subject == KickSubject::None) return out;
+    // 目击时 .bot 名单不能证明是普通账号，官机和身份不明的骰娘只记录。
+    if (!allowsAutoBlacklist(observed) ||
+        (subject == KickSubject::OtherDice && observed.memberIsRobot != false)) {
+        out.logOnly = true;
+        return out;
+    }
     if (parties.groupExempt) return out;
     if (!notice::namesAnotherOperator(observed)) return out;
     if (parties.operatorExempt) return out;
@@ -106,6 +118,8 @@ inline MuteDecision decideMute(const BotEvent& event, bool targetIsSelf,
     if (parties.operatorExempt) return out;
     out.leaveGroup = true;
     out.clearCleanupExempt = true;
+    // 被禁言后的退群行为独立于自动拉黑。
+    if (!allowsAutoBlacklist(event)) return out;
     out.banOperator = !parties.operatorIsDiceBot;
     out.banInviter = flags.banInviter && !parties.inviterExempt;
     return out;

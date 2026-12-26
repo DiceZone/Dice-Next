@@ -3370,11 +3370,22 @@ static int realMain(int argc, char* argv[]) {
                 cmdRouter.notifyMasters(dice::notice::groupDeparture(observed, groupNameForNotice(observed.groupId),
                     resolveUserNick(observed.operatorId, observed.groupId), intent), observed.adapterId);
             }
-            const auto kickWho = dice::legacy_punish::kickSubject(observed, cmdRouter.isDiceBot(observed.userId));
-            if (diceFlag("listen_group_kick", false) && kickWho != dice::legacy_punish::KickSubject::None
-                && !runLegacyHook("GroupKicked")) {
-                cmdRouter.enforceLegacyKickPunish(observed, true,
-                    kickWho == dice::legacy_punish::KickSubject::Self && diceFlag("kicked_ban_inviter", false));
+            if (diceFlag("listen_group_kick", false) && dice::notice::reportedAsKick(observed.subType)) {
+                using dice::legacy_punish::KickSubject;
+                const auto subject = dice::legacy_punish::kickSubject(observed, cmdRouter.isDiceBot(observed.userId));
+                if (subject != KickSubject::None && !runLegacyHook("GroupKicked")) {
+                    // 从其他账号目击本机的官骰时，只匹配真实 QQ 号，不能把 AppID 或 OpenID 当作 QQ 号。
+                    if (subject == KickSubject::OtherDice && dice::legacy_punish::allowsAutoBlacklist(observed)) {
+                        for (const auto& other : adapterMgr.allAdapters()) {
+                            auto official = std::dynamic_pointer_cast<dice::QQOfficialAdapter>(other);
+                            if (official && official->displayQQ() == observed.userId) {
+                                observed.memberIsRobot = true;
+                                break;
+                            }
+                        }
+                    }
+                    cmdRouter.enforceLegacyKickPunish(observed, subject, diceFlag("kicked_ban_inviter", false));
+                }
             }
         } else if (e.type == ET::kGroupBan) {
             const bool whole = e.userId == "0" || e.subType == "whole_ban" || e.subType == "whole_lift_ban";

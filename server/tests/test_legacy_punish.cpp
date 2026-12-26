@@ -1,4 +1,5 @@
 #include "test_framework.h"
+#include "adapter/onebot_member_snapshot.h"
 #include "service/legacy_punish.h"
 #include "common/auto_cleanup.h"
 #include "service/notice_event_text.h"
@@ -21,6 +22,7 @@ dice::BotEvent muteEvent() {
     dice::BotEvent event;
     event.type = dice::EventType::kGroupBan;
     event.subType = "ban";
+    event.platform = "onebot_v11";
     event.groupId = "90001";
     event.selfId = "10001";
     event.userId = "10001";
@@ -94,21 +96,130 @@ TEST(LegacyPunish, InviterChainOnlyForSelfKickWhenEnabled) {
     const auto self = decideKick(kickEvent(), KickSubject::Self, flags, parties);
     ASSERT_TRUE(self.banOperator);
     ASSERT_TRUE(self.banInviter);
-    const auto witness = decideKick(kickEvent(), KickSubject::OtherDice, flags, parties);
+    auto other = kickEvent();
+    other.userId = "40004";
+    other.subType = "kick";
+    other.memberIsRobot = false;
+    const auto witness = decideKick(other, kickSubject(other, true), flags, parties);
     ASSERT_TRUE(witness.banOperator);
     ASSERT_FALSE(witness.banInviter);
     parties.inviterExempt = true;
     ASSERT_FALSE(decideKick(kickEvent(), KickSubject::Self, flags, parties).banInviter);
 }
 
-TEST(LegacyPunish, OtherDiceKickCanBanOperator) {
+TEST(LegacyPunish, OtherPlatformsNeverAutoBlacklistOnRemovalWitnessOrMute) {
+    using namespace dice::legacy_punish;
+    const Flags flags{true, true};
+    Parties parties = ordinary();
+    parties.inviterExempt = false;
+    for (const auto* platform : {"qq_official", "discord", "kook", "unknown", ""}) {
+        auto event = kickEvent();
+        event.platform = platform;
+        event.subType = "removed";
+        for (const auto subject : {KickSubject::Self, KickSubject::OtherDice}) {
+            if (subject == KickSubject::OtherDice) {
+                event.userId = "40004";
+                event.subType = "kick";
+            }
+            ASSERT_TRUE(kickSubject(event, true) == subject);
+            for (const auto flag : {std::optional<bool>{}, std::optional<bool>{true}, std::optional<bool>{false}}) {
+                event.memberIsRobot = flag;
+                const auto decision = decideKick(event, subject, flags, parties);
+                ASSERT_TRUE(decision.logOnly);
+                ASSERT_FALSE(decision.banOperator);
+                ASSERT_FALSE(decision.banInviter);
+                ASSERT_FALSE(decision.clearCleanupExempt);
+            }
+        }
+        auto mute = muteEvent();
+        mute.platform = platform;
+        const auto muted = decideMute(mute, true, flags, parties);
+        ASSERT_FALSE(muted.banOperator);
+        ASSERT_FALSE(muted.banInviter);
+        ASSERT_TRUE(muted.leaveGroup);
+    }
+}
+
+TEST(LegacyPunish, OneBotAndMilkyStillApplyConfiguredSelfPenalties) {
+    using namespace dice::legacy_punish;
+    Parties parties = ordinary();
+    parties.inviterExempt = false;
+    for (const auto* platform : {"onebot_v11", "milky"}) {
+        auto kick = kickEvent();
+        kick.platform = platform;
+        auto mute = muteEvent();
+        mute.platform = platform;
+        for (const bool enabled : {false, true}) {
+            const Flags flags{enabled, true};
+            const auto kicked = decideKick(kick, kickSubject(kick, false), flags, parties);
+            const auto muted = decideMute(mute, true, flags, parties);
+            ASSERT_EQ(kicked.banOperator, enabled);
+            ASSERT_EQ(kicked.banInviter, enabled);
+            ASSERT_EQ(muted.banOperator, enabled);
+            ASSERT_EQ(muted.banInviter, enabled);
+        }
+    }
+}
+
+TEST(LegacyPunish, OnlyConfirmedOrdinaryQQAccountTriggersWitnessBan) {
     using namespace dice::legacy_punish;
     auto event = kickEvent();
     event.userId = "40004";
+    event.subType = "kick";
     ASSERT_TRUE(kickSubject(event, true) == KickSubject::OtherDice);
-    const auto decision = decideKick(event, KickSubject::OtherDice, on(), ordinary());
-    ASSERT_TRUE(decision.banOperator);
-    ASSERT_TRUE(decision.clearCleanupExempt);
+    ASSERT_TRUE(kickSubject(event, false) == KickSubject::None);
+    for (const auto* platform : {"onebot_v11", "milky"}) {
+        event.platform = platform;
+        for (const auto flag : {std::optional<bool>{}, std::optional<bool>{true}}) {
+            event.memberIsRobot = flag;
+            const auto skipped = decideKick(event, kickSubject(event, true), {true, true}, ordinary());
+            ASSERT_TRUE(skipped.logOnly);
+            ASSERT_FALSE(skipped.banOperator);
+            ASSERT_FALSE(skipped.banInviter);
+            ASSERT_FALSE(skipped.clearCleanupExempt);
+        }
+        event.memberIsRobot = false;
+        const auto decision = decideKick(event, kickSubject(event, true), on(), ordinary());
+        ASSERT_TRUE(decision.banOperator);
+        ASSERT_TRUE(decision.clearCleanupExempt);
+        ASSERT_FALSE(decision.logOnly);
+    }
+    event = kickEvent();
+    event.memberIsRobot = true;
+    ASSERT_TRUE(decideKick(event, kickSubject(event, true), on(), ordinary()).banOperator);
+}
+
+TEST(LegacyPunish, QQRobotSnapshotIsScopedToOneGroupAndMembership) {
+    using namespace dice::onebot_members;
+    using nlohmann::json;
+    std::map<std::string, Snapshot> members;
+    members["901"] = snapshot(json::array({
+        {{"user_id", 42}, {"is_robot", true}}, {{"user_id", "43"}, {"is_robot", false}},
+        {{"user_id", 44}, {"is_robot", "false"}}, {{"user_id", 45}, {"group_id", 902}, {"is_robot", false}}
+    }), "901");
+    members["901"].remember("42", {{"nickname", "renamed"}}, "901");
+    ASSERT_FALSE(membershipRobotFlag(members, "902", "42", {}, false).has_value());
+    ASSERT_TRUE(membershipRobotFlag(members, "901", "42", {}, false) == true);
+    ASSERT_FALSE(membershipRobotFlag(members, "901", "42", {}, false).has_value());
+    ASSERT_TRUE(membershipRobotFlag(members, "901", "43", {}, false) == false);
+    ASSERT_FALSE(membershipRobotFlag(members, "901", "44", {}, false).has_value());
+    ASSERT_FALSE(membershipRobotFlag(members, "901", "45", {}, false).has_value());
+    members["901"].remember("42", {{"user_id", 42}, {"is_robot", false}}, "901");
+    membershipRobotFlag(members, "901", "42", {}, true);
+    ASSERT_FALSE(membershipRobotFlag(members, "901", "42", {}, false).has_value());
+}
+
+TEST(LegacyPunish, QQWitnessUsesTargetNotOperatorOrReceivingBot) {
+    using namespace dice::onebot_members;
+    using nlohmann::json;
+    std::map<std::string, Snapshot> members;
+    json notice = {{"user_id", 42}, {"operator_id", 99}, {"official_bot_uin", "10001"},
+                   {"member", {{"user_id", 99}, {"is_robot", false}}}};
+    ASSERT_FALSE(membershipRobotFlag(members, "901", "42", notice, false).has_value());
+    notice["member"]["user_id"] = 42;
+    ASSERT_TRUE(membershipRobotFlag(members, "901", "42", notice, false) == false);
+    members["901"].remember("42", {{"is_robot", true}}, "901");
+    ASSERT_TRUE(membershipRobotFlag(members, "901", "42", notice, false) == true);
 }
 
 TEST(LegacyPunish, MuteSelfLeavesAndBansNamedOperator) {

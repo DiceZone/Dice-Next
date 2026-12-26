@@ -6371,20 +6371,30 @@ public:
         std::string kind = classifyDiceBanner(msg.content);
         if (kind.empty()) kind = classifyDiceBanner(msg.rawContent);
         if (kind.empty()) kind = classifyDiceBanner(msg.displayContent);
-        if (kind.empty() || isDiceBot(msg.senderId)) return;
+        if (kind.empty()) return;
+        const bool known = isDiceBot(msg.senderId);
         // 横幅须紧跟在一次真实 .bot 探测之后（默认 2 秒内）才登记，否则有人把
         // 骰娘的 .bot 回执复制粘贴出来也会被误识别为骰娘。
         {
             std::lock_guard<std::mutex> lk(botProbeMu_);
             auto it = lastBotProbe_.find(msg.platform + ":" + msg.targetId);
             if (it == lastBotProbe_.end() || nowEpoch() - it->second > diceBotProbeWindow()) {
+                if (known) return;
                 DICE_LOG_INFO("骰娘探测：账号 {} 的横幅未紧跟 .bot 探测（{}），忽略",
                               msg.senderId, kind);
                 return;
             }
         }
-        banlistAdd(0, 2, msg.senderId, kind);
-        DICE_LOG_INFO("骰娘探测：账号 {} 识别为 {}（已登记骰娘名单）", msg.senderId, kind);
+        if (!known) {
+            banlistAdd(0, 2, msg.senderId, kind);
+            DICE_LOG_INFO("骰娘探测：账号 {} 识别为 {}（已登记骰娘名单）", msg.senderId, kind);
+        }
+        // 只在有效的 .bot 回执时预取该成员资料。复用适配器的异步查询和限频，离群时不再请求。
+        if (msg.platform == "onebot_v11" && diceSettingsFor(msg).value("listen_group_kick", false)) {
+            if (const auto adapter = adapters_.getAdapter(msg.adapterId);
+                adapter && adapter->canQueryMemberRole(msg.targetId, msg.senderId))
+                adapter->refreshMemberRole(msg.targetId, msg.senderId);
+        }
     }
 
     /// Read a group setting by explicit platform+group (for event handlers that
@@ -8014,19 +8024,26 @@ public:
         return true;
     }
 
-    void enforceLegacyKickPunish(const BotEvent& observed, bool listen, bool banInviter) {
+    void enforceLegacyKickPunish(const BotEvent& observed, legacy_punish::KickSubject subject, bool banInviter) {
         using namespace dice::legacy_punish;
-        const auto subject = kickSubject(observed, isDiceBot(observed.userId));
         Parties parties;
         parties.groupExempt = groupPunishExempt(observed.platform, observed.groupId, observed.adapterId);
         parties.operatorExempt = userPunishExempt(observed.platform, observed.operatorId, observed.selfId);
         parties.operatorIsDiceBot = isDiceBot(observed.operatorId);
         const std::string inviter = groupSettingValue(observed.platform, observed.groupId, "inviter", observed.adapterId);
         parties.inviterExempt = inviter.empty() || userPunishExempt(observed.platform, inviter, observed.selfId);
-        Flags flags;
-        flags.listen = listen;
-        flags.banInviter = banInviter && subject == KickSubject::Self;
-        const auto decision = decideKick(observed, subject, flags, parties);
+        const auto decision = decideKick(observed, subject, {true, banInviter}, parties);
+        if (decision.logOnly) {
+            if (!allowsAutoBlacklist(observed)) {
+                DICE_LOG_INFO("骰娘 {} 被移出群 {}，平台 {} 不自动拉黑操作者或邀请人。",
+                    observed.userId, observed.groupId, observed.platform);
+            } else {
+                DICE_LOG_INFO("群 {} 目击骰娘 {} 被移出，{}，不自动拉黑操作者 {}。", observed.groupId,
+                    observed.userId, observed.memberIsRobot.value_or(false) ? "平台机器人" : "无法确认是否为平台机器人",
+                    observed.operatorId);
+            }
+            return;
+        }
         if (decision.clearCleanupExempt)
             setGroupSettingFor(observed.platform, observed.groupId, "cleanupExempt", "0", observed.adapterId);
         const std::string reason = subject == KickSubject::OtherDice

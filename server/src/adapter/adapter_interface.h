@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include <utility>
 #include <atomic>
@@ -124,6 +125,8 @@ struct BotEvent {
     std::string subType;      // 请求子类型（add 申请 / invite 邀请）
     int64_t timestamp = 0;
     json extra;               // 平台原始事件
+    // QQ 群成员资料里的 is_robot，描述事件主体而非操作者。未上报时不能当作 false。
+    std::optional<bool> memberIsRobot;
 };
 
 // Poke's subject is the recipient; plugin/user-policy context needs the actor.

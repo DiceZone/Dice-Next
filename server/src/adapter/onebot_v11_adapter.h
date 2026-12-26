@@ -1455,7 +1455,7 @@ private:
                         : onebot_members::senderRole(s.value("role", ""), managedPeer_ || openopqPeer_, memberRole(msg.targetId, msg.senderId));
                     if (msg.type == MessageType::kGroup && !msg.targetId.empty()) {
                         std::lock_guard<std::mutex> lk(dataMutex_);
-                        memberSnapshots_[msg.targetId].remember(msg.senderId, s);
+                        memberSnapshots_[msg.targetId].remember(msg.senderId, s, msg.targetId);
                     }
                 }
                 // 托管的协议端（openopq v1.3.0-rc.1）私聊推送里没有昵称，也不支持
@@ -1675,7 +1675,7 @@ private:
                     std::string gid = echo.substr(8);
                     std::lock_guard<std::mutex> lk(dataMutex_);
                     memberLists_[gid] = d;
-                    memberSnapshots_[gid] = onebot_members::snapshot(d);
+                    memberSnapshots_[gid] = onebot_members::snapshot(d, gid);
                     roleCache_.putList(gid, d);
                     for (auto& m : d)
                         if (jsonField(m, "user_id") == getLoginId()) { selfRole_[gid] = m.value("role", "member"); break; }
@@ -1695,7 +1695,7 @@ private:
                             // 查询失败时回应里没有身份，不能记成 member。
                             if (!failed) roleCache_.put(gid, uid, onebot_members::RoleCache::roleOf(d));
                             if (!failed && onebot_members::id(d) == uid)
-                                memberSnapshots_[gid].remember(uid, d);
+                                memberSnapshots_[gid].remember(uid, d, gid);
                         }
                     }
                 } else if (echo == "login_info" && !failed && d.is_object()) {
@@ -1825,10 +1825,14 @@ private:
         }
         if (ev.type == EventType::kOther) return;   // nothing we act on
 
-        if (ev.type == EventType::kGroupAdmin || ev.type == EventType::kGroupDecrease) {
+        if (ev.type == EventType::kGroupAdmin || ev.type == EventType::kGroupDecrease || ev.type == EventType::kGroupIncrease) {
             std::lock_guard<std::mutex> lk(dataMutex_);
             if (ev.type == EventType::kGroupAdmin) roleCache_.adminChanged(ev.groupId, ev.userId, ev.subType);
-            else roleCache_.forget(ev.groupId, ev.userId);
+            else {
+                ev.memberIsRobot = onebot_members::membershipRobotFlag(memberSnapshots_, ev.groupId, ev.userId, j,
+                    ev.type == EventType::kGroupIncrease);
+                if (ev.type == EventType::kGroupDecrease) roleCache_.forget(ev.groupId, ev.userId);
+            }
         }
 
         // 群名未知 → 异步反查补齐缓存，供本群后续通知显示「名(号)」。

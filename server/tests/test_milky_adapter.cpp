@@ -161,6 +161,31 @@ TEST(MilkyAdapter, MapsFriendNudgeAndGroupDisbandEvents) {
     ASSERT_EQ(events[1].subType, std::string("disband"));
 }
 
+TEST(MilkyAdapter, MemberRobotFlagSurvivesUntilTheMatchingDeparture) {
+    auto adapter = std::make_shared<MilkyAdapter>("witness-test");
+    adapter->onMessage([](const Message&) {});
+    std::vector<BotEvent> events;
+    adapter->onEvent([&](const BotEvent& event) { events.push_back(event); });
+    auto kick = [&](int group) {
+        return adapter->handleEventPayload({{"event_type", "group_member_decrease"}, {"self_id", 11},
+            {"data", {{"group_id", group}, {"user_id", 22}, {"operator_id", 33}}}});
+    };
+    for (bool robot : {true, false}) {
+        events.clear();
+        ASSERT_TRUE(adapter->handleEventPayload({{"event_type", "message_receive"}, {"self_id", 11},
+            {"data", {{"message_scene", "group"}, {"peer_id", 44}, {"sender_id", 22}, {"message_seq", robot ? 1 : 2},
+                      {"group_member", {{"user_id", 22}, {"is_robot", robot}}},
+                      {"segments", json::array({{{"type", "text"}, {"data", {{"text", "hello"}}}}})}}}}));
+        ASSERT_TRUE(kick(45));
+        ASSERT_TRUE(kick(44));
+        ASSERT_EQ(events.size(), size_t(2));
+        ASSERT_FALSE(events[0].memberIsRobot.has_value());
+        ASSERT_TRUE(events[1].memberIsRobot == robot);
+        ASSERT_EQ(events[1].userId, std::string("22"));
+        ASSERT_EQ(events[1].operatorId, std::string("33"));
+    }
+}
+
 TEST(MilkyAdapter, PreservesKickerAndDeliversMuteAndAdminEventsToNotificationLayer) {
     auto adapter = std::make_shared<MilkyAdapter>("notice-test");
     std::vector<BotEvent> events;

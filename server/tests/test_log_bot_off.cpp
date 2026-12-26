@@ -389,6 +389,34 @@ TEST(BotOffManagement, HardLockRemainsAbsoluteForNewExceptions) {
     ASSERT_TRUE(f.logs().empty());
 }
 
+TEST(LegacyPunish, ManualBlacklistStillWorksOnPlatformsWithoutAutomaticBans) {
+    for (const auto* platform : {"qq_official", "discord", "kook"}) {
+        LogFixture f;
+        f.msg.platform = platform;
+        if (f.msg.platform == "qq_official") f.msg.extra["__identity_native_sender"] = f.msg.senderId;
+        f.master();
+        f.setting("inviter", "5678");
+        BotEvent event;
+        event.platform = f.msg.platform;
+        event.adapterId = f.msg.adapterId;
+        event.groupId = f.msg.targetId;
+        event.selfId = event.userId = f.msg.selfId;
+        event.operatorId = "1234";
+        event.type = EventType::kGroupDecrease;
+        event.subType = "removed";
+        f.router.enforceLegacyKickPunish(event, legacy_punish::kickSubject(event, false), true);
+        ASSERT_FALSE(f.router.isUserBlacklisted("1234"));
+        ASSERT_FALSE(f.router.isUserBlacklisted("5678"));
+
+        auto target = f.msg;
+        target.senderId = "1234";
+        ASSERT_EQ(f.run(".master blackqq 1234"), "master.black_added_n");
+        ASSERT_TRUE(f.router.isBlocked(target));
+        ASSERT_EQ(f.run(".master blackqq -1234"), "master.removed_n");
+        ASSERT_FALSE(f.router.isBlocked(target));
+    }
+}
+
 TEST(LogBotOff, BlacklistStillBlocksTheInboundPipeline) {
     LogFixture f;
     f.master();

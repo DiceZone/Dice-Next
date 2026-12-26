@@ -322,7 +322,7 @@ public:
             const json d = r.value("data", json::object());
             if (!apiOk(r) || !d.value("members", json()).is_array()) return;
             std::lock_guard<std::mutex> lk(self->cacheMutex_); self->memberLists_[groupId] = d["members"];
-            self->memberSnapshots_[groupId]=onebot_members::snapshot(d["members"]);
+            self->memberSnapshots_[groupId]=onebot_members::snapshot(d["members"], groupId);
             for (const auto& m : d["members"]) { auto uid = field(m, "user_id"); if (!uid.empty()) self->memberRoles_[groupId + "\x1f" + uid] = m.value("role", "member"); }
         });
         refreshSelfRole(groupId);
@@ -342,7 +342,7 @@ public:
             std::lock_guard<std::mutex> lk(self->cacheMutex_);
             self->memberRoles_[groupId + "\x1f" + userId] = member.value("role", "member");
             if (onebot_members::id(member) == userId)
-                self->memberSnapshots_[groupId].remember(userId, member);
+                self->memberSnapshots_[groupId].remember(userId, member, groupId);
         });
     }
 
@@ -712,7 +712,7 @@ private:
             m.extra["card"] = s.value("card", "");
             if (m.type == MessageType::kGroup && !m.targetId.empty()) {
                 std::lock_guard<std::mutex> lk(cacheMutex_);
-                memberSnapshots_[m.targetId].remember(m.senderId, s);
+                memberSnapshots_[m.targetId].remember(m.senderId, s, m.targetId);
             }
         }
         if (m.senderName.empty() && d.contains("friend") && d["friend"].is_object()) m.senderName = d["friend"].value("nickname", "");
@@ -774,7 +774,16 @@ private:
         else if (type == "friend_request") { e.type = EventType::kFriendRequest; e.userId = field(d, "initiator_id"); e.comment = d.value("comment", ""); e.flag = json{{"kind", "friend"}, {"initiator_uid", d.value("initiator_uid", "")}, {"is_filtered", d.value("is_filtered", false)}}.dump(); }
         else if (type == "group_join_request" || type == "group_invited_join_request") { e.type = EventType::kGroupRequest; e.groupId = field(d, "group_id"); e.userId = type == "group_join_request" ? field(d, "initiator_id") : field(d, "target_user_id"); e.operatorId = field(d, "initiator_id"); e.comment = d.value("comment", ""); e.subType = type == "group_join_request" ? "join_request" : "invited_join_request"; e.flag = json{{"kind", "group"}, {"request_type", e.subType}, {"group_id", e.groupId}, {"notification_seq", field(d, "notification_seq")}, {"is_filtered", d.value("is_filtered", false)}}.dump(); }
         else if (type == "group_invitation") { e.type = EventType::kGroupRequest; e.groupId = field(d, "group_id"); e.userId = field(d, "initiator_id"); e.operatorId = e.userId; e.subType = "invite"; e.flag = json{{"kind", "group"}, {"request_type", "invitation"}, {"group_id", e.groupId}, {"notification_seq", field(d, "invitation_seq")}}.dump(); }
-        else if (type == "group_member_increase" || type == "group_member_decrease") { e.type = type == "group_member_increase" ? EventType::kGroupIncrease : EventType::kGroupDecrease; e.groupId = field(d, "group_id"); e.userId = field(d, "user_id"); e.operatorId = field(d, "operator_id"); if (e.operatorId.empty()) e.operatorId = field(d, "invitor_id"); e.subType = milkyDepartureType(type, d); }
+        else if (type == "group_member_increase" || type == "group_member_decrease") {
+            const bool joining = type == "group_member_increase";
+            e.type = joining ? EventType::kGroupIncrease : EventType::kGroupDecrease;
+            e.groupId = field(d, "group_id"); e.userId = field(d, "user_id");
+            e.operatorId = field(d, "operator_id");
+            if (e.operatorId.empty()) e.operatorId = field(d, "invitor_id");
+            e.subType = milkyDepartureType(type, d);
+            std::lock_guard<std::mutex> lk(cacheMutex_);
+            e.memberIsRobot = onebot_members::membershipRobotFlag(memberSnapshots_, e.groupId, e.userId, d, joining);
+        }
         else if (type == "friend_nudge") {
             e.type = EventType::kPoke;
             e.operatorId = field(d, "user_id");
