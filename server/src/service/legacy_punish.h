@@ -12,8 +12,11 @@
 namespace dice::legacy_punish {
 
 struct Flags {
-    bool listen = false;
+    bool banOperator = false;
     bool banInviter = false;
+    bool leaveGroup = false;
+
+    bool any() const { return banOperator || banInviter || leaveGroup; }
 };
 
 struct Parties {
@@ -38,6 +41,19 @@ struct MuteDecision {
 };
 
 enum class KickSubject { None, Self, OtherDice };
+
+inline Flags kickFlags(const json& settings, KickSubject subject) {
+    if (subject == KickSubject::OtherDice)
+        return {settings.value("listen_other_dice_kick", false), false};
+    if (subject == KickSubject::Self)
+        return {settings.value("listen_group_kick", false), settings.value("kicked_ban_inviter", false)};
+    return {};
+}
+
+inline Flags muteFlags(const json& settings) {
+    return {settings.value("listen_group_ban", false), settings.value("banned_ban_inviter", false),
+            settings.value("leave_on_mute", false)};
+}
 
 enum class CleanupLeave { Idle, BlackMember, BlackAdmin, Oversize };
 
@@ -93,7 +109,7 @@ inline bool shouldConsiderMute(const BotEvent& event, bool targetIsSelf) {
 inline KickDecision decideKick(const BotEvent& observed, KickSubject subject,
                                const Flags& flags, const Parties& parties) {
     KickDecision out;
-    if (!flags.listen || subject == KickSubject::None) return out;
+    if (subject == KickSubject::None || (!flags.banOperator && !(flags.banInviter && subject == KickSubject::Self))) return out;
     // 目击时 .bot 名单不能证明是普通账号，官机和身份不明的骰娘只记录。
     if (!allowsAutoBlacklist(observed) ||
         (subject == KickSubject::OtherDice && observed.memberIsRobot != false)) {
@@ -103,25 +119,25 @@ inline KickDecision decideKick(const BotEvent& observed, KickSubject subject,
     if (parties.groupExempt) return out;
     if (!notice::namesAnotherOperator(observed)) return out;
     if (parties.operatorExempt) return out;
-    out.clearCleanupExempt = true;
-    out.banOperator = !parties.operatorIsDiceBot;
+    out.banOperator = flags.banOperator && !parties.operatorIsDiceBot;
     out.banInviter = flags.banInviter && subject == KickSubject::Self && !parties.inviterExempt;
+    out.clearCleanupExempt = out.banOperator || out.banInviter;
     return out;
 }
 
 inline MuteDecision decideMute(const BotEvent& event, bool targetIsSelf,
                                const Flags& flags, const Parties& parties) {
     MuteDecision out;
-    if (!flags.listen || !shouldConsiderMute(event, targetIsSelf)) return out;
+    if (!flags.any() || !shouldConsiderMute(event, targetIsSelf)) return out;
     if (parties.groupExempt) return out;
     if (!notice::namesAnotherOperator(event)) return out;
     if (parties.operatorExempt) return out;
-    out.leaveGroup = true;
-    out.clearCleanupExempt = true;
-    // 被禁言后的退群行为独立于自动拉黑。
-    if (!allowsAutoBlacklist(event)) return out;
-    out.banOperator = !parties.operatorIsDiceBot;
-    out.banInviter = flags.banInviter && !parties.inviterExempt;
+    out.leaveGroup = flags.leaveGroup;
+    if (allowsAutoBlacklist(event)) {
+        out.banOperator = flags.banOperator && !parties.operatorIsDiceBot;
+        out.banInviter = flags.banInviter && !parties.inviterExempt;
+    }
+    out.clearCleanupExempt = out.leaveGroup || out.banOperator || out.banInviter;
     return out;
 }
 

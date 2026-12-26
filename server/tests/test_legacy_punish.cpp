@@ -1,6 +1,7 @@
 #include "test_framework.h"
 #include "adapter/onebot_member_snapshot.h"
 #include "service/legacy_punish.h"
+#include "config/group_event_rules.h"
 #include "common/auto_cleanup.h"
 #include "service/notice_event_text.h"
 #include <string>
@@ -31,7 +32,7 @@ dice::BotEvent muteEvent() {
     return event;
 }
 dice::legacy_punish::Flags on() {
-    return {true, false};
+    return {true, false, true};
 }
 dice::legacy_punish::Parties ordinary() {
     return {};
@@ -109,7 +110,7 @@ TEST(LegacyPunish, InviterChainOnlyForSelfKickWhenEnabled) {
 
 TEST(LegacyPunish, OtherPlatformsNeverAutoBlacklistOnRemovalWitnessOrMute) {
     using namespace dice::legacy_punish;
-    const Flags flags{true, true};
+    const Flags flags{true, true, true};
     Parties parties = ordinary();
     parties.inviterExempt = false;
     for (const auto* platform : {"qq_official", "discord", "kook", "unknown", ""}) {
@@ -150,7 +151,7 @@ TEST(LegacyPunish, OneBotAndMilkyStillApplyConfiguredSelfPenalties) {
         auto mute = muteEvent();
         mute.platform = platform;
         for (const bool enabled : {false, true}) {
-            const Flags flags{enabled, true};
+            const Flags flags{enabled, enabled, enabled};
             const auto kicked = decideKick(kick, kickSubject(kick, false), flags, parties);
             const auto muted = decideMute(mute, true, flags, parties);
             ASSERT_EQ(kicked.banOperator, enabled);
@@ -250,9 +251,96 @@ TEST(LegacyPunish, MuteDoesNotBanOtherDiceOperator) {
     using namespace dice::legacy_punish;
     Parties parties = ordinary();
     parties.operatorIsDiceBot = true;
-    const auto decision = decideMute(muteEvent(), true, {true, true}, parties);
+    const auto decision = decideMute(muteEvent(), true, {true, true, true}, parties);
     ASSERT_FALSE(decision.banOperator);
     ASSERT_TRUE(decision.leaveGroup);
+}
+
+TEST(LegacyPunish, EveryCombinationOfGroupRulesIsIndependent) {
+    using namespace dice::legacy_punish;
+    Parties parties;
+    parties.inviterExempt = false;
+    for (int mask = 0; mask < 128; ++mask) {
+        auto bit = [mask](int n) { return (mask & (1 << n)) != 0; };
+        const dice::json settings{{"listen_group_kick", bit(0)}, {"listen_other_dice_kick", bit(1)},
+            {"kicked_ban_inviter", bit(2)}, {"listen_group_ban", bit(3)}, {"leave_on_mute", bit(4)},
+            {"banned_ban_inviter", bit(5)}, {"leave_black_qq", bit(6)}};
+        for (const auto* platform : {"onebot_v11", "milky", "qq_official"}) {
+            auto kick = kickEvent(), mute = muteEvent();
+            kick.platform = mute.platform = platform;
+            const bool canBan = allowsAutoBlacklist(kick);
+            const auto self = decideKick(kick, KickSubject::Self, kickFlags(settings, KickSubject::Self), parties);
+            ASSERT_EQ(self.banOperator, canBan && bit(0));
+            ASSERT_EQ(self.banInviter, canBan && bit(2));
+            kick.userId = "40004";
+            kick.memberIsRobot = false;
+            const auto witness = decideKick(kick, KickSubject::OtherDice, kickFlags(settings, KickSubject::OtherDice), parties);
+            ASSERT_EQ(witness.banOperator, canBan && bit(1));
+            ASSERT_FALSE(witness.banInviter);
+            const auto muted = decideMute(mute, true, muteFlags(settings), parties);
+            ASSERT_EQ(muted.banOperator, canBan && bit(3));
+            ASSERT_EQ(muted.banInviter, canBan && bit(5));
+            ASSERT_EQ(muted.leaveGroup, bit(4));
+            ASSERT_EQ(muted.clearCleanupExempt, muted.banOperator || muted.banInviter || muted.leaveGroup);
+        }
+    }
+}
+
+TEST(LegacyPunish, IndependentInviterAndLeaveStillRespectExemptions) {
+    using namespace dice::legacy_punish;
+    Parties p;
+    p.inviterExempt = false;
+    for (int i = 0; i < 2; ++i) {
+        p.groupExempt = i == 0;
+        p.operatorExempt = i == 1;
+        ASSERT_FALSE(decideKick(kickEvent(), KickSubject::Self, {false, true}, p).banInviter);
+        auto muted = decideMute(muteEvent(), true, {false, true, true}, p);
+        ASSERT_FALSE(muted.banInviter);
+        ASSERT_FALSE(muted.leaveGroup);
+    }
+    p = Parties{};
+    ASSERT_FALSE(decideMute(muteEvent(), true, {false, true, false}, p).banInviter);
+    ASSERT_FALSE(decideKick(kickEvent(), KickSubject::Self, {false, true}, p).clearCleanupExempt);
+    auto mute = muteEvent();
+    mute.operatorId.clear();
+    ASSERT_FALSE(decideMute(mute, true, {false, false, true}, p).leaveGroup);
+}
+
+TEST(LegacyPunish, UpgradePreservesEffectiveRulesAcrossScopesExactlyOnce) {
+    using namespace dice;
+    json all;
+    auto& global = all["dice"];
+    global = {{"listen_group_kick", false}, {"kicked_ban_inviter", true},
+              {"listen_group_ban", true}, {"banned_ban_inviter", true}, {"leave_black_qq", true}};
+    auto& scopes = global["scoped_overrides"];
+    scopes["adapter"]["milky"]["dice"] = {{"listen_group_kick", true}, {"listen_group_ban", false}};
+    scopes["account"]["42"]["dice"] = {{"listen_group_kick", false}, {"listen_group_ban", true}};
+    scopes["account"]["43"]["dice"] = {{"listen_group_ban", false}, {"other_key", "unchanged"}};
+    auto platformFor = [](const std::string& id) { return id == "42" ? "milky" : "onebot_v11"; };
+    ASSERT_TRUE(group_event_rules::upgrade(all, platformFor));
+    ASSERT_FALSE(global.at("listen_other_dice_kick").get<bool>());
+    ASSERT_FALSE(global.at("kicked_ban_inviter").get<bool>());
+    ASSERT_TRUE(global.at("leave_on_mute").get<bool>());
+    const auto platform = scoped_settings::resolveSection(all, "dice", "milky", "");
+    ASSERT_TRUE(platform.at("listen_other_dice_kick").get<bool>());
+    ASSERT_TRUE(platform.at("kicked_ban_inviter").get<bool>());
+    ASSERT_FALSE(platform.at("leave_on_mute").get<bool>());
+    ASSERT_FALSE(platform.at("banned_ban_inviter").get<bool>());
+    const auto account = scoped_settings::resolveSection(all, "dice", "milky", "42");
+    ASSERT_FALSE(account.at("listen_other_dice_kick").get<bool>());
+    ASSERT_FALSE(account.at("kicked_ban_inviter").get<bool>());
+    ASSERT_TRUE(account.at("leave_on_mute").get<bool>());
+    ASSERT_TRUE(account.at("banned_ban_inviter").get<bool>());
+    ASSERT_TRUE(account.at("leave_black_qq").get<bool>());
+    const auto& other = scopes["account"]["43"]["dice"];
+    ASSERT_FALSE(other.at("banned_ban_inviter").get<bool>());
+    ASSERT_FALSE(other.contains("listen_other_dice_kick"));
+    ASSERT_EQ(other.at("other_key"), "unchanged");
+    global["kicked_ban_inviter"] = true;
+    global["leave_on_mute"] = false;
+    const json saved = all;
+    ASSERT_FALSE(group_event_rules::upgrade(all, platformFor));
+    ASSERT_TRUE(all == saved);
 }
 
 TEST(LegacyPunish, CleanupCopyKeysMatchOriginalPaths) {

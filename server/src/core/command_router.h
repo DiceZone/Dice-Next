@@ -6390,7 +6390,7 @@ public:
             DICE_LOG_INFO("骰娘探测：账号 {} 识别为 {}（已登记骰娘名单）", msg.senderId, kind);
         }
         // 只在有效的 .bot 回执时预取该成员资料。复用适配器的异步查询和限频，离群时不再请求。
-        if (msg.platform == "onebot_v11" && diceSettingsFor(msg).value("listen_group_kick", false)) {
+        if (msg.platform == "onebot_v11" && diceSettingsFor(msg).value("listen_other_dice_kick", false)) {
             if (const auto adapter = adapters_.getAdapter(msg.adapterId);
                 adapter && adapter->canQueryMemberRole(msg.targetId, msg.senderId))
                 adapter->refreshMemberRole(msg.targetId, msg.senderId);
@@ -8024,7 +8024,7 @@ public:
         return true;
     }
 
-    void enforceLegacyKickPunish(const BotEvent& observed, legacy_punish::KickSubject subject, bool banInviter) {
+    void enforceLegacyKickPunish(const BotEvent& observed, legacy_punish::KickSubject subject, const legacy_punish::Flags& flags) {
         using namespace dice::legacy_punish;
         Parties parties;
         parties.groupExempt = groupPunishExempt(observed.platform, observed.groupId, observed.adapterId);
@@ -8032,7 +8032,7 @@ public:
         parties.operatorIsDiceBot = isDiceBot(observed.operatorId);
         const std::string inviter = groupSettingValue(observed.platform, observed.groupId, "inviter", observed.adapterId);
         parties.inviterExempt = inviter.empty() || userPunishExempt(observed.platform, inviter, observed.selfId);
-        const auto decision = decideKick(observed, subject, {true, banInviter}, parties);
+        const auto decision = decideKick(observed, subject, flags, parties);
         if (decision.logOnly) {
             if (!allowsAutoBlacklist(observed)) {
                 DICE_LOG_INFO("骰娘 {} 被移出群 {}，平台 {} 不自动拉黑操作者或邀请人。",
@@ -8055,7 +8055,7 @@ public:
             DICE_LOG_INFO("被踢连带拉黑邀请人：{}（群 {}）", inviter, observed.groupId);
     }
 
-    void enforceLegacyMutePunish(const BotEvent& event, bool listen, bool banInviter) {
+    void enforceLegacyMutePunish(const BotEvent& event, const legacy_punish::Flags& flags) {
         using namespace dice::legacy_punish;
         const bool targetIsSelf = !event.selfId.empty() && event.userId == event.selfId;
         Parties parties;
@@ -8064,7 +8064,7 @@ public:
         parties.operatorIsDiceBot = isDiceBot(event.operatorId);
         const std::string inviter = groupSettingValue(event.platform, event.groupId, "inviter", event.adapterId);
         parties.inviterExempt = inviter.empty() || userPunishExempt(event.platform, inviter, event.selfId);
-        const auto decision = decideMute(event, targetIsSelf, {listen, banInviter}, parties);
+        const auto decision = decideMute(event, targetIsSelf, flags, parties);
         if (decision.clearCleanupExempt)
             setGroupSettingFor(event.platform, event.groupId, "cleanupExempt", "0", event.adapterId);
         const std::string reason = "在群 " + event.groupId + " 中禁言骰娘";

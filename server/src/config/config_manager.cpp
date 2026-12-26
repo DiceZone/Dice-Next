@@ -59,6 +59,7 @@ static json makeDefaultConfig() {
             {"leave_black_qq", false},
             {"listen_group_kick", false},
             {"listen_group_ban", false},
+            {"listen_other_dice_kick", false}, {"leave_on_mute", false},
             {"kicked_ban_inviter", false},
             {"banned_ban_inviter", false},
             {"listen_at_when_off", true},

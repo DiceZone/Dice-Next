@@ -3513,6 +3513,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             {"listen_friend_request", true}, {"listen_friend_add", true},
             {"listen_at_when_off", true}, {"leave_black_qq", false},
             {"listen_group_kick", false}, {"listen_group_ban", false},
+            {"listen_other_dice_kick", false}, {"leave_on_mute", false},
             {"kicked_ban_inviter", false}, {"banned_ban_inviter", false},
             {"allow_official_direct_bind", false},
             {"api_enabled", false}, {"api_timeout", 5},

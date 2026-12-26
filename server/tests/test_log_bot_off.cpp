@@ -389,6 +389,31 @@ TEST(BotOffManagement, HardLockRemainsAbsoluteForNewExceptions) {
     ASSERT_TRUE(f.logs().empty());
 }
 
+TEST(LegacyPunish, InviterOnlyWritesTheInviterToTheBlacklist) {
+    for (bool muted : {false, true}) {
+        LogFixture f;
+        f.setting("inviter", "5678");
+        BotEvent e;
+        e.platform = f.msg.platform;
+        e.adapterId = f.msg.adapterId;
+        e.groupId = f.msg.targetId;
+        e.selfId = e.userId = f.msg.selfId;
+        e.operatorId = "1234";
+        if (muted) {
+            e.type = EventType::kGroupBan;
+            e.subType = "ban";
+            e.extra = {{"duration", 60}};
+            f.router.enforceLegacyMutePunish(e, {false, true, false});
+        } else {
+            e.type = EventType::kGroupDecrease;
+            e.subType = "kick_me";
+            f.router.enforceLegacyKickPunish(e, legacy_punish::kickSubject(e, false), {false, true});
+        }
+        ASSERT_TRUE(f.router.isUserBlacklisted("5678"));
+        ASSERT_FALSE(f.router.isUserBlacklisted("1234"));
+    }
+}
+
 TEST(LegacyPunish, ManualBlacklistStillWorksOnPlatformsWithoutAutomaticBans) {
     for (const auto* platform : {"qq_official", "discord", "kook"}) {
         LogFixture f;
@@ -404,7 +429,7 @@ TEST(LegacyPunish, ManualBlacklistStillWorksOnPlatformsWithoutAutomaticBans) {
         event.operatorId = "1234";
         event.type = EventType::kGroupDecrease;
         event.subType = "removed";
-        f.router.enforceLegacyKickPunish(event, legacy_punish::kickSubject(event, false), true);
+        f.router.enforceLegacyKickPunish(event, legacy_punish::kickSubject(event, false), {true, true});
         ASSERT_FALSE(f.router.isUserBlacklisted("1234"));
         ASSERT_FALSE(f.router.isUserBlacklisted("5678"));
 

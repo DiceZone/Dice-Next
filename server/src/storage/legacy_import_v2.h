@@ -1125,9 +1125,20 @@ inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
     mapBool("ListenFriendAdd", "dice/listen_friend_add");
     mapBool("LeaveBlackQQ", "dice/leave_black_qq");
     mapBool("ListenGroupKick", "dice/listen_group_kick");
+    mapBool("ListenGroupKick", "dice/listen_other_dice_kick");
     mapBool("ListenGroupBan", "dice/listen_group_ban");
-    mapBool("KickedBanInviter", "dice/kicked_ban_inviter");
-    mapBool("BannedBanInviter", "dice/banned_ban_inviter");
+    mapBool("ListenGroupBan", "dice/leave_on_mute");
+    // 老版的邀请人选项仅在对应主开关开启时生效。
+    auto mapInviter = [&](const char* source, const char* master, const char* path) {
+        if (auto value = get(source); value && maySet(path)) {
+            cfg.set<bool>(path, *value != 0 && get(master).value_or(0) != 0);
+            ++settings;
+        } else {
+            mapBool(source, path);
+        }
+    };
+    mapInviter("KickedBanInviter", "ListenGroupKick", "dice/kicked_ban_inviter");
+    mapInviter("BannedBanInviter", "ListenGroupBan", "dice/banned_ban_inviter");
     mapBool("ReferMsgReply", "dice/quote_reply");
     // Original Dice retention is local record cleanup, never delete_friend / leave_group.
     mapInt("InactiveUserLine", "dice/user_record_days", 0, 3650);

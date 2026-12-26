@@ -9,6 +9,7 @@
 #include "common/version.h"
 #include "config/config_manager.h"
 #include "config/scoped_settings.h"
+#include "config/group_event_rules.h"
 #include "storage/database.h"
 #include "storage/migration.h"
 #include "storage/legacy_importer.h"
@@ -695,6 +696,24 @@ static int realMain(int argc, char* argv[]) {
     } else {
         DICE_LOG_DEBUG_M("数据导入", "目录「{}」没有检测到旧版数据，本次跳过导入。", legacyPath);
     }
+
+    // 账号可能未连接，靠数据库中的适配器类型恢复旧版开关的继承关系。
+    auto upgradeGroupRules = [&configMgr, &db] {
+        const auto before = configMgr.getAll();
+        auto after = before;
+        auto platformFor = [&db](const std::string& id) -> std::string {
+            int key;
+            try { key = std::stoi(id); } catch (...) { return {}; }
+            const auto row = db.getStorage()->get_pointer<dice::AdapterRow>(key);
+            if (!row) return {};
+            const auto type = static_cast<dice::AdapterType>(row->type);
+            return type == dice::AdapterType::kOpenOPQ ? "onebot_v11" : dice::adapterTypeToString(type);
+        };
+        if (dice::group_event_rules::upgrade(after, platformFor) && configMgr.restoreSnapshot(after, &before))
+            configMgr.save();
+    };
+    upgradeGroupRules();
+    configMgr.onConfigChanged(upgradeGroupRules);
 
     // ── 7. Start hot reload monitor ──────────────────────────
     dice::HotReloadMonitor* hotReload = nullptr;
@@ -3370,10 +3389,13 @@ static int realMain(int argc, char* argv[]) {
                 cmdRouter.notifyMasters(dice::notice::groupDeparture(observed, groupNameForNotice(observed.groupId),
                     resolveUserNick(observed.operatorId, observed.groupId), intent), observed.adapterId);
             }
-            if (diceFlag("listen_group_kick", false) && dice::notice::reportedAsKick(observed.subType)) {
+            if (dice::notice::reportedAsKick(observed.subType)) {
                 using dice::legacy_punish::KickSubject;
-                const auto subject = dice::legacy_punish::kickSubject(observed, cmdRouter.isDiceBot(observed.userId));
-                if (subject != KickSubject::None && !runLegacyHook("GroupKicked")) {
+                const bool witness = diceFlag("listen_other_dice_kick", false) && observed.userId != observed.selfId
+                    && cmdRouter.isDiceBot(observed.userId);
+                const auto subject = dice::legacy_punish::kickSubject(observed, witness);
+                const auto flags = dice::legacy_punish::kickFlags(diceSettings, subject);
+                if (flags.any() && !runLegacyHook("GroupKicked")) {
                     // 从其他账号目击本机的官骰时，只匹配真实 QQ 号，不能把 AppID 或 OpenID 当作 QQ 号。
                     if (subject == KickSubject::OtherDice && dice::legacy_punish::allowsAutoBlacklist(observed)) {
                         for (const auto& other : adapterMgr.allAdapters()) {
@@ -3384,7 +3406,7 @@ static int realMain(int argc, char* argv[]) {
                             }
                         }
                     }
-                    cmdRouter.enforceLegacyKickPunish(observed, subject, diceFlag("kicked_ban_inviter", false));
+                    cmdRouter.enforceLegacyKickPunish(observed, subject, flags);
                 }
             }
         } else if (e.type == ET::kGroupBan) {
@@ -3393,10 +3415,11 @@ static int realMain(int argc, char* argv[]) {
                 cmdRouter.notifyMasters(dice::notice::groupModeration(e, groupNameForNotice(e.groupId), resolveUserNick(e.operatorId, e.groupId)), e.adapterId);
             }
             const bool mutedSelf = !e.selfId.empty() && e.userId == e.selfId;
-            if (diceFlag("listen_group_ban", false)
+            const auto flags = dice::legacy_punish::muteFlags(diceSettings);
+            if (flags.any()
                 && dice::legacy_punish::shouldConsiderMute(e, mutedSelf)
                 && !runLegacyHook("GroupBanned")) {
-                cmdRouter.enforceLegacyMutePunish(e, true, diceFlag("banned_ban_inviter", false));
+                cmdRouter.enforceLegacyMutePunish(e, flags);
             }
         } else if (e.type == ET::kGroupAdmin) {
             if (!e.selfId.empty() && e.userId == e.selfId && !e.groupId.empty()) {

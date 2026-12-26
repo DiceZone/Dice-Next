@@ -1319,7 +1319,7 @@ TEST(LegacyConsole, MigratesSettingsIntoActiveCapabilities) {
                "  ListenGroupKick: 1\n"
                "  ListenGroupBan: 0\n"
                "  KickedBanInviter: 1\n"
-               "  BannedBanInviter: 0\n"
+               "  BannedBanInviter: 1\n"
                "  AllowStranger: 2\n";
     }
     ConfigManager cfg((root / "config").string());
@@ -1334,6 +1334,8 @@ TEST(LegacyConsole, MigratesSettingsIntoActiveCapabilities) {
     ASSERT_FALSE(cfg.get<bool>("dice/listen_at_when_off"));
     ASSERT_TRUE(cfg.get<bool>("dice/leave_black_qq"));
     ASSERT_TRUE(cfg.get<bool>("dice/listen_group_kick"));
+    ASSERT_TRUE(cfg.get<bool>("dice/listen_other_dice_kick"));
+    ASSERT_FALSE(cfg.get<bool>("dice/leave_on_mute"));
     ASSERT_FALSE(cfg.get<bool>("dice/listen_group_ban"));
     ASSERT_TRUE(cfg.get<bool>("dice/kicked_ban_inviter"));
     ASSERT_FALSE(cfg.get<bool>("dice/banned_ban_inviter"));
