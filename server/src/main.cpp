@@ -4768,7 +4768,7 @@ static int realMain(int argc, char* argv[]) {
                     if (replySrc == "plugin_command") didCommand = true;
                     // 智能化阶段A：测试台也走 AI 对话（无其它回复+触发时），方便骰主预览。
                     // 测试台不读 chat.db 上下文（用空上下文），仅验证触发+生成+发送。
-                    if (reply.empty() && !cmdRouter.lastShortcutHandled() && !disabled && !dice::aichat::mentionsOnlyOthers(msg) && (dice::aichat::enabled(configMgr) || dice::ainpc::enabled(configMgr))
+                    if (reply.empty() && !cmdRouter.lastShortcutHandled() && !disabled && !replyOff && !dice::aichat::mentionsOnlyOthers(msg) && (dice::aichat::enabled(configMgr) || dice::ainpc::enabled(configMgr))
                         && (msg.targetId.empty() || (cmdRouter.aiEnabledForGroup(msg.platform, msg.targetId)
                             && cmdRouter.aiWhitelistOk(msg.platform, msg.targetId, true)))) {  // 开关 + AI 白名单
                         bool atMe = !msg.selfId.empty()
