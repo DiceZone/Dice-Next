@@ -484,7 +484,6 @@
   },
   "help": {
     "main": "Dice!Next Help\n- Roll: .r .rh .rb/.rp .ww .dx\n- Checks: .ra .rc .rav .sc(san) .en(grow)\n- Cards: .st .pc (multi-card)\n- Generate: .coc .dnd .name\n- Decks: .deck .draw .gacha\n- Fun: .jrrp .nn .set\n- Admin: .bot .group .log .ob .dismiss .send\n- Account: .bind (identity) .info (endpoints) .cloud (cloud services)\nType .help <cmd> for details (e.g. .help ra); .helpdoc lists all topics.\nDice!Next test group: 933145116\nJoin the group to report bugs or share suggestions.",
-    "entry_missing": "Help entry \"{entry}\" is not available yet; please check the docs.",
     "unknown": "No help found for \"{topic}\". Try .helpdoc for available topics.",
     "redirect": "No exact match for “{topic}”. Showing “{match}”.",
     "suggestions": "No exact match for “{topic}”. Did you mean one of these?\n{list}",
@@ -696,9 +695,6 @@
     "private": "Who exactly do you want {self} to leave in a private chat?"
   },
   "game": {
-    "created": "Game created: {name}",
-    "untitled": "Untitled",
-    "usage": ".game new [name] // start a new table",
     "group_only": "Game-table commands are group-only ×",
     "new": "{self} created game \"{game_id}\" √",
     "join_code": "Game code: {code}",
@@ -724,7 +720,6 @@
     "kicked": "{self} kicked {tid} off the table √",
     "kick_not_player": "{tid} that {nick} wants to kick isn't at the table ×",
     "over": "Game \"{game_id}\" is over √",
-    "over_log_hint": "(the group log is still recording; use .log end to stop)",
     "roulette_set": "{self} enabled roulette for d{face} √",
     "roulette_hist": "Roulette history this round:\n{hist}",
     "roulette_empty": "{self} hasn't used roulette at this table ×",
@@ -886,9 +881,6 @@
     "failed": "Failed to operate on mod '{name}': {error}",
     "web_admin": "Remote install, update, and reinstall are not available as chat commands yet; use the WebUI mod manager.",
     "usage": "Mods .mod\n.mod list // list global mods\n.mod on|off <mod> // globally toggle\n.mod info|detail <mod> // show information\n.mod reload|del <mod> // reload or delete"
-  },
-  "authorize": {
-    "sent": "Authorization request sent to the Master."
   },
   "ob": {
     "group_only": "The observer feature only works in groups.",
@@ -1200,8 +1192,7 @@
     "done_official": "The official QQ bot cannot change group cards. Later replies will start with: {card}",
     "auto_on": "Auto card-sync on: your group card updates live as attributes change. Now: {card}",
     "auto_on_official": "Auto card-sync on. The official QQ bot cannot change group cards, so later replies will start with: {card}",
-    "auto_off": "Auto card-sync off.",
-    "default_template": "{nick} STR{力量} DEX{敏捷} POW{意志} HP{生命值} SAN{理智}"
+    "auto_off": "Auto card-sync off."
   },
   "welcome": {
     "group_only": "Welcome can only be set in a group.",

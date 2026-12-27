@@ -319,9 +319,9 @@ TEST(QQOfficialAdapter, KeepsOfficialHardSizeLimit) {
 
 namespace {
 struct CardModeScope {
-    bool previous = IAdapter::cardMessageMode();
-    CardModeScope() { IAdapter::setCardMessageMode(true); }
-    ~CardModeScope() { IAdapter::setCardMessageMode(previous); }
+    PresentationStyle previous = IAdapter::presentationStyle();
+    CardModeScope() { IAdapter::setPresentationStyle(PresentationStyle::kStandard); }
+    ~CardModeScope() { IAdapter::setPresentationStyle(previous); }
 };
 Message statusReply() {
     Message msg;
@@ -361,8 +361,21 @@ TEST(QQRichReply, PayloadUsesOptInAndKeepsExactPlainFallback) {
     ASSERT_FALSE(body.contains("markdown"));
     ASSERT_FALSE(body.contains("keyboard"));
     ASSERT_EQ(body["content"].get<std::string>(), original);
-    IAdapter::setCardMessageMode(false);
+    IAdapter::setPresentationStyle(PresentationStyle::kTraditional);
     ASSERT_FALSE(adapter.textPayload(msg, original, ContentFormat::kPlainText).contains("markdown"));
+}
+
+TEST(MessageFormat, AdapterProfileOverridesTheGlobalOne) {
+    CardModeScope mode;
+    QQOfficialAdapter adapter("test");
+    ASSERT_TRUE(adapter.effectivePresentationStyle() == PresentationStyle::kStandard);
+    adapter.setMessageFormatOverride(IAdapter::parseFormatOverride("traditional"));
+    ASSERT_TRUE(adapter.effectivePresentationStyle() == PresentationStyle::kTraditional);
+    IAdapter::setPresentationStyle(PresentationStyle::kTraditional);
+    adapter.setMessageFormatOverride(IAdapter::parseFormatOverride("visual"));
+    ASSERT_TRUE(adapter.effectivePresentationStyle() == PresentationStyle::kVisual);
+    adapter.setMessageFormatOverride(IAdapter::parseFormatOverride("inherit"));
+    ASSERT_TRUE(adapter.effectivePresentationStyle() == PresentationStyle::kTraditional);
 }
 
 TEST(QQRichReply, ConversationPlainModeSuppressesMarkdownCardAndKeyboard) {
@@ -383,7 +396,7 @@ TEST(QQRichReply, ConversationPlainModeSuppressesMarkdownCardAndKeyboard) {
     ASSERT_FALSE(adapter.textPayload(msg, "text", ContentFormat::kPlainText).contains("markdown"));
     msg.textPreferenceCaptured = true; // In-flight reply retains the mode captured at receipt.
     ASSERT_TRUE(adapter.textPayload(msg, "text", ContentFormat::kPlainText).contains("markdown"));
-    IAdapter::setCardMessageMode(false);
+    IAdapter::setPresentationStyle(PresentationStyle::kTraditional);
     ASSERT_FALSE(adapter.textPayload(msg, "text", ContentFormat::kPlainText).contains("markdown"));
 }
 

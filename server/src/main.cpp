@@ -2,7 +2,6 @@
 #include "common/bounded_executor.h"
 #include "common/deferred_reply_queue.h"
 #include "common/types.h"
-#include "common/errors.h"
 #include "common/utils.h"
 #include "common/reply_content.h"
 #include "common/hot_reload.h"
@@ -2873,13 +2872,7 @@ static int realMain(int argc, char* argv[]) {
             }
             return cmdRouter.lookupNick(e.platform, uid);   // 记录的昵称，最终回退 QQ号
         };
-        // 通知里群/人显示「名字(号码)」；名字未知（未入群/无档案）回退纯号码。
-        auto groupLabel = [&](const std::string& gid) -> std::string {
-            if (gid.empty()) return gid;
-            std::string n = a ? a->getGroupName(gid) : gid;
-            if (n.empty() && e.extra.is_object()) n = e.extra.value("group_name", std::string());
-            return (n.empty() || n == gid) ? gid : (n + "(" + gid + ")");
-        };
+        // 通知里显示「名字(号码)」；名字未知（未入群/无档案）回退纯号码。
         auto userLabel = [&](const std::string& uid) -> std::string {
             if (uid.empty()) return uid;
             return dice::notice::named(resolveUserNick(uid, e.groupId), uid);

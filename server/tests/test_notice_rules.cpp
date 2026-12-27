@@ -55,7 +55,6 @@ TEST(NoticeRules, SeverityAndAllSubscriptionsFollowWhatOriginalDiceNotified) {
         picked["events"] = Json::array({op});
         ASSERT_TRUE(subscribed(picked, areaOf(op), op));
     }
-    for (const auto &op : dice::notice::eventsForMask(15)) ASSERT_FALSE(optInOnly(op));
 }
 TEST(NoticeRules, NoticeCommandExpansionsReadAsLevelsButHandPickedListsStay) {
     auto window = [](int mask, Json events) {

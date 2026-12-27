@@ -655,7 +655,6 @@ inline std::string transcribe(ConfigManager& cfg, const Model& m, const std::fil
         DICE_LOG_DEBUG_M("AI 服务", "[{}] 语音识别请求 → 模型「{}」({}) {}，音频 {} 字节", requestTag(no),
                          m.name.empty() ? m.model : m.name, m.model, url, fs::file_size(audio, ec));
     InflightGuard busy(m.id);
-    const auto started = std::time(nullptr);
     auto t0 = std::chrono::steady_clock::now();
     dice::http::Fetch req;
     req.url = url;

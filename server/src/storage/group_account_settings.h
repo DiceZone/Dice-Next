@@ -102,7 +102,6 @@ void syncAccountGroupPresence(Storage& st, const std::string& adapterId,
 /// 还要再刷新一次）。这段时间里自动发现不能把它当成「仍在群里」——那会清掉刚写下的已退群、
 /// 已删除标记，群又回到活跃列表（issue #54）。真重新入群时由入群事件清掉这个标记。
 inline constexpr const char* kLeaveRequestedAt = "__leaveRequestedAt";
-inline constexpr long long kLeaveGraceSeconds = 600;
 
 // An explicit leave intent is durable until a real join event or manual restore.
 // A cache entry (even after ten minutes) is not evidence of joining again.
@@ -120,16 +119,5 @@ bool groupDiscoveryBlocked(Storage& st, const std::string& adapterId,
 }
 
 inline std::string leaveRequestStamp() { return std::to_string(static_cast<long long>(std::time(nullptr))); }
-
-inline bool leaveRecentlyRequested(const std::string& stamp,
-                                   long long now = static_cast<long long>(std::time(nullptr))) {
-    if (stamp.empty()) return false;
-    try {
-        const long long at = std::stoll(stamp);
-        return at <= now && now - at < kLeaveGraceSeconds;
-    } catch (...) {
-        return false;
-    }
-}
 
 }  // namespace dice

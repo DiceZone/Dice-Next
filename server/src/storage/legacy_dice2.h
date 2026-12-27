@@ -101,7 +101,6 @@ struct AttrVal {
     std::vector<AttrVal> set;
     uint64_t payloadBytes = 0;           // unsupported function: never executed
 
-    bool isInt()  const { return kind == Kind::Int; }
     bool isStr()  const { return kind == Kind::Str; }
     long long asInt() const {
         if (kind == Kind::Int) return i;
@@ -114,7 +113,6 @@ struct AttrVal {
         if (kind == Kind::Bool) return b ? 1 : 0;
         return 0;
     }
-    std::string asStr() const { return kind == Kind::Str ? s : std::string(); }
     nlohmann::json toJson() const {
         switch (kind) {
             case Kind::Bool: return b;
@@ -228,7 +226,6 @@ inline std::map<std::string, AttrVal> readAnysTableImpl(BReader& r, bool gbKeys,
     }
     return out;
 }
-inline std::map<std::string, AttrVal> readAnysTable(BReader& r) { return readAnysTableImpl(r, false, 0); }
 
 // ─── Character cards (PlayerCards.RDconf) ────────────────────
 // CharaCard::readb is a tag-stream: [string tag] + payload, until "END".

@@ -19,7 +19,6 @@
 #include "../config/scoped_settings.h"
 #include "../core/dice/dice_engine.h"
 #include "../core/dice/dice_expression.h"
-#include "../core/dice/dice_rules.h"
 #include "../common/utils.h"
 #include "../common/markdown.h"
 #include "../common/reply_preview.h"
@@ -3709,11 +3708,6 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 and orm::c(&GroupSettingRow::key) == key));
         if (rows.empty()) { GroupSettingRow r; r.platform=plat; r.groupId=gid; r.key=key; r.value=val; s->insert(r); }
         else { auto r = rows.front(); r.value = val; s->update(r); }
-    };
-    static auto agsGet = [](decltype(st) s, const std::string& adapterId,
-                            const std::string& plat, const std::string& gid,
-                            const std::string& key) -> std::string {
-        return accountGroupSetting(*s, adapterId, plat, gid, key);
     };
     static auto agsSet = [](decltype(st) s, const std::string& adapterId,
                             const std::string& plat, const std::string& gid,

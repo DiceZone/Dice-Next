@@ -43,26 +43,4 @@ private:
     }
 };
 
-// ─── Convenience factory functions ───────────────────────────
-
-inline AppException makeNotFoundError(const std::string& resource, const std::string& id = "") {
-    std::ostringstream msg;
-    msg << resource;
-    if (!id.empty()) msg << " '" << id << "'";
-    msg << " not found";
-    return AppException(ApiErrorCode::kNotFound, msg.str());
-}
-
-inline AppException makeConflictError(const std::string& detail) {
-    return AppException(ApiErrorCode::kConflict, "resource conflict", detail);
-}
-
-inline AppException makeInternalError(const std::string& detail = "") {
-    return AppException(ApiErrorCode::kInternalError, "internal server error", detail);
-}
-
-inline AppException makeBadRequestError(int code, const std::string& detail) {
-    return AppException(intToApiErrorCode(code), detail);
-}
-
 }  // namespace dice

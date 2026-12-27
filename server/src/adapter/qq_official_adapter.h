@@ -2111,7 +2111,6 @@ private:
         return target;
     }
 
-    static const json* dataObj(const json& j) { return catofficial::media::dataObject(j); }
     static std::string field(const json& j, const char* key) { return catofficial::media::field(j, key); }
     static size_t jsonSize(const json& v, size_t fallback) { return catofficial::media::jsonSize(v, fallback); }
     static int jsonInt(const json& v, int fallback) { return catofficial::media::jsonInt(v, fallback); }

@@ -80,12 +80,6 @@ struct CQCode {
      */
     static CQCode fromString(const std::string& cq);
 
-    /**
-     * @brief Extract all CQ codes from a raw message string.
-     * @param raw  Raw message text possibly containing multiple CQ codes.
-     * @return Vector of parsed CQCode objects in order of appearance.
-     */
-    static std::vector<CQCode> parseMultiple(const std::string& raw);
 };
 
 }  // namespace dice

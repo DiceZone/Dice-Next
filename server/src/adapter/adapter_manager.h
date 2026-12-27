@@ -318,16 +318,6 @@ public:
         return it == lastActiveAt_.end() ? std::string() : it->second;
     }
 
-    /// Broadcast a reply to all connected adapters.
-    /// Usually you'd want to reply through the same adapter that received the message.
-    void broadcastToAll(const std::string& /*text*/) {
-        for (auto& [id, a] : adapters_) {
-            if (a->isConnected()) {
-                // broadcast is adapter-specific
-            }
-        }
-    }
-
 private:
     void markActive(const std::string& adapterId) {
         if (adapterId.empty()) return;

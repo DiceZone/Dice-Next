@@ -136,11 +136,6 @@ public:
     /// merges). Caller must hold rulesLock() exclusively, or run at startup.
     static void resetAliases();
 
-    /// Load every rule pack in @p dir (rules/*.json) and merge each pack's
-    /// "alias" block into the global synonym table. Returns the count registered.
-    /// Call once at startup before serving (rule-pack system P1, global merge).
-    static int loadRulePackAliases(const std::string& dir);
-
     /// Copy a named card verbatim (attributes, text metadata and locks).
     /// The destination is created or replaced; bindings are left unchanged.
     bool copyCard(const std::string& user, const std::string& source,
@@ -167,8 +162,6 @@ private:
     // Internal helpers keyed by (user, cardName).
     std::map<std::string, int> attrsOf(const std::string& user,
                                        const std::string& name) const;
-    void saveAttrsOf(const std::string& user, const std::string& name,
-                     const std::map<std::string, int>& attrs);
     nlohmann::json rawCardJson(const std::string& user, const std::string& name) const;
     void saveRawCardJson(const std::string& user, const std::string& name,
                          const nlohmann::json& j);

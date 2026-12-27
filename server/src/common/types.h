@@ -131,15 +131,6 @@ enum class ConnectionMode {
     kHTTP      = 2,
 };
 
-inline const char* connectionModeToString(ConnectionMode mode) {
-    switch (mode) {
-        case ConnectionMode::kForwardWS: return "forward_ws";
-        case ConnectionMode::kReverseWS: return "reverse_ws";
-        case ConnectionMode::kHTTP:      return "http";
-        default:                         return "unknown";
-    }
-}
-
 inline ConnectionMode connectionModeFromString(const std::string& s) {
     if (s == "forward_ws") return ConnectionMode::kForwardWS;
     if (s == "reverse_ws") return ConnectionMode::kReverseWS;
@@ -155,16 +146,6 @@ enum class AdapterStatus {
     kConnected = 2,
     kError = 3,
 };
-
-inline const char* adapterStatusToString(AdapterStatus status) {
-    switch (status) {
-        case AdapterStatus::kStopped:    return "stopped";
-        case AdapterStatus::kConnecting: return "connecting";
-        case AdapterStatus::kConnected:  return "connected";
-        case AdapterStatus::kError:      return "error";
-        default:                         return "unknown";
-    }
-}
 
 // ─── Match Type (Reply Matching) ─────────────────────────────
 
@@ -185,35 +166,6 @@ inline const char* matchTypeToString(MatchType type) {
     }
 }
 
-inline MatchType matchTypeFromString(const std::string& s) {
-    if (s == "keyword") return MatchType::kKeyword;
-    if (s == "prefix")  return MatchType::kPrefix;
-    if (s == "regex")   return MatchType::kRegex;
-    if (s == "search")  return MatchType::kSearch;
-    return MatchType::kKeyword;
-}
-
-// ─── Dice Type ───────────────────────────────────────────────
-
-enum class DiceType {
-    kStandard  = 0,   // XdY
-    kCOC       = 1,   // Call of Cthulhu
-    kDND       = 2,   // Dungeons & Dragons
-    kFate      = 3,   // Fate RPG
-    kL5R       = 4,   // Legend of the Five Rings
-};
-
-inline const char* diceTypeToString(DiceType type) {
-    switch (type) {
-        case DiceType::kStandard: return "standard";
-        case DiceType::kCOC:      return "coc";
-        case DiceType::kDND:      return "dnd";
-        case DiceType::kFate:     return "fate";
-        case DiceType::kL5R:      return "l5r";
-        default:                  return "unknown";
-    }
-}
-
 // ─── Session Status ──────────────────────────────────────────
 
 enum class GameLogStatus {
@@ -221,15 +173,6 @@ enum class GameLogStatus {
     kPaused    = 1,
     kCompleted = 2,
 };
-
-inline const char* gameLogStatusToString(GameLogStatus status) {
-    switch (status) {
-        case GameLogStatus::kActive:    return "active";
-        case GameLogStatus::kPaused:    return "paused";
-        case GameLogStatus::kCompleted: return "completed";
-        default:                        return "unknown";
-    }
-}
 
 // ─── API Error Codes ─────────────────────────────────────────
 
@@ -270,35 +213,6 @@ enum class ApiErrorCode {
 
 inline int toInt(ApiErrorCode code) {
     return static_cast<int>(code);
-}
-
-inline ApiErrorCode intToApiErrorCode(int code) {
-    switch (code) {
-        case 0:    return ApiErrorCode::kSuccess;
-        case 401:  return ApiErrorCode::kUnauthorized;
-        case 404:  return ApiErrorCode::kNotFound;
-        case 409:  return ApiErrorCode::kConflict;
-        case 500:  return ApiErrorCode::kInternalError;
-        case 1001: return ApiErrorCode::kAdapterNotFound;
-        case 1002: return ApiErrorCode::kAdapterAlreadyExists;
-        case 1003: return ApiErrorCode::kAdapterConnectFailed;
-        case 1004: return ApiErrorCode::kAdapterTimeout;
-        case 1005: return ApiErrorCode::kAdapterInvalidConfig;
-        case 1006: return ApiErrorCode::kAdapterDisabled;
-        case 2001: return ApiErrorCode::kDiceInvalidExpression;
-        case 2002: return ApiErrorCode::kDiceRuleNotFound;
-        case 2003: return ApiErrorCode::kDiceInvalidRuleValue;
-        case 3001: return ApiErrorCode::kMigrationVersionMismatch;
-        case 3002: return ApiErrorCode::kMigrationSchemaFailed;
-        case 3003: return ApiErrorCode::kMigrationDataCorrupted;
-        case 3004: return ApiErrorCode::kMigrationLegacyNotFound;
-        case 3005: return ApiErrorCode::kMigrationFormatUnknown;
-        case 3006: return ApiErrorCode::kMigrationImportFailed;
-        case 3007: return ApiErrorCode::kMigrationBackupFailed;
-        case 3008: return ApiErrorCode::kMigrationAlreadyRunning;
-        case 3009: return ApiErrorCode::kMigrationPartialSuccess;
-        default:   return ApiErrorCode::kInternalError;
-    }
 }
 
 inline const char* apiErrorCodeMessage(ApiErrorCode code) {

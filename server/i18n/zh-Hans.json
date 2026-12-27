@@ -491,7 +491,6 @@
   },
   "help": {
     "main": "Dice!Next 指令帮助\n· 投骰：.r .rh .rb/.rp .ww .dx/.rdx\n· 检定：.ra .rc .rav对抗 .sc理智 .en成长\n· 人物卡：.st 录卡 .pc 多卡管理\n· 生成：.coc .dnd .name\n· 牌堆：.deck .draw .gacha\n· 娱乐：.jrrp .nn .set\n· 管理：.bot .group .log .ob .dismiss .send\n· 账号：.bind 绑定身份 .info 查看标识 .cloud 云服务与授权\n输入 .help <指令> 看详情（如 .help ra）；.helpdoc 看全部条目。\nDice!Next 测试群：933145116\n如有故障或建议欢迎加群反馈",
-    "entry_missing": "帮助词条「{entry}」暂未收录，请查阅文档。",
     "unknown": "没有找到「{topic}」的帮助。试试 .helpdoc 查看可用条目。",
     "redirect": "未找到「{topic}」，为你显示相近词条「{match}」。",
     "suggestions": "未找到「{topic}」，你可能想查：\n{list}",
@@ -703,9 +702,6 @@
     "private": "你在私聊窗口想让{self}走哪呢？"
   },
   "game": {
-    "created": "已创建游戏：{name}",
-    "untitled": "未命名",
-    "usage": ".game new [桌名] // 新建跑团桌",
     "group_only": "请在群内使用团务指令×",
     "new": "{self}创建新游戏「{game_id}」成功√",
     "join_code": "团号：{code}",
@@ -731,7 +727,6 @@
     "kicked": "{self}已将{tid}踢下桌√",
     "kick_not_player": "{nick}要踢走的{tid}不在桌上×",
     "over": "游戏「{game_id}」已终结√",
-    "over_log_hint": "（本群日志仍在记录，如需结束请 .log end）",
     "roulette_set": "{self}已为{face}面骰启用轮盘骰√",
     "roulette_hist": "{self}本轮轮盘骰记录如下:\n{hist}",
     "roulette_empty": "{self}并未在本桌用过轮盘骰×",
@@ -893,9 +888,6 @@
     "failed": "操作模组「{name}」失败：{error}",
     "web_admin": "远程获取、更新和重装尚未开放聊天指令，请在 WebUI 的模组管理页操作。",
     "usage": "模组 .mod\n.mod list // 列出全局模组\n.mod on|off <模组> // 全局启停\n.mod info|detail <模组> // 查看信息\n.mod reload|del <模组> // 重载或删除"
-  },
-  "authorize": {
-    "sent": "许可申请已发送给 Master。"
   },
   "ob": {
     "group_only": "旁观功能只能在群里使用哦。",
@@ -1207,8 +1199,7 @@
     "done_official": "QQ 官方机器人不能修改群名片。之后的回复最上面会显示：{card}",
     "auto_on": "已开启名片自动同步：属性变化时会即时更新群名片。当前：{card}",
     "auto_on_official": "已开启名片自动同步。QQ 官方机器人不能修改群名片，之后的回复最上面会显示：{card}",
-    "auto_off": "已关闭名片自动同步。",
-    "default_template": "{nick} 力量{力量} 敏捷{敏捷} 意志{意志} HP{生命值} SAN{理智}"
+    "auto_off": "已关闭名片自动同步。"
   },
   "welcome": {
     "group_only": "入群欢迎词只能在群里设置哦。",

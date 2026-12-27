@@ -463,8 +463,6 @@ public:
 
     /// Path of the separate transcript-log database file.
     const std::string& logPath() const noexcept { return logDbPath_; }
-    /// Path of the separate character-card database file.
-    const std::string& cardPath() const noexcept { return cardDbPath_; }
     /// Path of the separate chat-history database file.
     const std::string& chatPath() const noexcept { return chatDbPath_; }
 

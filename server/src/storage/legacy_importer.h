@@ -71,9 +71,6 @@ public:
     /// Returns the number of group configs imported.
     int importGroupConfigs(const std::string& file);
 
-    /// Get the latest import report (cumulative).
-    const MigrationReport& getReport() const noexcept { return report_; }
-
 private:
     Database& db_;
     std::string legacyDataPath_;

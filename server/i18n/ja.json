@@ -485,7 +485,6 @@
   },
   "help": {
     "main": "Dice!Next ヘルプ\n- ロール: .r .rh .rb/.rp .ww .dx\n- 判定: .ra .rc .rav .sc(SAN) .en(成長)\n- シート: .st .pc（複数枚）\n- 生成: .coc .dnd .name\n- デッキ: .deck .draw .gacha\n- 娯楽: .jrrp .nn .set\n- 管理: .bot .group .log .ob .dismiss .send\n- アカウント: .bind（身分紐付け）.info（識別子）.cloud（クラウド）\n詳細は .help <コマンド>（例 .help ra）；.helpdoc で全項目一覧。\nDice!Next テストグループ：933145116\n不具合やご提案がありましたら、グループに参加してお知らせください。",
-    "entry_missing": "ヘルプ項目「{entry}」はまだ利用できません。ドキュメントをご確認ください。",
     "unknown": "「{topic}」のヘルプが見つかりません。.helpdoc で項目一覧をご確認ください。",
     "redirect": "「{topic}」が見つからないため、近い項目「{match}」を表示します。",
     "suggestions": "「{topic}」が見つかりません。次の項目はいかがですか？\n{list}",
@@ -697,9 +696,6 @@
     "private": "個別チャットで {self} に何処から退出してほしいのですか？"
   },
   "game": {
-    "created": "ゲームを作成しました: {name}",
-    "untitled": "無題",
-    "usage": ".game new [名前] // 卓を新規作成",
     "group_only": "チーム管理コマンドはグループ専用です×",
     "new": "{self}が新しいゲーム「{game_id}」を作成しました√",
     "join_code": "団号：{code}",
@@ -725,7 +721,6 @@
     "kicked": "{self}は{tid}を退席させました√",
     "kick_not_player": "{nick}が退席させたい{tid}は着席していません×",
     "over": "ゲーム「{game_id}」は終了しました√",
-    "over_log_hint": "（グループログは記録中です。終了するには .log end）",
     "roulette_set": "{self}は{face}面ダイスのルーレットを有効にしました√",
     "roulette_hist": "今回のルーレット記録:\n{hist}",
     "roulette_empty": "{self}はこのテーブルでルーレットを使っていません×",
@@ -887,9 +882,6 @@
     "failed": "Mod「{name}」の操作に失敗しました：{error}",
     "web_admin": "リモート取得・更新・再インストールのチャットコマンドは未対応です。WebUI の Mod 管理を使用してください。",
     "usage": "Mod .mod\n.mod list // グローバル Mod 一覧\n.mod on|off <Mod> // グローバル切替\n.mod info|detail <Mod> // 情報表示\n.mod reload|del <Mod> // 再読込または削除"
-  },
-  "authorize": {
-    "sent": "認可リクエストをマスターへ送信しました。"
   },
   "ob": {
     "group_only": "観戦機能はグループでのみ利用できます。",
@@ -1201,8 +1193,7 @@
     "done_official": "公式QQボットはグループ名札を変更できません。以後の返信の先頭に表示します: {card}",
     "auto_on": "名札の自動同期ON: 能力値の変化に合わせてグループ名札が即時更新されます。現在: {card}",
     "auto_on_official": "名札の自動同期ON。公式QQボットはグループ名札を変更できないため、以後の返信の先頭に表示します: {card}",
-    "auto_off": "名札の自動同期OFF。",
-    "default_template": "{nick} STR{力量} DEX{敏捷} POW{意志} HP{生命值} SAN{理智}"
+    "auto_off": "名札の自動同期OFF。"
   },
   "welcome": {
     "group_only": "入群歓迎メッセージはグループ内でのみ設定できます。",

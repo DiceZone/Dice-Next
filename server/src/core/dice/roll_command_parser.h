@@ -146,31 +146,6 @@ inline std::string renderScriptDetail(const std::string& matched, const std::str
     return detail.empty() || detail == value ? matched + "=" + value : matched + "=" + detail + "=" + value;
 }
 
-/// DiceScript's detail omits the final total for composite expressions. Keep a
-/// simple die trace concise (`2[2d1=1+1]` already starts with its result), but
-/// append the numeric value to a composite trace (`2[2d1=1+1]+3=5`).
-inline std::string renderNumericDetail(const std::string& value,
-                                       const std::string& rawDetail) {
-    const std::string detail = rawDetail.empty() ? value : rawDetail;
-    if (detail.empty() || value.empty() || detail == value) return detail;
-    bool valueWithAnnotations = detail.rfind(value + "[", 0) == 0;
-    int depth = 0;
-    if (valueWithAnnotations) {
-        for (size_t i = value.size(); i < detail.size(); ++i) {
-            if (detail[i] == '[') ++depth;
-            else if (detail[i] == ']') {
-                if (--depth < 0) { valueWithAnnotations = false; break; }
-            } else if (depth == 0 &&
-                       !std::isspace(static_cast<unsigned char>(detail[i]))) {
-                valueWithAnnotations = false;
-                break;
-            }
-        }
-        if (depth != 0) valueWithAnnotations = false;
-    }
-    return valueWithAnnotations ? detail : detail + "=" + value;
-}
-
 inline bool isNumericResult(dicescript_value_type type) {
     return type == DICESCRIPT_VALUE_INT || type == DICESCRIPT_VALUE_FLOAT;
 }

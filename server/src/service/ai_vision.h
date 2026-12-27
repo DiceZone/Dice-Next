@@ -34,7 +34,6 @@ inline json conf(ConfigManager& cfg) {
 }
 inline bool enabled(ConfigManager& cfg) { return ai::enabled(cfg) && conf(cfg).value("enabled", false); }
 inline int maxImages(ConfigManager& cfg) { int n = conf(cfg).value("max_images", 2); return n < 1 ? 1 : (n > 4 ? 4 : n); }
-inline bool passUrl(ConfigManager&) { return false; }
 inline size_t maxImageBytes(ConfigManager& cfg) { return (size_t)normalizeSettings(conf(cfg))["max_image_kb"].get<int>() * 1024; }
 inline std::string defaultPrompt() {
     return "请用一两句话客观、简洁地描述这张图片里的主要内容（人物、物体、场景、文字等）。"

@@ -1328,7 +1328,7 @@ private:
             result.unsupported ? DiceFailureKind::kUnsupportedSyntax : DiceFailureKind::kEvaluation);
         if (result.value < (std::numeric_limits<int>::min)() || result.value > (std::numeric_limits<int>::max)())
             return DiceResult::failure(expr, "result is out of range", 2001, DiceFailureKind::kEvaluation);
-        return DiceResult::success(expr, {}, static_cast<int>(result.value), false, false, result.detail, result.detail);
+        return DiceResult::success(expr, {}, static_cast<int>(result.value), result.detail, result.detail);
     }
 
     /// 引擎给出的英文错误换成当前语言的说明。
@@ -6725,28 +6725,6 @@ public:
         return n;
     }
 
-    /// 把规则包(rules/*.json)的 computed 区块合并进全局衍生公式表。返回合并条数。
-    /// 启动期调用（与 alias 合并并列）。computedRegistry/attrMax 在私有区定义，
-    /// 同类内可互访、前向引用无碍。
-    static int loadRulePackComputed(const std::string& dir) {
-        int n = 0; std::error_code ec;
-        if (!std::filesystem::is_directory(dir, ec)) return 0;
-        for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
-            if (ec || !e.is_regular_file() || e.path().extension() != ".json") continue;
-            try {
-                std::ifstream f(e.path(), std::ios::binary);
-                std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                json j = json::parse(body);
-                if (!j.contains("computed") || !j["computed"].is_object()) continue;
-                for (auto& [canon, formula] : j["computed"].items())
-                    if (formula.is_string() && !formula.get<std::string>().empty()) {
-                        computedRegistry()[canon] = formula.get<std::string>(); ++n;
-                    }
-            } catch (...) {}
-        }
-        return n;
-    }
-
     // ─── 规则包注册表（P2：.set 切换 + WebUI 管理）─────────────
     struct RulePack {
         std::string name, fullName, version, file, dir, author;
@@ -6780,8 +6758,7 @@ public:
     }
 
     /// 加载 @p dir 下所有规则包(rules/*.json)：① 填充元数据表(供 .set / WebUI)
-    /// ② 合并 alias/computed 到全局表。返回加载的规则包数。统一入口，替代分散的
-    /// loadRulePackAliases / loadRulePackComputed（仍保留以兼容，但 main 只调本函数）。
+    /// ② 合并 alias/computed 到全局表。返回加载的规则包数。
     static int loadRulePacks(const std::string& dir,
                              const std::string& ownerBundle = {},
                              const std::string& ownerBundleFolder = {}, bool fallback = false) {
@@ -6817,8 +6794,9 @@ public:
                         if (formula.is_string() && !formula.get<std::string>().empty()) {
                             computedRegistry()[canon] = formula.get<std::string>(); ++cc;
                         }
-                else if (j.contains("computed") && j["computed"].is_object())
+                } else if (j.contains("computed") && j["computed"].is_object()) {
                     cc = (int)j["computed"].size();
+                }
                 // 技能默认值（"defaults":{"技能":数值}）→ 全局默认值表（可覆盖内置）。
                 if (enabled && j.contains("defaults") && j["defaults"].is_object())
                     for (auto& [nm, val] : j["defaults"].items())
@@ -7106,10 +7084,6 @@ private:
                 st->insert(r);
             } else { auto r = rows.front(); r.value = value; st->update(r); }
         } catch (...) {}
-    }
-    void setGroupEnabled(const Message& msg, bool enabled) {
-        if (msg.type == MessageType::kPrivate || msg.targetId.empty()) return;
-        setGroupSetting(msg, "enabled", enabled ? "1" : "0");
     }
 
 public:
@@ -7983,11 +7957,6 @@ public:
         for (const auto* key : {"leaving", "left", "__removed"})
             if (getGroupSettingFor(platform, groupId, key, adapterId) == "1") return true;
         return false;
-    }
-
-    bool groupCommandInactiveFor(const std::string& platform, const std::string& groupId,
-                                 const std::string& adapterId, int days) const {
-        return days > 0 && groupCommandIdleDays(platform, groupId, adapterId) >= days;
     }
 
     int groupCommandIdleDays(const std::string& platform, const std::string& groupId,
@@ -10234,11 +10203,6 @@ private:
         // 开团时也会领到不同的随机团号，不会覆盖或串进同一会话。
         std::unique_lock<std::mutex> gameLock(gameSessionMutex());
         std::string rest = command_spacing::subcommand(trim(cmd.substr(4)), {"new"});
-        auto v = [&](std::initializer_list<std::pair<std::string, std::string>> kv) {
-            std::map<std::string, std::string> m;
-            for (auto& [k, val] : kv) m[k] = val;
-            return m;
-        };
         const std::string nick = displayName(msg);
         if (msg.type != MessageType::kGroup) return i18n_.tr(loc, "game.group_only");
         std::string action = rest.substr(0, rest.find_first_of(" \t"));
@@ -10478,7 +10442,7 @@ private:
 
     // ─── 衍生属性上限（规则包 computed，数据驱动）────────────────
     // 全局合并的「规范名 → 公式」表，启动时由规则包 computed 区块覆盖/扩充
-    // （loadRulePackComputed，镜像 alias 的全局合并）。内置 COC7 三项作 seed，
+    // （loadRulePacks，与 alias 一样全局合并）。内置 COC7 三项作 seed，
     // 即使没有规则包也保持现状行为。⚠️ 注册仅启动期、attrMax 服务期并发读。
     static std::map<std::string, std::string> builtinComputed() {
         return {
@@ -10558,10 +10522,6 @@ private:
     /// model.xml 的衍生属性值（text='javascript' 翻成本程序 DSL）：属性名→公式。
     /// 读属性未显式设置时回退到此（如 闪避=敏捷/2、精神=意志*10、最大生命值=(体质+体型)/10）。
     static std::map<std::string, std::string>& derivedRegistry() { static std::map<std::string, std::string> m; return m; }
-    static void resetDerived() { derivedRegistry().clear(); }
-    /// 把 model.xml 的 text='javascript' 公式翻成 computed DSL（属性名留待 evalComputedFormula
-    /// 自动 canonical 解析）；允许白名单数学函数、数值比较和三元，不接入 JS 执行器。
-    static std::string translateModelExpr(std::string s) { return legacy_model::expression(std::move(s)); }
 
     // Keep Next's integer-division DSL while accepting explicit Math.floor/ceil,
     // safe numeric conditionals and short-circuit defaults from old XML models.
@@ -12690,7 +12650,6 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
         }
     }
     /// "YYYY-MM-DD" → 距今整天数（正午锚点避开 DST 边界）；无法解析 → -1。
-    /// inactiveGroups / groupInactiveDays 共用（此前两处各抄一份解析逻辑）。
     static int daysSinceYmd(const std::string& ymd) {
         if (ymd.size() < 10) return -1;
         std::tm tm{};
@@ -12702,21 +12661,6 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
         if (then <= 0) return -1;
         int d = static_cast<int>((std::time(nullptr) - then) / 86400.0);
         return d < 0 ? 0 : d;
-    }
-    /// Groups whose last activity is older than @p days (0 → none). For #47.
-    std::vector<std::pair<std::string, std::string>> inactiveGroups(int days) const {
-        std::vector<std::pair<std::string, std::string>> out;
-        if (days <= 0) return out;
-        auto* st = db_.getStorage(); if (!st) return out;
-        try {
-            namespace orm = sqlite_orm;
-            for (auto& r : st->get_all<GroupSettingRow>(
-                    orm::where(orm::c(&GroupSettingRow::key) == std::string("lastActiveAt")))) {
-                int d = daysSinceYmd(r.value);
-                if (d >= 0 && d >= days) out.emplace_back(r.platform, r.groupId);
-            }
-        } catch (...) {}
-        return out;
     }
     /// 距某群上次活跃的天数（按 lastActiveAt）。无记录 → 一个很大的数（视为长期不活跃）。
     int groupInactiveDays(const std::string& platform, const std::string& gid) const {

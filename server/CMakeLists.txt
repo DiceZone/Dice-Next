@@ -223,7 +223,6 @@ set(SOURCES
     src/core/causal/counter_store.cpp
     src/core/persona/persona_manager.cpp
     src/message/cq_code.cpp
-    src/message/message_formatter.cpp
     src/platform/system_info.cpp
     src/platform/host_metrics.cpp
     src/i18n/i18n.cpp

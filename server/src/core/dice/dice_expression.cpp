@@ -237,8 +237,7 @@ DiceResult DiceExpression::evaluate(const std::string& input, const DiceExpressi
         if (sep != combined)       formatted += "=" + combined;
         if (combined != totalStr)  formatted += "=" + totalStr;
 
-        return DiceResult::success(input, results, total, false, false,
-                                    formatted, formatted);
+        return DiceResult::success(input, results, total, formatted, formatted);
     } catch (const AppException& e) {
         return DiceResult::failure(input, e.userMessage(), e.errorCodeInt(),
                                    DiceFailureKind::kEvaluation);

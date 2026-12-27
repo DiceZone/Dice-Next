@@ -120,11 +120,6 @@ inline std::string formatTimeInTimezone(std::time_t t, const char* fmt) {
     return buf;
 }
 
-/// 当前配置时区的墙上时间 ISO（无 Z）。
-inline std::string nowLocalIso() {
-    return formatTimeInTimezone(std::time(nullptr), "%Y-%m-%dT%H:%M:%S");
-}
-
 /// 解析 "YYYY-MM-DDTHH:MM:SS[.mmm][Z]"（按 UTC）→ epoch；失败返回 0。
 inline std::time_t parseIsoUtcToEpoch(const std::string& iso) {
     if (iso.size() < 19 || iso[4] != '-' || iso[10] != 'T') return 0;
@@ -158,13 +153,6 @@ inline std::string toLower(const std::string& s) {
     std::string result = s;
     std::transform(result.begin(), result.end(), result.begin(),
         [](unsigned char c) { return std::tolower(c); });
-    return result;
-}
-
-inline std::string toUpper(const std::string& s) {
-    std::string result = s;
-    std::transform(result.begin(), result.end(), result.begin(),
-        [](unsigned char c) { return std::toupper(c); });
     return result;
 }
 
@@ -212,13 +200,6 @@ inline std::string replaceAll(std::string str, const std::string& from, const st
 
 // ─── Random Utilities ────────────────────────────────────────
 
-inline int randomInt(int min, int max) {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-    std::uniform_int_distribution<int> dis(min, max);
-    return dis(gen);
-}
-
 // ─── Path Utilities ──────────────────────────────────────────
 
 inline bool pathExists(const std::string& path);
@@ -231,12 +212,6 @@ inline void setStartupEpoch() { g_startupTime = std::chrono::system_clock::now()
 inline long long getStartupEpoch() {
     return std::chrono::duration_cast<std::chrono::seconds>(
         g_startupTime.time_since_epoch()).count();
-}
-
-inline std::string dirName(const std::string& path) {
-    auto pos = path.find_last_of("/\\");
-    if (pos == std::string::npos) return ".";
-    return path.substr(0, pos);
 }
 
 inline std::string baseName(const std::string& path) {

@@ -177,15 +177,6 @@ TEST(RollCommandParser, DiceScriptResultsMustBeNumeric) {
     ASSERT_FALSE(roll_command::isNumericResult(DICESCRIPT_VALUE_ARRAY));
 }
 
-TEST(RollCommandParser, CompositeDiceScriptDetailIncludesFinalTotal) {
-    ASSERT_EQ(roll_command::renderNumericDetail("2", "2[2d1=1+1]"),
-              std::string("2[2d1=1+1]"));
-    ASSERT_EQ(roll_command::renderNumericDetail("5", "2[2d1=1+1]+3"),
-              std::string("2[2d1=1+1]+3=5"));
-    ASSERT_EQ(roll_command::renderNumericDetail("3", ""),
-              std::string("3"));
-}
-
 TEST(PluginCommandPriority, ExactCoreNamesStayReservedButLongerPluginWordsDoNot) {
     ASSERT_TRUE(plugin_command_priority::isReservedCoreCommand("ra"));
     ASSERT_TRUE(plugin_command_priority::isReservedCoreCommand("rah"));
@@ -218,10 +209,19 @@ TEST(RollCommandParser, AdapterJsonBoundaryReplacesMalformedUtf8) {
     ASSERT_TRUE(decoded.at("content").get<std::string>().find("reply:") == 0);
     ASSERT_TRUE(encoded.find("\xef\xbf\xbd") != std::string::npos);
 }
-TEST(MessageFormat, ScopedProfileMayOverrideGlobalTraditional) {
-    ASSERT_FALSE(IAdapter::resolveCardMessageMode(false, -1));
-    ASSERT_FALSE(IAdapter::resolveCardMessageMode(false, 0));
-    ASSERT_TRUE(IAdapter::resolveCardMessageMode(false, 1));
+TEST(RollCommandParser, LetterXMultipliesOnlyBetweenOperands) {
+    const auto check = [](const char* input, const char* expression, const char* reason) {
+        const auto parsed = roll_command::parse(input, false);
+        ASSERT_EQ(parsed.expression, std::string(expression));
+        ASSERT_EQ(parsed.reason, std::string(reason));
+    };
+    check("3d6x2", "3d6*2", "");
+    check("3d6X2+1 x3", "3d6*2+1", "x3");
+    check("4d6k3x2 伤害", "4d6k3*2", "伤害");
+    check("2x3d6", "2*3d6", "");
+    check("3#3d6x2", "3#3d6*2", "");
+    check("1d6 x2", "1d6", "x2");
+    check("1d6xyz", "1d6", "xyz");
 }
 
 // Chat text reaches these parsers unfiltered; a deeply nested one must be refused, not overflow the stack.
@@ -252,25 +252,4 @@ TEST(RollCommandParser, DeepNestingIsRefusedByEveryEngine) {
     DiceExpression expression([](int) { return 1; });
     ASSERT_EQ(expression.evaluate(repeat("(", 60) + "1" + repeat(")", 60)).modifiedTotal, 1);
     ASSERT_EQ(expression.evaluate(repeat("1+", 99) + "1").modifiedTotal, 100);
-}
-
-TEST(MessageFormat, ScopedProfileMayOverrideGlobalRich) {
-    ASSERT_TRUE(IAdapter::resolveCardMessageMode(true, -1));
-    ASSERT_FALSE(IAdapter::resolveCardMessageMode(true, 0));
-    ASSERT_TRUE(IAdapter::resolveCardMessageMode(true, 1));
-}
-
-TEST(RollCommandParser, LetterXMultipliesOnlyBetweenOperands) {
-    const auto check = [](const char* input, const char* expression, const char* reason) {
-        const auto parsed = roll_command::parse(input, false);
-        ASSERT_EQ(parsed.expression, std::string(expression));
-        ASSERT_EQ(parsed.reason, std::string(reason));
-    };
-    check("3d6x2", "3d6*2", "");
-    check("3d6X2+1 x3", "3d6*2+1", "x3");
-    check("4d6k3x2 伤害", "4d6k3*2", "伤害");
-    check("2x3d6", "2*3d6", "");
-    check("3#3d6x2", "3#3d6*2", "");
-    check("1d6 x2", "1d6", "x2");
-    check("1d6xyz", "1d6", "xyz");
 }

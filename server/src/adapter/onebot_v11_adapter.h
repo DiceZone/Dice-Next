@@ -2227,25 +2227,6 @@ private:
         return "\xe4\xba\x8b\xe4\xbb\xb6 " + (post.empty() ? std::string("?") : post);             // 事件
     }
 
-    /// Strip CQ codes from text to get clean content for command matching
-    static std::string stripCQ(const std::string& raw) {
-        std::string result;
-        result.reserve(raw.size());
-        bool inCQ = false;
-        for (size_t i = 0; i < raw.size(); ++i) {
-            if (raw[i] == '[' && i + 1 < raw.size() && raw[i + 1] == 'C' && raw.substr(i, 4) == "[CQ:") {
-                inCQ = true;
-                continue;
-            }
-            if (inCQ && raw[i] == ']') {
-                inCQ = false;
-                continue;
-            }
-            if (!inCQ) result += raw[i];
-        }
-        return result;
-    }
-
     static int64_t parseId(const std::string& id) {
         try { return std::stoll(identity::BindingStore::rawQQ(id)); } catch (...) { return 0; }
     }

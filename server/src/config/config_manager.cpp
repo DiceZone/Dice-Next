@@ -327,7 +327,6 @@ bool ConfigManager::loadLocked() {
                 DICE_LOG_ERROR("无法创建默认配置：{}；请检查配置目录权限。", error);
                 return false;
             }
-            splitLayout_ = true;
             createdOnLoad_ = true;
             return true;
         }
@@ -360,7 +359,6 @@ bool ConfigManager::loadLocked() {
             if (currentKey.empty()) DICE_LOG_INFO("首次运行已生成管理 API 密钥；密钥内容不写入日志。");
         }
         config_ = std::move(loaded);
-        splitLayout_ = true;
         return true;
     } catch (const std::exception& e) {
         DICE_LOG_ERROR("配置读取失败：{}", e.what());
@@ -418,7 +416,6 @@ bool ConfigManager::save() {
             std::string error;
             ensureApiKey(config_);
             if (validateConfig(config_, error) && writeSplitConfig(configPath_, config_, error)) {
-                splitLayout_ = true;
                 DICE_LOG_DEBUG("配置已保存至「{}」。", configPath_);
                 snapshot = config_;
                 snapshotWriter = snapshotWriter_;
@@ -476,7 +473,6 @@ bool ConfigManager::setAndSave(const std::string& key, const json& value) {
                 return false;
             }
             config_.swap(candidate);
-            splitLayout_ = true;
         } catch (const std::exception& e) {
             DICE_LOG_ERROR("配置保存失败：{}；未应用此次修改。", e.what());
             return false;

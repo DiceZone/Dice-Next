@@ -48,12 +48,6 @@ constexpr int kAll       = 0b1111;
 inline const std::vector<std::pair<std::string, int>>& eventCatalog() {
     return notice_rules::catalog();
 }
-// 某区域掩码覆盖的全部事件（指令 .notice level N 的展开）。
-inline std::vector<std::string> eventsForMask(int mask) {
-    std::vector<std::string> v;
-    for (auto& [op, area] : eventCatalog()) if ((area & mask) && !notice_rules::optInOnly(op)) v.push_back(op);
-    return v;
-}
 
 // 同一个故障只在开始时通知一次，之后持续发生也不再重复推送：
 //   · 距上次出现已超过 resolvedAfter 秒 → 视为已恢复，再出现时当作新故障立即通知；

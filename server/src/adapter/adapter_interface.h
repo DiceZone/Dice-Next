@@ -170,22 +170,11 @@ public:
     static PresentationStyle presentationStyle() noexcept {
         return static_cast<PresentationStyle>(presentationStyle_.load());
     }
-    // Backward-compatible API for plugins and old tests. "card" now means the
-    // standard Markdown profile; visual is an independent third profile.
-    static void setCardMessageMode(bool enabled) noexcept {
-        setPresentationStyle(enabled ? PresentationStyle::kStandard : PresentationStyle::kTraditional);
-    }
-    static bool cardMessageMode() noexcept { return presentationStyle() != PresentationStyle::kTraditional; }
     static int parseFormatOverride(const std::string& v) {
         if (v == "traditional") return static_cast<int>(PresentationStyle::kTraditional);
         if (v == "standard" || v == "card") return static_cast<int>(PresentationStyle::kStandard);
         if (v == "visual") return static_cast<int>(PresentationStyle::kVisual);
         return -1;
-    }
-    // Kept for source compatibility with older plugins; new code resolves the
-    // full three-state profile through effectivePresentationStyle().
-    static bool resolveCardMessageMode(bool globalEnabled, int scopedMode) noexcept {
-        return scopedMode < 0 ? globalEnabled : scopedMode > 0;
     }
     /// 每个适配器可单独覆盖出站消息形式（-1=跟随全局，0/1/2=传统/标准/视觉）。
     void setMessageFormatOverride(int mode) noexcept { messageFormatOverride_.store(mode); }

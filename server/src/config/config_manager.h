@@ -119,9 +119,6 @@ public:
     /// editor/atomic-write temporary files and subdirectories are not.
     static bool isConfigurationFile(const std::string& relativePath);
 
-    /// True after the configuration has been loaded from the split directory.
-    bool usingSplitLayout() const noexcept { return splitLayout_; }
-
     /// True only for the startup that had to create a fresh config directory.
     /// The caller can use this to export existing runtime state once.
     bool createdOnLoad() const noexcept { return createdOnLoad_; }
@@ -137,7 +134,6 @@ private:
     mutable std::mutex mutex_;
     std::vector<ConfigChangeCallback> changeCallbacks_;
     std::function<void(const json&)> snapshotWriter_;
-    bool splitLayout_ = false;
     bool createdOnLoad_ = false;
     bool discardedObsoleteDefaultConfig_ = false;
 

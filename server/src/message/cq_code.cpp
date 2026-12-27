@@ -79,36 +79,4 @@ CQCode CQCode::fromString(const std::string& cq) {
 // CQCode::parseMultiple
 // ═══════════════════════════════════════════════════════════════
 
-std::vector<CQCode> CQCode::parseMultiple(const std::string& raw) {
-    std::vector<CQCode> result;
-
-    auto begin = std::sregex_iterator(raw.begin(), raw.end(), kCQRegex);
-    auto end   = std::sregex_iterator();
-
-    for (auto it = begin; it != end; ++it) {
-        CQCode code;
-        code.type = cqTypeFromString((*it)[1].str());
-
-        std::string paramsTail = (*it)[2].str();
-
-        auto pBegin = std::sregex_iterator(paramsTail.begin(), paramsTail.end(), kParamRegex);
-        auto pEnd   = std::sregex_iterator();
-
-        for (auto pIt = pBegin; pIt != pEnd; ++pIt) {
-            std::string key = (*pIt)[1].str();
-            std::string val = (*pIt)[2].str();
-
-            while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) {
-                val.pop_back();
-            }
-
-            code.params[key] = val;
-        }
-
-        result.push_back(std::move(code));
-    }
-
-    return result;
-}
-
 }  // namespace dice

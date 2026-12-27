@@ -161,11 +161,6 @@ private:
     /// accepts "d100" the way the original does ("d100" → "1d100").
     static std::string preprocessForParse(const std::string& input);
 
-    // ─── Helpers ──────────────────────────────────────────────
-
-    std::string formatDetail(const std::string& expr,
-                             const std::vector<int>& results,
-                             int total, int modified);
 };
 
 }  // namespace dice

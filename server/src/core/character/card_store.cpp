@@ -26,7 +26,7 @@ CharacterCardStore::CharacterCardStore(Database& db) : db_(db) {}
 // Global synonym registry: alias (lowercased ASCII) → canonical name. Seeded
 // with the built-in COC7 defaults so behavior is unchanged even with no rule
 // packs present; rule packs (rules/*.json "alias") merge in additively at
-// startup via loadRulePackAliases (P1 of the rule-pack system: GLOBAL merge —
+// startup via CommandRouter::loadRulePacks (P1 of the rule-pack system: GLOBAL merge —
 // any alias works regardless of active system; per-rule scoping is later).
 // Runtime reloads write under rulesLock() exclusively; canonical() reads under
 // a shared lock. Callers already holding either lock use canonicalUnlocked().
@@ -107,27 +107,6 @@ void CharacterCardStore::registerAlias(const std::string& alias, const std::stri
     aliasRegistry()[key] = canonName;
 }
 
-int CharacterCardStore::loadRulePackAliases(const std::string& dir) {
-    int n = 0;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(dir, ec)) return 0;
-    for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec || !e.is_regular_file() || e.path().extension() != ".json") continue;
-        try {
-            std::ifstream f(e.path(), std::ios::binary);
-            std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            json j = json::parse(body);
-            if (!j.contains("alias") || !j["alias"].is_object()) continue;   // 非规则包/无 alias 区块
-            for (auto& [canon, arr] : j["alias"].items()) {
-                if (!arr.is_array()) continue;
-                for (auto& a : arr)
-                    if (a.is_string()) { registerAlias(a.get<std::string>(), canon); ++n; }
-            }
-        } catch (...) {}   // 坏文件跳过，不影响其它规则包
-    }
-    return n;
-}
-
 // ─── Internal helpers ────────────────────────────────────────
 
 namespace {
@@ -190,45 +169,6 @@ std::map<std::string, int> CharacterCardStore::attrsOf(
         DICE_LOG_WARN("CardStore: attrsOf failed: {}", e.what());
     }
     return result;
-}
-
-void CharacterCardStore::saveAttrsOf(const std::string& user, const std::string& name,
-                                     const std::map<std::string, int>& attrs) {
-    auto* st = db_.getCardStorage();
-    if (!st) return;
-    json j = json::object();
-    for (const auto& [k, v] : attrs) j[k] = v;
-    try {
-        auto rows = st->get_all<CharacterCardRow>(
-            orm::where(orm::c(&CharacterCardRow::userId) == user
-                       and orm::c(&CharacterCardRow::name) == name),
-            orm::order_by(&CharacterCardRow::updatedAt).desc());
-        // 保留旧 JSON 里的非整数键（"__meta" 锁/文本等），只重建整数属性。
-        if (!rows.empty() && !rows.front().attrs.empty()) {
-            try {
-                json old = json::parse(rows.front().attrs);
-                if (old.is_object())
-                    for (auto it = old.begin(); it != old.end(); ++it)
-                        if (!it.value().is_number_integer() && !attrs.count(it.key())) j[it.key()] = it.value();
-            } catch (...) {}
-        }
-        if (rows.empty()) {
-            CharacterCardRow row;
-            row.userId = user;
-            row.groupId = "";
-            row.name = name;
-            row.attrs = j.dump();
-            row.updatedAt = nowIso();
-            st->insert(row);
-        } else {
-            CharacterCardRow row = rows.front();
-            row.attrs = j.dump();
-            row.updatedAt = nowIso();
-            st->update(row);
-        }
-    } catch (const std::exception& e) {
-        DICE_LOG_ERROR("CardStore: saveAttrsOf failed: {}", e.what());
-    }
 }
 
 // ─── 卡片元数据（"__meta"：锁 / 文本属性）────────────────────────

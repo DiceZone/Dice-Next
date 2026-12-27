@@ -66,9 +66,6 @@ inline void enrichOrigin(ProcessingOrigin &origin, AdapterManager &adapters) {
 inline ProcessingOrigin messageOrigin(const Message &message, AdapterManager &adapters) {
     return adapters.logOrigin(message);
 }
-inline ProcessingOrigin eventOrigin(const BotEvent &event, AdapterManager &adapters) {
-    return adapters.logOrigin(event);
-}
 inline std::string eventTitle(const std::string &op) {
     static const std::vector<std::pair<std::string, std::string>> titles{
         {"trust", "信任等级变更"},

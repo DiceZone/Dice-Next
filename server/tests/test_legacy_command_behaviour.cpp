@@ -1871,10 +1871,10 @@ TEST(AutoCleanup, MissingHistoryAndProtectedGroupsNeverQualifyForInactivity) {
     LegacyFixture f;
     const auto old = "2020-01-01T00:00:00.000Z";
     f.router.setGroupSettingFor(f.msg.platform, f.msg.targetId, "lastCommandAt", old);
-    ASSERT_FALSE(f.router.groupCommandInactiveFor(f.msg.platform, f.msg.targetId, f.msg.adapterId, 30));
+    ASSERT_FALSE(f.router.groupCommandIdleDays(f.msg.platform, f.msg.targetId, f.msg.adapterId) >= 30);
     f.setting("lastCommandAt", old);
-    ASSERT_TRUE(f.router.groupCommandInactiveFor(f.msg.platform, f.msg.targetId, f.msg.adapterId, 30));
-    ASSERT_FALSE(f.router.groupCommandInactiveFor(f.msg.platform, f.msg.targetId, "other", 30));
+    ASSERT_TRUE(f.router.groupCommandIdleDays(f.msg.platform, f.msg.targetId, f.msg.adapterId) >= 30);
+    ASSERT_FALSE(f.router.groupCommandIdleDays(f.msg.platform, f.msg.targetId, "other") >= 30);
     for (const auto* key : {"cleanupExempt", "locked", "activeLog"}) {
         f.setting(key, "1");
         ASSERT_TRUE(f.router.groupCleanupExempt(f.msg.platform, f.msg.targetId, f.msg.adapterId));
@@ -1882,7 +1882,7 @@ TEST(AutoCleanup, MissingHistoryAndProtectedGroupsNeverQualifyForInactivity) {
         f.setting(key, "");
     }
     f.setting("lastCommandAt", "broken");
-    ASSERT_FALSE(f.router.groupCommandInactiveFor(f.msg.platform, f.msg.targetId, f.msg.adapterId, 30));
+    ASSERT_FALSE(f.router.groupCommandIdleDays(f.msg.platform, f.msg.targetId, f.msg.adapterId) >= 30);
     ASSERT_EQ(f.router.cleanupLocalRecords(0, 30).second, 0);
 }
 

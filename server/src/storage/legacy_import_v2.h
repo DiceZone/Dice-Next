@@ -1818,19 +1818,6 @@ inline LegacyChat readChat(legacy2::BReader& r) {
     throw std::runtime_error("旧群配置缺少结束标签");
 }
 
-inline void upsertGroupSetting(Database& db, const std::string& platform, const std::string& gid,
-                               const std::string& key, const std::string& value) {
-    auto* st = db.getStorage(); if (!st) return;
-    try {
-        auto rows = st->get_all<GroupSettingRow>(orm::where(
-            orm::c(&GroupSettingRow::platform) == platform
-            and orm::c(&GroupSettingRow::groupId) == gid
-            and orm::c(&GroupSettingRow::key) == key));
-        if (!rows.empty()) { auto row = rows.front(); row.value = value; st->update(row); }
-        else { GroupSettingRow row; row.platform = platform; row.groupId = gid; row.key = key; row.value = value; st->insert(row); }
-    } catch (...) {}
-}
-
 inline bool legacyLogHeader(const std::string& line, std::string& sender, std::string& uid, std::string& stamp) {
     const size_t close = line.rfind(") ");
     if (close == std::string::npos || close + 21 != line.size()) return false;
