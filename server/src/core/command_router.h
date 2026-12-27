@@ -6812,7 +6812,7 @@ public:
                 } else if (j.contains("alias") && j["alias"].is_object()) {
                     ag = (int)j["alias"].size();
                 }
-                if (enabled && j.contains("computed") && j["computed"].is_object())
+                if (enabled && j.contains("computed") && j["computed"].is_object()) {
                     for (auto& [canon, formula] : j["computed"].items())
                         if (formula.is_string() && !formula.get<std::string>().empty()) {
                             computedRegistry()[canon] = formula.get<std::string>(); ++cc;

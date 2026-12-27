@@ -471,8 +471,9 @@ TEST(RuleReload, UploadDisableEnableAndDeleteRestoreAliasesAndSkillDefaults) {
 
     std::filesystem::create_directory("rules");
     const auto file = std::filesystem::path("rules/reload-test.json");
-    { std::ofstream out(file); out << R"({"name":"reload-test","alias":{"急救":["reloadaid"]},"defaults":{"reloadaid":77}})"; }
+    { std::ofstream out(file); out << R"({"name":"reload-test","alias":{"急救":["reloadaid"]},"defaults":{"reloadaid":77},"computed":{"reloadcomputed":"体质*2"}})"; }
     ASSERT_EQ(CommandRouter::reloadRulePacks({"rules"}), 1);
+    ASSERT_EQ(CommandRouter::rulePacks().front().computedCount, 1);
     ASSERT_EQ(CharacterCardStore::canonical("reloadaid"), std::string("急救"));
     ASSERT_TRUE(f.run(".ra(1) reloadaid").find("/77") != std::string::npos);
     ASSERT_TRUE(f.run(".ra(1) 急救").find("/77") != std::string::npos);
@@ -480,6 +481,8 @@ TEST(RuleReload, UploadDisableEnableAndDeleteRestoreAliasesAndSkillDefaults) {
     std::filesystem::rename(file, "rules/reload-test.json.disabled");
     ASSERT_EQ(CommandRouter::reloadRulePacks({"rules"}), 1);
     ASSERT_FALSE(CommandRouter::rulePacks().front().enabled);
+    // A disabled pack still reports how many formulas it holds.
+    ASSERT_EQ(CommandRouter::rulePacks().front().computedCount, 1);
     ASSERT_EQ(CharacterCardStore::canonical("reloadaid"), std::string("reloadaid"));
     ASSERT_TRUE(f.run(".ra(1) 急救").find("/30") != std::string::npos);
     std::filesystem::rename("rules/reload-test.json.disabled", file);
