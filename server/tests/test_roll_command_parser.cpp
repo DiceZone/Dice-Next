@@ -224,6 +224,36 @@ TEST(MessageFormat, ScopedProfileMayOverrideGlobalTraditional) {
     ASSERT_TRUE(IAdapter::resolveCardMessageMode(false, 1));
 }
 
+// Chat text reaches these parsers unfiltered; a deeply nested one must be refused, not overflow the stack.
+TEST(RollCommandParser, DeepNestingIsRefusedByEveryEngine) {
+    const auto repeat = [](const std::string& part, int count) {
+        std::string out;
+        for (int i = 0; i < count; ++i) out += part;
+        return out;
+    };
+    const std::vector<std::string> inputs = {
+        repeat("(", 5000), repeat("(", 5000) + "1" + repeat(")", 5000), repeat("-", 5000) + "1", repeat("+", 5000) + "1",
+        repeat("1*", 5000) + "1", repeat("1+", 5000) + "1", "1" + repeat("d1", 5000), repeat("1d(", 5000) + "1" + repeat(")", 5000),
+        repeat("[", 5000), repeat("x=", 5000) + "1", repeat("1?", 5000) + "1", "x" + repeat(".a", 5000), repeat("1\n", 5000),
+    };
+    for (const auto& input : inputs) {
+        DiceExpression expression([](int) { return 1; });
+        ASSERT_FALSE(expression.evaluate(input).ok());
+        (void)onedice::eval(input, 100);
+        (void)roll_command::parse(input, false);
+        dicescript_runtime_options options{};
+        dicescript_default_runtime_options(&options);
+        std::unique_ptr<dicescript_context, decltype(&dicescript_context_destroy)> context(
+            dicescript_context_create(&options), &dicescript_context_destroy);
+        const auto result = std::make_unique<dicescript_script_result>();
+        dicescript_context_run(context.get(), input.c_str(), result.get());
+        ASSERT_FALSE(result->ok != 0);
+    }
+    DiceExpression expression([](int) { return 1; });
+    ASSERT_EQ(expression.evaluate(repeat("(", 60) + "1" + repeat(")", 60)).modifiedTotal, 1);
+    ASSERT_EQ(expression.evaluate(repeat("1+", 99) + "1").modifiedTotal, 100);
+}
+
 TEST(MessageFormat, ScopedProfileMayOverrideGlobalRich) {
     ASSERT_TRUE(IAdapter::resolveCardMessageMode(true, -1));
     ASSERT_FALSE(IAdapter::resolveCardMessageMode(true, 0));

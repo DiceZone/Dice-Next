@@ -42,6 +42,7 @@ struct ASTNode {
 
     int value = 0;             // For kNumber
     int diceSides = 0;         // For kDiceRoll (alternative to right child)
+    int depth = 1;             // Levels below and including this node
 
     ASTNode() = default;
 
@@ -104,6 +105,7 @@ private:
     int checkedValue(int64_t value) const;
     std::vector<DiceToken> tokens_;
     size_t pos_ = 0;
+    int nesting_ = 0;
     std::string lastExpression_;
     DiceExpressionOptions options_;
 

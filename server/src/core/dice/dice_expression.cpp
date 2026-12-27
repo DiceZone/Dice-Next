@@ -60,6 +60,19 @@ bool leadingMinus(const std::string& text) { return !text.empty() && text.front(
 constexpr int kMaxDice = 1000;
 constexpr size_t kSortAbove = 20;       // the original lists larger rolls in ascending order
 constexpr size_t kMaxExpansion = 256;   // and leaves out expansions longer than this
+// Parsing, evaluation and destruction recurse with the expression. Input comes from
+// chat messages, so the depth is limited well below what a 512 KiB stack can hold.
+constexpr int kMaxDepth = 150;
+
+[[noreturn]] void throwTooDeep() {
+    throw AppException(ApiErrorCode::kDiceInvalidExpression, "expression is nested too deeply");
+}
+
+std::unique_ptr<ASTNode> withDepth(std::unique_ptr<ASTNode> node) {
+    node->depth = 1 + std::max(node->left ? node->left->depth : 0, node->right ? node->right->depth : 0);
+    if (node->depth > kMaxDepth) throwTooDeep();
+    return node;
+}
 
 void requireDiceCount(int count) {
     if (count < 0)
@@ -91,7 +104,7 @@ std::unique_ptr<ASTNode> ASTNode::makeDiceRoll(
     n->kind = Kind::kDiceRoll;
     n->left = std::move(count);
     n->right = std::move(sides);
-    return n;
+    return withDepth(std::move(n));
 }
 
 std::unique_ptr<ASTNode> ASTNode::makeBinaryOp(
@@ -103,7 +116,7 @@ std::unique_ptr<ASTNode> ASTNode::makeBinaryOp(
     n->op = op;
     n->left = std::move(l);
     n->right = std::move(r);
-    return n;
+    return withDepth(std::move(n));
 }
 
 std::unique_ptr<ASTNode> ASTNode::makeSpecial(Kind kind, char op, std::unique_ptr<ASTNode> l,
@@ -113,7 +126,7 @@ std::unique_ptr<ASTNode> ASTNode::makeSpecial(Kind kind, char op, std::unique_pt
     n->op = op;
     n->left = std::move(l);
     n->right = std::move(r);
-    return n;
+    return withDepth(std::move(n));
 }
 
 std::unique_ptr<ASTNode> ASTNode::makeUnaryMinus(
@@ -122,7 +135,7 @@ std::unique_ptr<ASTNode> ASTNode::makeUnaryMinus(
     n->kind = Kind::kUnaryMinus;
     n->op = '~';
     n->left = std::move(operand);
-    return n;
+    return withDepth(std::move(n));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -157,6 +170,7 @@ DiceResult DiceExpression::evaluate(const std::string& input, const DiceExpressi
         return DiceResult::failure(input, std::string("lex error: ") + e.what(), 2001);
     }
     pos_ = 0;
+    nesting_ = 0;
 
     if (tokens_.empty() || tokens_.back().type == TokenType::EOF_TOKEN && tokens_.size() == 1) {
         return DiceResult::failure(input, "empty expression", 2001);
@@ -606,6 +620,13 @@ std::unique_ptr<ASTNode> DiceExpression::parseTerm() {
 // DiceExpr → Factor 'd' Factor
 
 std::unique_ptr<ASTNode> DiceExpression::parseFactor() {
+    struct Level {
+        int& value;
+        explicit Level(int& nesting) : value(++nesting) {}
+        ~Level() { --value; }
+    } level(nesting_);
+    if (nesting_ > kMaxDepth) throwTooDeep();
+
     // Handle unary plus/minus
     if (peek().type == TokenType::PLUS) {
         advance();  // Discard unary plus
