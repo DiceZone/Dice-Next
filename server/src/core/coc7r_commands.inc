@@ -1,7 +1,7 @@
 // Included inside CommandRouter. Native rules are opt-in and never register
 // aliases/defaults globally. Page references use the printed book pagination.
 bool coc7rOn(const Message& msg) const {
-    auto pack = activeRulePack(msg);
+    auto pack = activeRule(msg);
     return pack && pack->mechanics == coc7r::profile;
 }
 std::string coc7rText(Locale loc, const std::string& key, const I18n::Args& args = {}) const {
@@ -12,8 +12,8 @@ std::string coc7rText(Locale loc, const std::string& key, const I18n::Args& args
 bool coc7rOption(const Message& msg, const std::string& key) const {
     const auto saved = getGroupSetting(msg, "coc7r:option:" + key);
     if (!saved.empty()) return saved == "1";
-    auto pack = activeRulePack(msg);
-    if (pack && pack->nativeOptions.count(key)) return pack->nativeOptions.at(key);
+    auto pack = activeRule(msg);
+    if (pack && pack->options.count(key)) return pack->options.at(key);
     return coc7r::optionDefault(key);
 }
 bool coc7rRule(const Message& msg, const std::string& key) const { return coc7rOn(msg) && coc7rOption(msg, key); }

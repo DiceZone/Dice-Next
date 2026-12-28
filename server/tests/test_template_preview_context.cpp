@@ -32,7 +32,7 @@ TEST(TemplateSimulation, EveryBundledTextHasExampleDataInEveryLocale) {
                 {{"text", text}, {"simulation", simulation}, {"locale", localeToString(locale)}}, &i18n);
             const auto missing = result["simulation"]["unresolved"];
             // These braces are literal syntax examples, not reply arguments.
-            if (key == "fun.text.usage")
+            if (key == "fun.text.usage" || key == "help.topic.setrule")
                 continue;
             if (!missing.empty())
                 std::cerr << "Unresolved preview: " << localeToString(locale) << "/" << key << " " << missing << '\n';

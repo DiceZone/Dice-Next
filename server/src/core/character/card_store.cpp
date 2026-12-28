@@ -2,6 +2,7 @@
 #include "../../storage/database.h"
 #include "../../common/logger.h"
 #include "../rules_lock.h"
+#include "../rule_scope.h"
 
 #include <sqlite_orm/sqlite_orm.h>
 #include <nlohmann/json.hpp>
@@ -99,22 +100,44 @@ std::string CharacterCardStore::canonical(const std::string& name) {
     return canonicalUnlocked(name);
 }
 
-std::string CharacterCardStore::canonicalUnlocked(const std::string& name) {
-    // Lowercase ASCII letters for the synonym lookup (Chinese unaffected).
-    std::string key = name;
-    std::transform(key.begin(), key.end(), key.begin(),
+// Lowercase ASCII letters for the synonym lookup (Chinese unaffected).
+static std::string aliasKey(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
+std::string CharacterCardStore::canonicalUnlocked(const std::string& name) {
+    const auto* rule = rule_scope::rule();
+    if (rule) if (auto own = rule->canonical(name)) return *own;
     const auto& reg = aliasRegistry();
-    auto it = reg.find(key);
+    const auto key = aliasKey(name);
+    if (auto it = reg.find(key); it != reg.end()) return it->second;
+    if (!rule || rule->coc) {
+        const auto& names = rule_scope::legacyNames().alias;
+        if (auto it = names.find(key); it != names.end()) return it->second;
+    }
+    return name;
+}
+
+std::string CharacterCardStore::canonicalGlobal(const std::string& name) {
+    const auto& reg = aliasRegistry();
+    const auto it = reg.find(aliasKey(name));
     return it != reg.end() ? it->second : name;
+}
+
+bool CharacterCardStore::builtinName(const std::string& name) {
+    static const std::set<std::string> names = [] {
+        std::set<std::string> out;
+        for (const auto& [alias, canonical] : builtinAliases()) { out.insert(aliasKey(alias)); out.insert(aliasKey(canonical)); }
+        return out;
+    }();
+    return names.count(aliasKey(name)) != 0;
 }
 
 void CharacterCardStore::registerAlias(const std::string& alias, const std::string& canonName) {
     if (alias.empty() || canonName.empty()) return;
-    std::string key = alias;
-    std::transform(key.begin(), key.end(), key.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    aliasRegistry()[key] = canonName;
+    aliasRegistry()[aliasKey(alias)] = canonName;
 }
 
 // ─── Internal helpers ────────────────────────────────────────

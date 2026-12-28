@@ -131,6 +131,10 @@ public:
     /// Lock-free variant for queries inside an existing rule-registry lock.
     /// The caller must hold rulesLock() shared/exclusively, or run at startup.
     static std::string canonicalUnlocked(const std::string& name);
+    /// 只查全局同义词表，不看当前消息使用的规则。
+    static std::string canonicalGlobal(const std::string& name);
+    /// 内置同义词表里是否有这个写法（或以它为规范名）。
+    static bool builtinName(const std::string& name);
 
     /// Register one alias→canonical mapping into the global synonym table.
     /// Caller must hold rulesLock() exclusively, or run at startup.

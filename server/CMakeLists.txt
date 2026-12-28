@@ -216,6 +216,7 @@ set(SOURCES
     src/core/reply/reply_matcher.cpp
     src/core/reply/reply_manager.cpp
     src/core/character/card_store.cpp
+    src/core/rule_pack.cpp
     src/core/deck/card_deck.cpp
     src/core/mod/js_plugin_manager.cpp
     src/core/mod/lua_plugin_manager.cpp

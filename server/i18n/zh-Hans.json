@@ -566,7 +566,7 @@
       "send": "留言 .send\n.send <留言> // 把留言转交给骰主\n.send group <群号> <消息> // 骰主主动发送到群\n.send user <QQ号> <消息> // 骰主主动发送给用户\n.send <me|this> <消息> // 发送给自己或当前窗口",
       "log": "跑团记录 .log\n.log live [团名] // 开启实时云日志并取得观看地址（需 BDC 密钥）\n.log fork <原观看链接> [新名称] // 复制历史到新链接，也可用「编码#查看密码」或「编码 查看密码」续写\n.log new [名称] // 新建并开始记录\n.log on // 继续记录\n.log off // 暂停记录\n.log set <名称> // 换成另一份日志继续记录\n.log end // 结束并上传，发送链接与群文件\n.log halt // 强行结束，不上传\n.log list // 查看日志列表\n.log info [名称] // 查看日志的状态、条数与时长\n.log rename [旧名称] <新名称> // 给日志更名\n.log get [名称] // 重新上传并取链接\n.log temp // 上传到目前为止的内容，记录不中断\n.log del <名称> // 删除日志\n.log stat [名称] [--all] // 查看检定统计，--all 查看全团\n.log export [名称] // 只发群文件，不上传\n.log type <txt|html> // 设置群文件格式，需要群管理权限\n.log <time|timer> // 计时\n.log masterget <群号> [名称] // 骰主跨群取链接",
       "nn": "昵称 .nn\n.nn <新名> // 设定你在骰娘处显示的名字\n.nn // 清除昵称\n.nn clr // 清除所有群和私聊的昵称",
-      "set": "默认骰与规则系统 .set\n.set <1-9999> // 设置自己的默认骰面数，.r 不带表达式时使用\n.set // 清除个人默认骰覆盖（通常回到 D100；群规则包可设置群默认骰）\n.set list / show // 列出已启用规则包及当前群规则\n.set coc / .set dnd // 切换到 COC7 或 DND5E\n.set <规则键> // 群管理切换本群规则包，如 coc7、coc7r；可用键以 list 为准\n切换规则包会更新群默认骰；已有个人默认骰仍优先。不会自动改写旧人物卡。\nCOC 大成功/大失败房规另用 .setcoc，详见 .help setcoc。",
+      "set": "默认骰与规则 .set\n.set <1-9999> // 设置自己的默认骰面数，.r 不带表达式时使用\n.set // 清除自己的默认骰，改用本群或规则的默认骰\n.set list // 列出可用的规则，★ 为目前使用的规则\n.set <规则> // 切换规则，如 .set coc7；群聊由群管理员切换，私聊只影响自己\n.set coc / .set dnd // 切换到 COC7 或 DND5E\n.set off // 取消切换，恢复默认规则\n.help <规则> // 查看规则的说明与指令\n切换规则会更新本群默认骰，不会改写人物卡；个人默认骰优先。\n修改本群规则见 .help setrule；COC 大成功、大失败的判定见 .help setcoc。",
       "ww": "骰池 .ww\n.ww <N> [成功线] // WOD 加骰池，旧写法，如 .ww 5 或 .ww 5 7\n.ww <N>a<加骰线>c<成功线>[+附加成功] // 扩展写法，如 .ww 10a8c7+2\n.ww <N>a<加骰线>k<成功线>m<面数> // 使用其他面数的骰子，如 .ww 10a6k5m6\n.setww a8k6m9 // 设置本群的默认值，需要群管理权限\n.ww <属性>[+属性][a<加骰线>] // 以人物卡属性作骰数，如 .ww 力量+格斗a9\n加骰线默认 10，成功线默认 8。成功骰以⑦⑧⑨⑩标注，逐轮列出骰池和成功数。",
       "dx": "双十字 .dx\n.dx <骰数>c<临界值>[±最终修正] // 掷 d10，达到临界值即爆骰加骰，如 .dx 5c10+3\n.dx <骰数> <临界值> // 同上的分写形式\n.rdx // 旧版兼容别名，与 .dx 完全相同\n最终修正只在全部轮次汇总后应用一次。这是双十字专用判定，与普通掷骰不同。",
       "rdx": "双十字 .rdx\n.rdx <骰数>c<临界值>[±最终修正] // 旧版 Dice 兼容别名，与 .dx 完全相同，如 .rdx 5c10+3",
@@ -600,7 +600,8 @@
       "find": "查找帮助 .find\n.find <词> [词] // 在全部帮助条目的标题与正文中查找，多个词须同时出现\n.find <词> --page=2 // 查看下一页",
       "mh": "神话淬炼 .mh\n.mh <on|off> // 启用或停用本群的神话淬炼（COC 可选规则），需要群管理权限\n.mh // 查看本群与当前人物卡的状态\n.mh <add|del> // 手动标记或取消标记当前人物卡\n启用后，克苏鲁神话高于理智的调查员，此后的理智损失减半（向上取整）。",
       "setrav": "对抗规则 .setrav\n.setrav 1 // 双方成功等级相同时，技能值高的一方获胜\n.setrav 2 // 双方成功等级相同时，出目小的一方获胜（默认）\n.setrav show // 查看；.setrav clr // 恢复默认\n需要群管理权限。",
-      "setww": "骰池默认值 .setww\n.setww a<加骰线>k<成功线>m<面数> // 设置本群 .ww 的默认值，如 .setww a8k6m9，未写的项使用原本的默认值\n.setww show // 查看；.setww clr // 恢复为 a10k8m10\n需要群管理权限。"
+      "setww": "骰池默认值 .setww\n.setww a<加骰线>k<成功线>m<面数> // 设置本群 .ww 的默认值，如 .setww a8k6m9，未写的项使用原本的默认值\n.setww show // 查看；.setww clr // 恢复为 a10k8m10\n需要群管理权限。",
+      "setrule": "修改本群规则 .setrule（群管理员；私聊时只影响自己）\n.setrule // 查看目前使用的规则与自订内容\n.setrule def 侦查=40 闪避=敏捷/2 // 设置没有录入时的数值，可以写算式\n.setrule alias 侦查=观察,瞭望 // 添加同义词\n.setrule cmd 冲刺 移动{敏捷/5*2}米 // 添加指令，之后用 .冲刺 触发\n.setrule del 侦查 // 删除一项自订内容\n.setrule clr // 清除全部自订内容与导入的规则\n.setrule export [名称] // 把目前的规则导出为分享码\n.setrule import <分享码> // 导入他人分享的规则，只在本群使用"
     },
     "found": "找到 {count} 条帮助（第 {page}/{pages} 页）：{list}",
     "found_more": "用 .find {topic} --page={next} 查看下一页"
@@ -641,8 +642,7 @@
     "clock_none": "（暂无定时任务）",
     "clock_error": "保存定时任务失败。",
     "notice_usage": ".admin notice // 列出通知窗口\n.admin notice <窗口> <级别> // 设定通知级别，0 为移除\n.admin notice <窗口> +<级别> // 增加通知级别\n.admin notice <窗口> -<级别> // 移除通知级别\n.admin notice -<窗口> // 移除通知窗口\n窗口可写 me、this、qq <账号>、group <群号>。级别 1 例行、2 重要、4 关键、8 错误，可相加。",
-    "notice_send_usage": ".send notice <级别> <消息> // 按级别推送通知"
-,
+    "notice_send_usage": ".send notice <级别> <消息> // 按级别推送通知",
     "option_show": "{key} = {value}",
     "option_set": "已将 {key} 设置为 {value}。",
     "option_range": "{key} 的取值范围是 0～{max}。",
@@ -1147,7 +1147,64 @@
     "book_show": "本群默认规则书：{book}",
     "book_none": "本群尚未设置默认规则书，用 .ruleset 规则书 设置。",
     "book_cleared": "已清除本群默认规则书。",
-    "book_unknown": "没有名为「{book}」的规则书。"
+    "book_unknown": "没有名为「{book}」的规则书。",
+    "check": {
+      "result": "**{nick}** 进行 **{attr}** 检定{dc}：`{roll}`{verdict}",
+      "result_reason": "由于 **{reason}**，**{nick}** 进行 **{attr}** 检定{dc}：`{roll}`{verdict}",
+      "plain": "**{nick}** 进行检定{dc}：`{roll}`{verdict}",
+      "plain_reason": "由于 **{reason}**，**{nick}** 进行检定{dc}：`{roll}`{verdict}",
+      "verdict": " **{level}**",
+      "dc": "（难度 {dc}）",
+      "no_edge": "当前规则没有奖励骰或惩罚骰。"
+    },
+    "output_error": "引用的属性没有数值，或算式写法有误",
+    "set": {
+      "personal": "{nick} 已将私聊使用的规则切换为 {name}，默认骰 d{sides}。",
+      "help": "发送 {cmd} 查看这套规则的指令。",
+      "off": "已取消规则切换，目前使用 {name}。"
+    },
+    "overview": {
+      "title": "【{name}{version}】{author}",
+      "author": "作者：{author}",
+      "check": "{cmd} <技能> // 检定，掷 {dice}",
+      "create": "pc build // 按规则生成人物卡"
+    },
+    "custom": {
+      "title": "本窗口使用的规则：{name}",
+      "pack": "已导入规则「{name}」",
+      "empty": "没有自订内容。",
+      "saved": "已保存：{item}",
+      "deleted": "已删除「{item}」的自订内容。",
+      "not_found": "没有「{item}」的自订内容。",
+      "cleared": "已清除全部自订内容与导入的规则。",
+      "reserved": "「{cmd}」不能作为自订指令的名称。",
+      "bad_formula": "无法计算「{expr}」。请使用数字、属性名称与 + - * / 括号，例如 敏捷/2。",
+      "too_large": "内容过长，无法在聊天中处理，请使用管理面板。",
+      "exported": "「{name}」的分享码。在其他群发送 .setrule import 加分享码即可使用，也可以在管理面板的规则页导入。",
+      "exported_file": "规则内容较长，已作为群文件 {file} 发送，可在管理面板的规则页导入。",
+      "bad_code": "没有识别到规则内容，请发送完整的分享码。",
+      "imported": "已导入「{name}」并在本窗口使用：{attributes} 项属性、{commands} 个指令。.setrule clr // 移除"
+    },
+    "starter": {
+      "critical": "大成功",
+      "extreme": "极难成功",
+      "hard": "困难成功",
+      "success": "成功",
+      "failure": "失败",
+      "fumble": "大失败",
+      "full": "完全成功",
+      "partial": "部分成功",
+      "abilities": "属性",
+      "skills": "技能",
+      "strength": "力量",
+      "agility": "敏捷",
+      "investigate": "侦查",
+      "athletics": "运动",
+      "var_roll": "出目",
+      "var_skill": "技能",
+      "var_total": "结果",
+      "var_dc": "难度"
+    }
   },
   "helpdoc": {
     "list": "用 .help <条目> 查看对应帮助，例如 .help ra。\n完整条目较多，请在网页后台「帮助文档」页浏览/搜索。",

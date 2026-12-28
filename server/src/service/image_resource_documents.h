@@ -9,6 +9,7 @@
 #include <sqlite3.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
+#include <functional>
 #include <set>
 
 namespace dice::image_resources {
@@ -95,7 +96,8 @@ inline void writeAtomic(const fs::path& path,const std::string& bytes) {
 // This adapter only reads/writes declared data fields. It never executes plugins,
 // templates or expressions while discovering references.
 inline void configureDocuments(const std::shared_ptr<Service>& service,Database& db,ConfigManager& cfg,
-                               I18n& i18n,PersonaManager& personas,ReplyManager& replies,CardDeck& decks) {
+                               I18n& i18n,PersonaManager& personas,ReplyManager& replies,CardDeck& decks,
+                               std::function<std::vector<std::string>()> deckDirectories=[]{return std::vector<std::string>{"decks","data/decks"};}) {
     using namespace document_source_detail;
     const auto work=service->dataRoot().parent_path(), data=service->dataRoot();
     struct PendingRefresh {bool replies=false,decks=false;std::set<int> personas;};
@@ -161,9 +163,9 @@ inline void configureDocuments(const std::shared_ptr<Service>& service,Database&
                 const auto row=db.getStorage()->get<PersonaEntryRow>(std::stoi(identity["keys"][0].get<std::string>()));pending->personas.insert(row.personaId);
             }
         }
-    },[pending,&personas,&replies,&decks] {
+    },[pending,&personas,&replies,&decks,deckDirectories=std::move(deckDirectories)] {
         if(pending->replies)replies.loadRules();
-        if(pending->decks)decks.reload({"decks","data/decks"});
+        if(pending->decks)decks.reload(deckDirectories());
         for(const auto id:pending->personas)personas.loadIntoI18n(id);
         pending->replies=pending->decks=false;pending->personas.clear();
     });

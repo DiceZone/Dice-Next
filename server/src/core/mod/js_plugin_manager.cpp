@@ -1921,7 +1921,7 @@ bool JsPluginManager::hasCommand(const Message& message, const std::string& word
     return found;
 }
 
-std::string JsPluginManager::commandPrefix(const Message& message, const std::string& word) {
+std::string JsPluginManager::commandPrefix(const Message& message, const std::string& word, const std::vector<std::string>& files) {
     std::lock_guard<ScriptMutex> lk(mutex_);
     if (!ctx_ || word.empty()) return {};
     JS_UpdateStackTop(rt_);
@@ -1930,6 +1930,7 @@ std::string JsPluginManager::commandPrefix(const Message& message, const std::st
     std::string best;
     for (auto& e : exts_) {
         if (suspendedFiles_.count(e.second)) continue;
+        if (!files.empty() && std::find(files.begin(), files.end(), e.second) == files.end()) continue;
         ScriptFaultScope fault(suspendedFiles_, e.second);
         if (groupGate_ && !groupId.empty() && !e.second.empty()
             && !groupGate_(message.platform, groupId, "js:" + e.second, message.adapterId)) continue;

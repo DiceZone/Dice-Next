@@ -507,7 +507,7 @@ TEST(RuleReload, JsTemplatesWaitForReadersAndConcurrentDefaultChecksRemainUsable
     std::promise<void> started;
     auto writer = std::async(std::launch::async, [&] {
         started.set_value();
-        CommandRouter::reloadJsGameSystems({R"({"alias":{"生命值":["reloadhp"]},"defaultsComputed":{"闪避":"敏捷/2"}})"});
+        CommandRouter::reloadJsGameSystems({{"reload.js", R"({"alias":{"生命值":["reloadhp"]},"defaultsComputed":{"闪避":"敏捷/2"}})"}});
     });
     started.get_future().wait();
     const auto state = writer.wait_for(std::chrono::milliseconds(50));

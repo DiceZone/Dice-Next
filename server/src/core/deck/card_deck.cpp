@@ -151,7 +151,8 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
     // 文件名转 UTF-8：Windows 上 path::string() 返回系统 ANSI 码页(中文系统=GBK)，
     // 直接进 JSON/日志会变方块问号；u8string() 才是 UTF-8（测试机 Win2016 复现）。
     auto u8name = [](const fs::path& p) { return migration_resources::utf8(p.filename()); };
-    dice::legacy2::repairEncodedNames(d);
+    const bool rulepack = dir.starts_with("data/rulepacks/");
+    if (!rulepack) dice::legacy2::repairEncodedNames(d);
     auto repairPath = [&](fs::path path) {
         const auto name = u8name(path);
         if (migration_resources::validUtf8(name)) {
@@ -206,7 +207,8 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
                     decks_->put(it.key(), std::move(cards));
                     if (listed.empty() || std::find(listed.begin(), listed.end(), it.key()) != listed.end()) decks_->unlisted.erase(it.key());
                     else decks_->unlisted[it.key()] = true;
-                    sourceFiles_[it.key()] = {u8name(path), bundled};
+                    if (rulepack) sourceFiles_.erase(it.key());   // 随规则包管理，牌堆页只列出名称
+                    else sourceFiles_[it.key()] = {u8name(path), bundled};
                     ++count;
                 }
             }

@@ -69,6 +69,7 @@ static json makeDefaultConfig() {
             {"user_group", ""},
             {"user_group_enforce", false},
             {"user_group_invite", true},
+            {"default_rule", ""},                // 没有切换规则的窗口使用的规则；空 = COC7
             {"expression_mode", "enhanced"},    // enhanced / compatible / original / custom
             {"expression_order", json::array({"dicenext", "onedice", "dicescript"})},
             {"console_start_hidden", true},      // 启动即最小化到托盘（隐藏控制台，退出走托盘）

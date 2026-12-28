@@ -140,8 +140,9 @@ public:
     /// 标记「当前正在加载的插件」为规则类（gameSystem/coc.registerRule 桥接调用）。
     void markCurrentRulePlugin() { if (!loadingFile_.empty()) rulePluginFiles_.insert(loadingFile_); }
     /// seal.gameSystem.newTemplate(ByYaml) 的模板原文（JSON/YAML）收集，供宿主解析属性别名/衍生。
-    void addGameSystemTemplate(std::string s) { if (!s.empty()) gameSystemTemplates_.push_back(std::move(s)); }
-    std::vector<std::string> gameSystemTemplates() const {
+    void addGameSystemTemplate(std::string s) { if (!s.empty()) gameSystemTemplates_.emplace_back(loadingFile_, std::move(s)); }
+    /// 插件文件名与模板原文。
+    std::vector<std::pair<std::string, std::string>> gameSystemTemplates() const {
         std::lock_guard<ScriptMutex> lk(mutex_);
         return gameSystemTemplates_;
     }
@@ -216,7 +217,8 @@ public:
     bool hasCommand(const Message& message, const std::string& word);  // same, respecting per-group enable state
     /// 海豹允许省略指令与参数之间的空格（`.grow all` 可写成 `.growall`）。
     /// 返回 @p word 开头最长的一个已注册指令名；首词本身就是指令名时用 hasCommand。
-    std::string commandPrefix(const Message& message, const std::string& word);
+    /// @p files 不为空时只看这些插件文件。
+    std::string commandPrefix(const Message& message, const std::string& word, const std::vector<std::string>& files = {});
 
     // 供内嵌的 C 函数回调使用（经 JS_GetContextOpaque 取到 this）。
     void appendReply(const std::string& s) {
@@ -401,7 +403,7 @@ private:
     std::string dir_;              // 最近一次 loadDir/reload 的主目录（供 WebUI 管理）
     std::string modDir_;           // 规则类插件目录 data/mod（从 dir_ 推导）
     std::set<std::string> rulePluginFiles_;  // 本次加载中被标记为规则类的文件名
-    std::vector<std::string> gameSystemTemplates_;  // seal.gameSystem 模板原文
+    std::vector<std::pair<std::string, std::string>> gameSystemTemplates_;  // seal.gameSystem 模板原文
 
     std::unordered_map<std::string, std::string> kv_;   // 内存读缓存（启动时从 plugins.db 装载）
     sqlite3*            kvDb_ = nullptr;                 // 持久化后端：data/plugins.db

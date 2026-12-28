@@ -816,10 +816,12 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                                             content, j.value("signature", std::string()), verr)) {
                 jsonReply(fail(verr), std::move(cb)); return;
             }
-            std::string dir = jsMod.pluginDir().empty() ? "data/plugins/js" : jsMod.pluginDir();
-            std::error_code ec; std::filesystem::create_directories(dir, ec);
-            { std::ofstream f(std::filesystem::path(dir) / fname, std::ios::binary); f << content; }
-            int n = jsMod.reload(dir);
+            // 更新已安装的插件时写回原处；规则类插件在 data/mod。
+            const std::filesystem::path target = std::filesystem::path(jsMod.dirForFile(fname)) / fname;
+            std::error_code ec; std::filesystem::create_directories(target.parent_path(), ec);
+            { std::ofstream f(target, std::ios::binary); f << content; }
+            std::filesystem::remove(target.string() + ".disabled", ec);
+            int n = jsMod.reload(jsMod.pluginDir().empty() ? "data/plugins/js" : jsMod.pluginDir());
             CommandRouter::reloadJsGameSystems(jsMod.gameSystemTemplates());   // JS 规则插件属性模板同步
             jsonReply(ok(J{{"loaded", n}, {"plugins", pluginsJson(jsMod)}}), std::move(cb));
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
@@ -842,7 +844,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             if (enabled) { if (fs::exists(off)) fs::rename(off, on, ec); }
             else         { if (fs::exists(on))  fs::rename(on, off, ec); }
             if (ec) { jsonReply(fail(ec.message()), std::move(cb)); return; }
-            int n = jsMod.reload(dir);
+            int n = jsMod.reload(jsMod.pluginDir().empty() ? "data/plugins/js" : jsMod.pluginDir());   // dir 可能是 data/mod
             CommandRouter::reloadJsGameSystems(jsMod.gameSystemTemplates());   // JS 规则插件属性模板同步
             jsonReply(ok(J{{"loaded", n}, {"plugins", pluginsJson(jsMod)}}), std::move(cb));
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
@@ -858,7 +860,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             namespace fs = std::filesystem;
             std::error_code ec;
             fs::remove(fs::path(dir) / file, ec);  // remove exactly what was listed
-            int n = jsMod.reload(dir);
+            int n = jsMod.reload(jsMod.pluginDir().empty() ? "data/plugins/js" : jsMod.pluginDir());   // dir 可能是 data/mod
             CommandRouter::reloadJsGameSystems(jsMod.gameSystemTemplates());   // JS 规则插件属性模板同步
             jsonReply(ok(J{{"loaded", n}, {"plugins", pluginsJson(jsMod)}}), std::move(cb));
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
@@ -2646,7 +2648,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             out << content;
             out.close();
             if (!out) { jsonReply(fail("无法写入牌堆文件"), std::move(cb)); return; }
-            cardDeck.reload({"decks", "data/decks"});
+            cardDeck.reload(CommandRouter::deckDirectories());
             jsonReply(ok(J{{"filename", filename}, {"total_decks", cardDeck.deckCount()}}), std::move(cb));
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Post});
@@ -4225,32 +4227,6 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get, drogon::Put});
 
-    // ── 规则包管理（P2：导入/查看/删除，热重载）──────────────────
-    auto rulePackToJson = [](const CommandRouter::RulePack& p) {
-        J keys = J::array(); for (auto& k : p.setKeys) keys.push_back(k);
-        // 卡片：自定义指令 / 别名 / 屏蔽 三类指令，供前端像插件一样展示。
-        J custom = J::array(); for (auto& [k, v] : p.customCmds) custom.push_back(k);
-        J alias = J::array(); for (auto& [k, v] : p.cmdAlias) alias.push_back(J{{"from", k}, {"to", v}});
-        J disable = J::array(); for (auto& d : p.disableCmds) disable.push_back(d);
-        return J{{"name", p.name}, {"fullName", p.fullName}, {"version", p.version},
-                 {"author", p.author}, {"file", p.file}, {"diceSides", p.diceSides}, {"setKeys", keys},
-                 {"mechanics",p.mechanics}, {"options",p.nativeOptions},
-                 {"aliasGroups", p.aliasGroups}, {"computedCount", p.computedCount},
-                 {"manualCount", p.manualCount}, {"enabled", p.enabled},
-                 {"customCmds", custom}, {"cmdAlias", alias}, {"disableCmds", disable},
-                 {"helpCount", (int)p.helpEntries.size()},
-                 {"ownerBundle", p.ownerBundle}, {"ownerBundleFolder", p.ownerBundleFolder},
-                 {"builtin", CommandRouter::isBuiltinRulePack(p.file)}};   // 内置(coc7/dnd)不可删
-    };
-    app.registerHandler("/api/rules", [rulePackToJson](Req, CB&& cb) {
-        J arr = J::array();
-        {
-            std::shared_lock<std::shared_mutex> lk(rulesLock());
-            for (auto& p : CommandRouter::rulePacks()) arr.push_back(rulePackToJson(p));
-        }
-        jsonReply(ok(J{{"packs", arr}}), std::move(cb));
-    }, {drogon::Get});
-
     // Keep the paged library and source counters on one catalog. Historical
     // help.topic overrides stay in their original locale/format, not lossy files.
     auto helpCatalog = [&i18n, &jsMod, &luaMod](Locale loc, bool management) {
@@ -4380,104 +4356,6 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         CommandRouter::loadHelpFiles();
         jsonReply(ok(J{{"name", name}}), std::move(cb));
     }, {drogon::Delete});
-
-    // 查看规则包文件原文（data/rules/ 优先，再 rules/）。
-    app.registerHandler("/api/rules/file", [](Req req, CB&& cb) {
-        std::string file = baseName(req->getParameter("file"));
-        if (file.empty()) { jsonReply(fail("file required"), std::move(cb)); return; }
-        namespace fs = std::filesystem;
-        for (const char* d : {"data/rules", "rules", "i18n/rules"}) {
-            fs::path p = fs::path(d) / file; std::error_code ec;
-            if (fs::exists(p, ec)) {
-                std::ifstream f(p, std::ios::binary);
-                std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                jsonReply(ok(J{{"file", file}, {"content", body}}), std::move(cb)); return;
-            }
-        }
-        jsonReply(fail("not found"), std::move(cb));
-    }, {drogon::Get});
-
-    // 导入规则包：校验 JSON → 写 data/rules/ → 热重载。POST {filename, content}
-    app.registerHandler("/api/rules/upload", [](Req req, CB&& cb) {
-        try {
-            auto j = J::parse(req->body());
-            std::string fname = baseName(j.value("filename", std::string()));
-            std::string content = j.value("content", std::string());
-            if (fname.empty() || content.empty()) { jsonReply(fail("filename/content required"), std::move(cb)); return; }
-            if (fname.size() < 5 || fname.substr(fname.size() - 5) != ".json") fname += ".json";
-            try { auto pj = J::parse(content); if (!pj.is_object()) { jsonReply(fail("规则包应为 JSON 对象"), std::move(cb)); return; } }
-            catch (...) { jsonReply(fail("内容不是合法 JSON"), std::move(cb)); return; }
-            namespace fs = std::filesystem; std::error_code ec;
-            fs::create_directories("data/rules", ec);
-            { std::ofstream f(fs::path("data/rules") / fname, std::ios::binary | std::ios::trunc); f << content; }
-            int n = CommandRouter::reloadRulePacks({"rules", "data/rules"});
-            jsonReply(ok(J{{"loaded", n}}), std::move(cb));
-        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
-    }, {drogon::Post});
-
-    // 删除导入的规则包（仅 data/rules/，内置不可删）→ 热重载。POST {file}
-    app.registerHandler("/api/rules/delete", [](Req req, CB&& cb) {
-        try {
-            auto j = J::parse(req->body());
-            std::string file = baseName(j.value("file", std::string()));
-            if (file.empty()) { jsonReply(fail("file required"), std::move(cb)); return; }
-            if (CommandRouter::isBuiltinRulePack(file)) { jsonReply(fail("内置规则包不可删除"), std::move(cb)); return; }
-            namespace fs = std::filesystem; std::error_code ec;
-            fs::path p = fs::path("data/rules") / file;
-            if (!fs::exists(p, ec)) { p = fs::path("rules") / file; }   // 兼容旧根目录位置
-            if (!fs::exists(p, ec)) { jsonReply(fail("未找到该规则包"), std::move(cb)); return; }
-            fs::remove(p, ec);
-            int n = CommandRouter::reloadRulePacks({"rules", "data/rules"});
-            jsonReply(ok(J{{"loaded", n}}), std::move(cb));
-        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
-    }, {drogon::Post});
-
-    // 启用/停用规则包：重命名 <base>.json ↔ <base>.json.disabled → 热重载。POST {file, enabled}
-    app.registerHandler("/api/rules/toggle", [](Req req, CB&& cb) {
-        try {
-            auto j = J::parse(req->body());
-            std::string file = baseName(j.value("file", std::string()));
-            bool enable = j.value("enabled", true);
-            if (file.empty()) { jsonReply(fail("file required"), std::move(cb)); return; }
-            std::string base = CommandRouter::ruleBaseFile(file);   // 去 .disabled
-            namespace fs = std::filesystem; std::error_code ec;
-            // Never rename installed resources: store a user copy so disabling
-            // the native profile survives an application update.
-            if (!fs::exists(fs::path("data/rules")/base) && !fs::exists(fs::path("data/rules")/(base+".disabled")) &&
-                !fs::exists(fs::path("rules")/base) && !fs::exists(fs::path("rules")/(base+".disabled")) &&
-                fs::is_regular_file(fs::path("i18n/rules")/base)) {
-                fs::create_directories("data/rules");
-                fs::copy_file(fs::path("i18n/rules")/base,fs::path("data/rules")/base);
-            }
-            for (const char* d : {"data/rules", "rules"}) {
-                fs::path on = fs::path(d) / base, off = fs::path(d) / (base + ".disabled");
-                fs::path from = enable ? off : on, to = enable ? on : off;
-                if (fs::exists(from, ec)) { fs::rename(from, to, ec); break; }
-                if (fs::exists(to, ec)) break;   // 已是目标状态
-            }
-            int n = CommandRouter::reloadRulePacks({"rules", "data/rules"});
-            jsonReply(ok(J{{"loaded", n}}), std::move(cb));
-        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
-    }, {drogon::Post});
-
-    // 在线编辑：校验 JSON → 写回该规则包文件 → 热重载。PUT {file, content}
-    app.registerHandler("/api/rules/save", [](Req req, CB&& cb) {
-        try {
-            auto j = J::parse(req->body());
-            std::string file = baseName(j.value("file", std::string()));
-            std::string content = j.value("content", std::string());
-            if (file.empty()) { jsonReply(fail("file required"), std::move(cb)); return; }
-            try { auto pj = J::parse(content); if (!pj.is_object()) { jsonReply(fail("规则包应为 JSON 对象"), std::move(cb)); return; } }
-            catch (...) { jsonReply(fail("内容不是合法 JSON"), std::move(cb)); return; }
-            namespace fs = std::filesystem; std::error_code ec;
-            fs::path p = fs::path("data/rules") / file;
-            if (!fs::exists(p, ec)) { fs::path r = fs::path("rules") / file; if (fs::exists(r, ec)) p = r; }
-            fs::create_directories(p.parent_path(), ec);
-            { std::ofstream f(p, std::ios::binary | std::ios::trunc); f << content; }
-            int n = CommandRouter::reloadRulePacks({"rules", "data/rules"});
-            jsonReply(ok(J{{"loaded", n}}), std::move(cb));
-        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
-    }, {drogon::Put});
 
     // ── 黑白名单管理（用户/群 × 黑/白）────────────────────────────
     app.registerHandler("/api/banlist", [st, &cfg, &adapterMgr](Req req, CB&& cb) {

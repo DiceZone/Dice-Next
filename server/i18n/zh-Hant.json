@@ -566,7 +566,7 @@
       "send": "留言 .send\n.send <留言> // 把留言轉交給骰主\n.send group <群號> <訊息> // 骰主主動發送到群\n.send user <QQ號> <訊息> // 骰主主動發送給使用者\n.send <me|this> <訊息> // 傳送給自己或目前視窗",
       "log": "跑團記錄 .log\n.log live [團名] // 開啟即時雲日誌並取得觀看網址（需 BDC 金鑰）\n.log fork <原觀看連結> [新名稱] // 複製歷史到新連結，也可用「編碼#檢視密碼」或「編碼 檢視密碼」續寫\n.log new [名稱] // 新建並開始記錄\n.log on // 繼續記錄\n.log off // 暫停記錄\n.log set <名稱> // 換成另一份日誌繼續記錄\n.log end // 結束並上傳，傳送連結與群檔案\n.log halt // 強行結束，不上傳\n.log list // 查看日誌列表\n.log info [名稱] // 查看日誌的狀態、條數與時長\n.log rename [舊名稱] <新名稱> // 給日誌更名\n.log get [名稱] // 重新上傳並取連結\n.log temp // 上傳到目前為止的內容，記錄不中斷\n.log del <名稱> // 刪除日誌\n.log stat [名稱] [--all] // 查看檢定統計，--all 查看全團\n.log export [名稱] // 只傳群檔案，不上傳\n.log type <txt|html> // 設定群檔案格式，需要群管理權限\n.log <time|timer> // 計時\n.log masterget <群號> [名稱] // 骰主跨群取連結",
       "nn": "暱稱 .nn\n.nn <新名> // 設定你在骰娘處顯示的名字\n.nn // 清除暱稱\n.nn clr // 清除所有群和私聊的暱稱",
-      "set": "預設骰與規則系統 .set\n.set <1-9999> // 設定自己的預設骰面數，.r 不帶表達式時使用\n.set // 清除個人預設骰覆蓋（通常回到 D100；群規則包可設定群預設骰）\n.set list / show // 列出已啟用規則包及目前群規則\n.set coc / .set dnd // 切換到 COC7 或 DND5E\n.set <規則鍵> // 群管理切換本群規則包，如 coc7、coc7r；可用鍵以 list 為準\n切換規則包會更新群預設骰；已有個人預設骰仍優先。不會自動改寫舊人物卡。\nCOC 大成功/大失敗房規另用 .setcoc，詳見 .help setcoc。",
+      "set": "預設骰與規則 .set\n.set <1-9999> // 設定自己的預設骰面數，.r 不帶表達式時使用\n.set // 清除自己的預設骰，改用本群或規則的預設骰\n.set list // 列出可用的規則，★ 為目前使用的規則\n.set <規則> // 切換規則，如 .set coc7；群聊由群管理員切換，私聊只影響自己\n.set coc / .set dnd // 切換到 COC7 或 DND5E\n.set off // 取消切換，恢復預設規則\n.help <規則> // 查看規則的說明與指令\n切換規則會更新本群預設骰，不會改寫人物卡；個人預設骰優先。\n修改本群規則見 .help setrule；COC 大成功、大失敗的判定見 .help setcoc。",
       "ww": "骰池 .ww\n.ww <N> [成功線] // WOD 加骰池，舊寫法，如 .ww 5 或 .ww 5 7\n.ww <N>a<加骰線>c<成功線>[+附加成功] // 擴充寫法，如 .ww 10a8c7+2\n.ww <N>a<加骰線>k<成功線>m<面數> // 使用其他面數的骰子，如 .ww 10a6k5m6\n.setww a8k6m9 // 設定本群的預設值，需要群管理權限\n.ww <屬性>[+屬性][a<加骰線>] // 以人物卡屬性作骰數，如 .ww 力量+格斗a9\n加骰線預設 10，成功線預設 8。成功骰以⑦⑧⑨⑩標註，逐輪列出骰池和成功數。",
       "dx": "雙十字 .dx\n.dx <骰數>c<臨界值>[±最終修正] // 擲 d10，達到臨界值即爆骰加骰，如 .dx 5c10+3\n.dx <骰數> <臨界值> // 同上的分寫形式\n.rdx // 舊版相容別名，與 .dx 完全相同\n最終修正只在全部輪次彙總後套用一次。這是雙十字專用判定，與普通擲骰不同。",
       "rav": "對抗 .rav\n.rav <甲> <乙> // 對抗檢定，雙方各擲 d100，先比成功等級，等級相同再比骰點\n.rav 鬥毆70 閃避40 / .rav 困難鬥毆 @某人 // 指定數值或難度\n.rav(<甲出目>,<乙出目>) <甲> <乙> // 指定出目，省略的一方照常投擲\n.rav <技能> @某人 // 與被 @ 的人對抗\n例 .rav 鬥毆 60 / .rav 偵查 @某人。",
@@ -599,7 +599,8 @@
       "find": "查找幫助 .find\n.find <詞> [詞] // 在全部幫助條目的標題與正文中查找，多個詞須同時出現\n.find <詞> --page=2 // 查看下一頁",
       "mh": "神話淬鍊 .mh\n.mh <on|off> // 啟用或停用本群的神話淬鍊（COC 可選規則），需要群管理權限\n.mh // 查看本群與目前人物卡的狀態\n.mh <add|del> // 手動標記或取消標記目前人物卡\n啟用後，克蘇魯神話高於理智的調查員，此後的理智損失減半（向上取整）。",
       "setrav": "對抗規則 .setrav\n.setrav 1 // 雙方成功等級相同時，技能值高的一方獲勝\n.setrav 2 // 雙方成功等級相同時，出目小的一方獲勝（預設）\n.setrav show // 查看；.setrav clr // 恢復預設\n需要群管理權限。",
-      "setww": "骰池預設值 .setww\n.setww a<加骰線>k<成功線>m<面數> // 設定本群 .ww 的預設值，如 .setww a8k6m9，未寫的項使用原本的預設值\n.setww show // 查看；.setww clr // 恢復為 a10k8m10\n需要群管理權限。"
+      "setww": "骰池預設值 .setww\n.setww a<加骰線>k<成功線>m<面數> // 設定本群 .ww 的預設值，如 .setww a8k6m9，未寫的項使用原本的預設值\n.setww show // 查看；.setww clr // 恢復為 a10k8m10\n需要群管理權限。",
+      "setrule": "修改本群規則 .setrule（群管理員；私聊時只影響自己）\n.setrule // 查看目前使用的規則與自訂內容\n.setrule def 偵查=40 閃避=敏捷/2 // 設定沒有錄入時的數值，可以寫算式\n.setrule alias 偵查=觀察,瞭望 // 新增同義詞\n.setrule cmd 衝刺 移動{敏捷/5*2}公尺 // 新增指令，之後用 .衝刺 觸發\n.setrule del 偵查 // 刪除一項自訂內容\n.setrule clr // 清除全部自訂內容與匯入的規則\n.setrule export [名稱] // 把目前的規則匯出為分享碼\n.setrule import <分享碼> // 匯入他人分享的規則，只在本群使用"
     },
     "found": "找到 {count} 條幫助（第 {page}/{pages} 頁）：{list}",
     "found_more": "用 .find {topic} --page={next} 查看下一頁"
@@ -640,8 +641,7 @@
     "clock_none": "（暫無定時任務）",
     "clock_error": "儲存定時任務失敗。",
     "notice_usage": ".admin notice // 列出通知視窗\n.admin notice <視窗> <級別> // 設定通知級別，0 為移除\n.admin notice <視窗> +<級別> // 增加通知級別\n.admin notice <視窗> -<級別> // 移除通知級別\n.admin notice -<視窗> // 移除通知視窗\n視窗可寫 me、this、qq <帳號>、group <群號>。級別 1 例行、2 重要、4 關鍵、8 錯誤，可相加。",
-    "notice_send_usage": ".send notice <級別> <訊息> // 按級別推送通知"
-,
+    "notice_send_usage": ".send notice <級別> <訊息> // 按級別推送通知",
     "option_show": "{key} = {value}",
     "option_set": "已將 {key} 設定為 {value}。",
     "option_range": "{key} 的取值範圍是 0～{max}。",
@@ -1146,7 +1146,64 @@
     "book_show": "本群預設規則書：{book}",
     "book_none": "本群尚未設定預設規則書，用 .ruleset 規則書 設定。",
     "book_cleared": "已清除本群預設規則書。",
-    "book_unknown": "沒有名為「{book}」的規則書。"
+    "book_unknown": "沒有名為「{book}」的規則書。",
+    "check": {
+      "result": "**{nick}** 進行 **{attr}** 檢定{dc}：`{roll}`{verdict}",
+      "result_reason": "由於 **{reason}**，**{nick}** 進行 **{attr}** 檢定{dc}：`{roll}`{verdict}",
+      "plain": "**{nick}** 進行檢定{dc}：`{roll}`{verdict}",
+      "plain_reason": "由於 **{reason}**，**{nick}** 進行檢定{dc}：`{roll}`{verdict}",
+      "verdict": " **{level}**",
+      "dc": "（難度 {dc}）",
+      "no_edge": "目前規則沒有獎勵骰或懲罰骰。"
+    },
+    "output_error": "引用的屬性沒有數值，或算式寫法有誤",
+    "set": {
+      "personal": "{nick} 已將私聊使用的規則切換為 {name}，預設骰 d{sides}。",
+      "help": "傳送 {cmd} 查看這套規則的指令。",
+      "off": "已取消規則切換，目前使用 {name}。"
+    },
+    "overview": {
+      "title": "【{name}{version}】{author}",
+      "author": "作者：{author}",
+      "check": "{cmd} <技能> // 檢定，擲 {dice}",
+      "create": "pc build // 按規則產生人物卡"
+    },
+    "custom": {
+      "title": "本視窗使用的規則：{name}",
+      "pack": "已匯入規則「{name}」",
+      "empty": "沒有自訂內容。",
+      "saved": "已儲存：{item}",
+      "deleted": "已刪除「{item}」的自訂內容。",
+      "not_found": "沒有「{item}」的自訂內容。",
+      "cleared": "已清除全部自訂內容與匯入的規則。",
+      "reserved": "「{cmd}」不能作為自訂指令的名稱。",
+      "bad_formula": "無法計算「{expr}」。請使用數字、屬性名稱與 + - * / 括號，例如 敏捷/2。",
+      "too_large": "內容過長，無法在聊天中處理，請使用管理面板。",
+      "exported": "「{name}」的分享碼。在其他群傳送 .setrule import 加分享碼即可使用，也可以在管理面板的規則頁匯入。",
+      "exported_file": "規則內容較長，已作為群檔案 {file} 傳送，可在管理面板的規則頁匯入。",
+      "bad_code": "沒有識別到規則內容，請傳送完整的分享碼。",
+      "imported": "已匯入「{name}」並在本視窗使用：{attributes} 項屬性、{commands} 個指令。.setrule clr // 移除"
+    },
+    "starter": {
+      "critical": "大成功",
+      "extreme": "極難成功",
+      "hard": "困難成功",
+      "success": "成功",
+      "failure": "失敗",
+      "fumble": "大失敗",
+      "full": "完全成功",
+      "partial": "部分成功",
+      "abilities": "屬性",
+      "skills": "技能",
+      "strength": "力量",
+      "agility": "敏捷",
+      "investigate": "偵查",
+      "athletics": "運動",
+      "var_roll": "出目",
+      "var_skill": "技能",
+      "var_total": "結果",
+      "var_dc": "難度"
+    }
   },
   "helpdoc": {
     "list": "用 .help <條目> 查看對應幫助，例如 .help ra。\n完整條目較多，請在網頁後台「幫助文檔」頁瀏覽/搜尋。",

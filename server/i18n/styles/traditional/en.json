@@ -1,4 +1,13 @@
 {
+  "rule": {
+    "check": {
+      "result": "{nick} rolls {attr}{dc}: {roll}{verdict}",
+      "result_reason": "For {reason}, {nick} rolls {attr}{dc}: {roll}{verdict}",
+      "plain": "{nick} makes a check{dc}: {roll}{verdict}",
+      "plain_reason": "For {reason}, {nick} makes a check{dc}: {roll}{verdict}",
+      "verdict": " {level}"
+    }
+  },
   "dice": {
     "roll": {
       "result": "{nick} rolled: {res}",

@@ -864,6 +864,24 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
         } else if (starts(key, "dice.pool.rule_")) {
             a["rule"] = "a8k6m9";
             c.command = ".setww a8k6m9";
+        } else if (starts(key, "rule.check")) {
+            a["roll"] = "14[1d20] + 3=17";
+            a["dc"] = ex.tr("rule.check.dc", {{"dc", "15"}});
+            a["level"] = ex.word("成功", "Success");
+            a["verdict"] = " " + a["level"];
+            c.command = ".ra " + ex.word("运动", "Athletics") + " 15";
+        } else if (starts(key, "rule.")) {
+            a["name"] = "FATE";
+            a["author"] = a["version"] = "";
+            a["item"] = ex.word("侦查=40", "Spot=40");
+            a["cmd"] = starts(key, "rule.set") ? ".help fate" : ex.word("冲刺", "dash");
+            a["expr"] = ex.word("敏捷/2", "DEX/2");
+            a["file"] = "fate.json";
+            a["dice"] = "4d3-8";
+            ex.number("sides", 6);
+            ex.number("attributes", 12);
+            ex.number("commands", 3);
+            c.command = starts(key, "rule.set") ? ".set fate" : starts(key, "rule.overview") ? ".help fate" : ".setrule";
         } else if (starts(key, "help")) {
             a["list"] = ".r — " + ex.word("掷骰", "Roll dice") + "\n.ra — " + ex.word("技能检定", "Skill check");
             c.command = ".help";

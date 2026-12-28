@@ -560,7 +560,7 @@
       "send": "Message .send\n.send <message> // forward a message to the Master\n.send group <group id> <msg> // Master sends to a group\n.send user <user id> <msg> // Master sends to a user\n.send <me|this> <message> // Send to yourself or the current chat",
       "log": "Session log .log\n.log live [name] // start a live cloud log and get its viewer URL (BDC key required)\n.log fork <viewer URL> [new name] // copy the history to a new link; also accepts CODE#PASSWORD or CODE PASSWORD\n.log new [name] // create a log and start recording\n.log on // resume recording\n.log off // pause recording\n.log set <name> // switch recording to another log\n.log end // finish and upload; sends a link and a group file\n.log halt // finish without uploading\n.log list // list logs\n.log info [name] // status, message count and time of a log\n.log rename [old name] <new name> // rename a log\n.log get [name] // upload again and get the link\n.log temp // upload what has been recorded so far and keep recording\n.log del <name> // delete a log\n.log stat [name] [--all] // show check statistics, --all for the whole party\n.log export [name] // send the group file only, no upload\n.log type <txt|html> // set the group file format; group admin only\n.log <time|timer> // timing\n.log masterget <group> [name] // owner only; fetch a link across groups",
       "nn": "Nickname .nn\n.nn <name> // set your display name in the bot\n.nn // clear it\n.nn clr // Clear your nicknames everywhere",
-      "set": "Default die and rule system .set\n.set <1-9999> // Personal default die sides for .r without an expression\n.set // Remove personal override (normally D100; a group rule pack may supply a group default)\n.set list / show // Available enabled packs and current group rule\n.set coc / .set dnd // switch to COC7 or DND5E\n.set <key> // Group administrators select a pack, e.g. coc7 or coc7r; see list for available keys\nSelecting a pack updates the group default die. Personal overrides still take precedence; existing character cards are not rewritten.\nUse .setcoc for COC critical/fumble rules; see .help setcoc.",
+      "set": "Default die and rule .set\n.set <1-9999> // Set your default die, used by .r without an expression\n.set // Clear your default die and use the one of the group or rule\n.set list // List the available rules; ★ marks the one in use\n.set <rule> // Switch the rule, e.g. .set coc7; group admins only in groups, affects only you in private chat\n.set coc / .set dnd // Switch to COC7 or DND5E\n.set off // Clear the selection and return to the default rule\n.help <rule> // Show the description and commands of a rule\nSwitching updates the group default die and never rewrites character cards; personal default dice take precedence.\nSee .help setrule to change this group's rule and .help setcoc for COC critical and fumble rules.",
       "ww": "Dice pool .ww\n.ww <N> [success line] // WOD adding dice pool, legacy form, e.g. .ww 5 or .ww 5 7\n.ww <N>a<add line>c<success line>[+extra successes] // extended form, e.g. .ww 10a8c7+2\n.ww <N>a<add line>k<success line>m<sides> // use dice with other sides, e.g. .ww 10a6k5m6\n.setww a8k6m9 // set the group defaults, group admin only\n.ww <attribute>[+attribute][a<add line>] // Take the pool size from the character card, e.g. .ww 力量+格斗a9\nAdd line defaults to 10, success line to 8. Successful dice use circled numerals and every round is shown.",
       "dx": "Double-Cross .dx\n.dx <count>c<crit>[±final modifier] // a d10 reaching the crit value explodes, e.g. .dx 5c10+3\n.dx <count> <crit> // same, written as separate arguments\n.rdx // legacy alias, identical to .dx\nThe modifier is applied once to the final tally. A DX-specific exploding check, not a plain roll.",
       "rav": "Opposed .rav\n.rav <A> <B> // opposed check; both roll d100, compare success level first, then the roll on a tie\n.rav 斗殴70 闪避40 / .rav 困难斗殴 @someone // give values or a difficulty\n.rav(<roll A>,<roll B>) <A> <B> // use given rolls; an omitted side rolls normally\n.rav <skill> @someone // oppose the @'d player\ne.g. .rav fighting 60 / .rav spot @someone.",
@@ -593,7 +593,8 @@
       "find": "Search help .find\n.find <word> [word] // search titles and contents of all help entries; every word must appear\n.find <word> --page=2 // next page",
       "mh": "Mythos Hardening .mh\n.mh <on|off> // turn the optional CoC rule on or off for this group; requires group admin\n.mh // show the state of this group and your card\n.mh <add|del> // mark or unmark your card by hand\nWhen on, once Cthulhu Mythos exceeds current sanity, all later sanity losses are halved (rounded up).",
       "setrav": "Opposed roll rule .setrav\n.setrav 1 // at equal success levels, the higher skill value wins\n.setrav 2 // at equal success levels, the lower roll wins (default)\n.setrav show // show; .setrav clr // restore the default\nRequires group admin.",
-      "setww": "Pool defaults .setww\n.setww a<explode>k<success>m<sides> // set the .ww defaults for this group, e.g. .setww a8k6m9; omitted parts keep the original default\n.setww show // show; .setww clr // restore a10k8m10\nRequires group admin."
+      "setww": "Pool defaults .setww\n.setww a<explode>k<success>m<sides> // set the .ww defaults for this group, e.g. .setww a8k6m9; omitted parts keep the original default\n.setww show // show; .setww clr // restore a10k8m10\nRequires group admin.",
+      "setrule": "Change this group's rule .setrule (group admins; in private chat it only affects you)\n.setrule // Show the rule in use and its custom changes\n.setrule def Spot=40 Dodge=DEX/2 // Set the value used when a card has none; formulas are allowed\n.setrule alias Spot=Observe,Lookout // Add synonyms\n.setrule cmd dash Moves {DEX/5*2} m // Add a command, then use it as .dash\n.setrule del Spot // Delete one custom entry\n.setrule clr // Remove all custom changes and the imported rule\n.setrule export [name] // Export the current rule as a share code\n.setrule import <code> // Use a shared rule in this group only"
     },
     "found": "{count} help entries found (page {page}/{pages}): {list}",
     "found_more": "Use .find {topic} --page={next} to see the next page"
@@ -634,8 +635,7 @@
     "clock_none": "(no scheduled tasks)",
     "clock_error": "Failed to save scheduled task.",
     "notice_usage": ".admin notice // List notification windows\n.admin notice <window> <level> // Set the levels; 0 removes the window\n.admin notice <window> +<level> // Add levels\n.admin notice <window> -<level> // Remove levels\n.admin notice -<window> // Remove the window\nA window is me, this, qq <account> or group <group>. Levels: 1 routine, 2 important, 4 critical, 8 error; add them up to combine.",
-    "notice_send_usage": ".send notice <level> <message> // push a notice at that level"
-,
+    "notice_send_usage": ".send notice <level> <message> // push a notice at that level",
     "option_show": "{key} = {value}",
     "option_set": "{key} is now {value}.",
     "option_range": "{key} must be between 0 and {max}.",
@@ -1140,7 +1140,64 @@
     "book_show": "This group's default rulebook: {book}",
     "book_none": "No default rulebook set; use .ruleset <book>.",
     "book_cleared": "Cleared this group's default rulebook.",
-    "book_unknown": "No rulebook named \"{book}\"."
+    "book_unknown": "No rulebook named \"{book}\".",
+    "check": {
+      "result": "**{nick}** rolls **{attr}**{dc}: `{roll}`{verdict}",
+      "result_reason": "For **{reason}**, **{nick}** rolls **{attr}**{dc}: `{roll}`{verdict}",
+      "plain": "**{nick}** makes a check{dc}: `{roll}`{verdict}",
+      "plain_reason": "For **{reason}**, **{nick}** makes a check{dc}: `{roll}`{verdict}",
+      "verdict": " **{level}**",
+      "dc": " (difficulty {dc})",
+      "no_edge": "The current rule has no bonus or penalty dice."
+    },
+    "output_error": "a referenced attribute has no value, or the expression is invalid",
+    "set": {
+      "personal": "{nick} switched the rule used in private chat to {name} (default die d{sides}).",
+      "help": "Send {cmd} to see the commands of this rule.",
+      "off": "Rule selection cleared; now using {name}."
+    },
+    "overview": {
+      "title": "[{name}{version}]{author}",
+      "author": " by {author}",
+      "check": "{cmd} <skill> // make a check by rolling {dice}",
+      "create": "pc build // generate a character by this rule"
+    },
+    "custom": {
+      "title": "Rule in use here: {name}",
+      "pack": "Imported rule \"{name}\"",
+      "empty": "No custom changes.",
+      "saved": "Saved: {item}",
+      "deleted": "Deleted the custom entry \"{item}\".",
+      "not_found": "There is no custom entry \"{item}\".",
+      "cleared": "All custom changes and the imported rule were removed.",
+      "reserved": "\"{cmd}\" cannot be used as a custom command name.",
+      "bad_formula": "Cannot evaluate \"{expr}\". Use numbers, attribute names, + - * / and parentheses, e.g. DEX/2.",
+      "too_large": "The content is too long for chat. Use the admin panel instead.",
+      "exported": "Share code for \"{name}\". Send .setrule import followed by the code in another group, or import it on the Rules page of the admin panel.",
+      "exported_file": "The rule is long, so it was sent as the group file {file}. Import it on the Rules page of the admin panel.",
+      "bad_code": "No rule was found. Send the complete share code.",
+      "imported": "Imported \"{name}\" and applied it here: {attributes} attributes, {commands} commands. .setrule clr // remove it"
+    },
+    "starter": {
+      "critical": "Critical",
+      "extreme": "Extreme success",
+      "hard": "Hard success",
+      "success": "Success",
+      "failure": "Failure",
+      "fumble": "Fumble",
+      "full": "Full success",
+      "partial": "Partial success",
+      "abilities": "Abilities",
+      "skills": "Skills",
+      "strength": "Strength",
+      "agility": "Agility",
+      "investigate": "Investigate",
+      "athletics": "Athletics",
+      "var_roll": "roll",
+      "var_skill": "skill",
+      "var_total": "total",
+      "var_dc": "dc"
+    }
   },
   "helpdoc": {
     "list": "Use .help <topic> to view its help, e.g. .help ra.\nThere are many topics — browse/search them on the web admin's \"Help Docs\" page.",

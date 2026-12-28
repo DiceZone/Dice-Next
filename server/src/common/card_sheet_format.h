@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <map>
+#include <set>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,6 +34,8 @@ struct Item {
     bool derived = false;
     size_t index = 0;
     std::optional<std::string> fieldValue; // Named nonnumeric field (formula or typed attribute).
+    std::string group;   // 规则指定的分组名；空 = 按 kind 分组
+    int order = -1;      // 规则属性表里的位置
 };
 
 struct Labels {
@@ -196,6 +199,10 @@ inline std::string formatSheet(std::vector<Item> items, const Labels& labels, co
         });
     };
 
+    // 规则属性表里的项目按表中的顺序排列，排在其余项目前面。
+    const auto byRule = [](const Item* a, const Item* b) {
+        return a->order >= 0 && (b->order < 0 || a->order < b->order);
+    };
     const std::pair<Kind, const std::string*> sections[] = {
         {Kind::kAbility, &labels.abilities},
         {Kind::kVital, &labels.vitals},
@@ -240,10 +247,24 @@ inline std::string formatSheet(std::vector<Item> items, const Labels& labels, co
         if (showLabel && !label.empty()) out += label + '\n';
         appendCells(out, cells);
     };
+    // 规则的分组与内置分组同名时合并成一组。
+    for (const auto& [kind, label] : sections)
+        if (std::any_of(items.begin(), items.end(), [&](const Item& item) { return !item.group.empty() && item.group == *label; }))
+            for (auto& item : items) if (item.group.empty() && item.kind == kind) item.group = *label;
+    std::vector<const Item*> grouped;
+    for (const Item* item : main) if (!item->group.empty()) grouped.push_back(item);
+    std::stable_sort(grouped.begin(), grouped.end(), byRule);
+    for (std::set<std::string> written; const Item* first : grouped) {
+        if (!written.insert(first->group).second) continue;
+        std::vector<const Item*> group;
+        for (const Item* item : grouped) if (item->group == first->group) group.push_back(item);
+        writeSection(first->group, std::move(group), true);
+    }
     for (const auto& [kind, label] : sections) {
         std::vector<const Item*> group;
-        for (const Item* item : main) if (item->kind == kind) group.push_back(item);
+        for (const Item* item : main) if (item->kind == kind && item->group.empty()) group.push_back(item);
         sortMain(group, kind);
+        std::stable_sort(group.begin(), group.end(), byRule);
         writeSection(*label, std::move(group), headers);
     }
     std::stable_sort(derived.begin(), derived.end(), byIndex);

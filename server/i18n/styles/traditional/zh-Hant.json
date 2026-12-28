@@ -1,4 +1,13 @@
 {
+  "rule": {
+    "check": {
+      "result": "{nick}進行{attr}檢定{dc}：{roll}{verdict}",
+      "result_reason": "由於{reason} {nick}進行{attr}檢定{dc}：{roll}{verdict}",
+      "plain": "{nick}進行檢定{dc}：{roll}{verdict}",
+      "plain_reason": "由於{reason} {nick}進行檢定{dc}：{roll}{verdict}",
+      "verdict": " {level}"
+    }
+  },
   "dice": {
     "roll": {
       "result": "{nick}擲骰：{res}",

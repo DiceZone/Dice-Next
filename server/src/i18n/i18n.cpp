@@ -24,6 +24,12 @@ thread_local bool I18n::outboundCaptureMarkdown_ = false;
 thread_local ContentFormat I18n::outboundPreferredOutput_ = ContentFormat::kMarkdown;
 thread_local PresentationStyle I18n::outboundPresentationStyle_ = PresentationStyle::kStandard;
 thread_local std::optional<int> I18n::scopedPersonaId_ = std::nullopt;
+thread_local const std::map<std::string, I18n::TemplateValue>* I18n::scopedTexts_ = nullptr;
+
+I18n::TextScope::TextScope(const std::map<std::string, std::string>& texts) : previous_(scopedTexts_) {
+    for (const auto& [key, value] : texts) texts_.emplace(key, prepareTemplate(value, ContentFormat::kPlainText));
+    scopedTexts_ = &texts_;
+}
 
 I18n::PersonaScope::PersonaScope(int personaId)
     : previous_(I18n::scopedPersonaId_) {
@@ -340,6 +346,8 @@ const I18n::TemplateValue* I18n::findTemplate(Locale loc, const std::string& key
     // persona entry with the same key.
     if (personaIt != preparedPersonaBundles_.end())
         if (auto value = findIn(personaIt->second, loc)) return value;
+    if (scopedTexts_)
+        if (const auto it = scopedTexts_->find(key); it != scopedTexts_->end() && !(skipEmpty && it->second.value.empty())) return &it->second;
     if (auto value = findIn(overrides_, loc)) return value;
     // Reason variants are optional customisations of the same roll. A user who
     // only customised the ordinary reply must not fall back to a built-in style
@@ -410,6 +418,8 @@ const I18n::TemplateValue* I18n::configuredTemplate(Locale loc, const std::strin
             if (entry != locale->second.end()) return &entry->second;
         }
     }
+    if (scopedTexts_)
+        if (const auto it = scopedTexts_->find(key); it != scopedTexts_->end()) return &it->second;
     const auto locale = overrides_.find(loc);
     if (locale == overrides_.end()) return nullptr;
     const auto entry = locale->second.find(key);

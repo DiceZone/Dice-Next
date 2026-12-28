@@ -57,6 +57,7 @@ set(TEST_SOURCES
     test_sample_template.cpp
     test_presentation_style.cpp
     test_card_sheet_format.cpp
+    test_rule_pack.cpp
     test_import_v2.cpp
     test_legacy_import_release.cpp
     test_group_account_scoping.cpp
@@ -145,6 +146,7 @@ set(TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/template_preview_context.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/dice/dice_engine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/character/card_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/rule_pack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/deck/card_deck.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/system_info.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/host_metrics.cpp

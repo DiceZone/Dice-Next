@@ -38,6 +38,16 @@ namespace dice {
 using json = nlohmann::json;
 
 class I18n {
+    struct TemplateValue {
+        std::string value;
+        std::string plainValue;
+        ContentFormat format = ContentFormat::kPlainText;
+        size_t weight = 1;
+        std::vector<TemplateValue> choices;
+        safe_template::Program program;
+        safe_template::Program plainProgram;
+    };
+
 public:
     /// Interpolation arguments: {placeholder name → value}.
     using Args = std::map<std::string, std::string>;
@@ -216,6 +226,19 @@ public:
         return PersonaScope(personaId);
     }
 
+    /// 当前线程使用的规则所带的回复文案：优先于后台自定义，低于人格。
+    class TextScope {
+    public:
+        explicit TextScope(const std::map<std::string, std::string>& texts);
+        ~TextScope() { scopedTexts_ = previous_; }
+        TextScope(const TextScope&) = delete;
+        TextScope& operator=(const TextScope&) = delete;
+
+    private:
+        std::map<std::string, TemplateValue> texts_;
+        const std::map<std::string, TemplateValue>* previous_;
+    };
+
     /// Switch to a named persona (0 = default/disabled).
     void setPersona(int personaId);
 
@@ -247,15 +270,6 @@ private:
     ContentFormat lookupPersonaFormat(Locale loc, const std::string& key) const;
     static ContentFormat trustedTemplateFormat(const std::string& value);
     static void noteOutboundFormat(ContentFormat format);
-    struct TemplateValue {
-        std::string value;
-        std::string plainValue;
-        ContentFormat format = ContentFormat::kPlainText;
-        size_t weight = 1;
-        std::vector<TemplateValue> choices;
-        safe_template::Program program;
-        safe_template::Program plainProgram;
-    };
     static TemplateValue prepareTemplate(const std::string& value,
                                          ContentFormat format);
     static std::string renderTemplate(const TemplateValue& value,
@@ -289,6 +303,7 @@ private:
     static thread_local ContentFormat outboundPreferredOutput_;
     static thread_local PresentationStyle outboundPresentationStyle_;
     static thread_local std::optional<int> scopedPersonaId_;
+    static thread_local const std::map<std::string, TemplateValue>* scopedTexts_;
 };
 
 }  // namespace dice

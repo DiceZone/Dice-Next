@@ -280,13 +280,14 @@ TEST(CommandShortcuts, RuntimeRecursionGuardAlsoCoversPluginGeneratedInvocations
 TEST(CommandShortcuts, RulePackAliasesKeepTheirExpandedPluginArgumentsAndRestrictions) {
     ShortcutFixture f;
     struct RuleRestore {
-        std::vector<CommandRouter::RulePack> saved = CommandRouter::rulePacks();
-        ~RuleRestore() { CommandRouter::rulePacks() = std::move(saved); }
+        std::vector<CommandRouter::RuleEntry> saved = CommandRouter::ruleEntries();
+        ~RuleRestore() { CommandRouter::ruleEntries() = std::move(saved); ++CommandRouter::ruleGeneration(); }
     } restore;
-    CommandRouter::RulePack rule; rule.name = "shortcut-test-rule";
-    rule.cmdAlias = {{"magic", "testplugin fixed"}, {"verify", "bind confirm"}, {"loop", "a another"}};
-    CommandRouter::rulePacks().push_back(rule);
-    f.setting("ruleSystem", rule.name);
+    const json pack = {{"name", "shortcut-test-rule"},
+        {"commands", {{"alias", {{"magic", "testplugin fixed"}, {"verify", "bind confirm"}, {"loop", "a another"}}}}}};
+    CommandRouter::ruleEntries().push_back({std::make_shared<const rule_pack::Rule>(CommandRouter::parseRule(pack)), std::make_shared<const json>(pack), {}, {}});
+    ++CommandRouter::ruleGeneration();
+    f.setting("ruleSystem", "shortcut-test-rule");
     Message seen; std::string body;
     f.router.setPluginCommandClaim([](const Message&, const std::string& cmd) { return cmd.rfind("testplugin", 0) == 0; });
     f.router.setShortcutPluginBridge([&](const Message& message, const std::string& cmd) -> std::optional<std::string> {
