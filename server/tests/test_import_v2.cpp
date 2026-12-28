@@ -956,15 +956,17 @@ TEST(ImportNotices, ConvertsUserAndGroupWindows) {
     { std::ofstream out(root / "conf" / "NoticeList.json");
       out << R"([{"uid":10001,"type":14},{"gid":20001,"type":3},{"gid":0,"type":15},{"gid":20002,"type":31},{"uid":10002,"type":16}])"; }
     ConfigManager cfg((root / "config").string()); ASSERT_TRUE(cfg.load());
-    ASSERT_EQ(importNotices(cfg, root / "conf"), 4);
+    ImportResult diagnostics;
+    ASSERT_EQ(importNotices(cfg, root / "conf", {}, &diagnostics), 3);
     auto windows = cfg.get<json>("dice/notice/windows", json::array());
-    ASSERT_EQ(windows.size(), (size_t)4);
+    ASSERT_EQ(windows.size(), (size_t)3);
     ASSERT_EQ(windows[0]["chat_id"], "10001"); ASSERT_EQ(windows[0]["is_group"], false);
     ASSERT_EQ(windows[0]["level_mask"], 14);
     ASSERT_EQ(windows[1]["chat_id"], "20001"); ASSERT_EQ(windows[1]["is_group"], true);
     ASSERT_EQ(windows[1]["level_mask"], 3);
     ASSERT_EQ(windows[2]["chat_id"], "20002"); ASSERT_EQ(windows[2]["level_mask"], 15);
-    ASSERT_EQ(windows[3]["chat_id"], "10002"); ASSERT_EQ(windows[3]["level_mask"], 0);
+    // 只订阅了 DiceNext 没有的类别：导入后收不到任何通知，所以不导入并列入报告。
+    ASSERT_EQ(diagnostics.details.size(), (size_t)1); ASSERT_EQ(diagnostics.details[0].status, "preserved");
     cleanupTempDir(root);
 }
 
@@ -1060,7 +1062,9 @@ TEST(CustomMessageMigration, MapsOnlyAuditedSlots) {
     ASSERT_EQ(map.at("strLeaveUnused"), "event.leave_unused");
     ASSERT_EQ(map.at("strPropNotFound"), "card.attr_missing");
     ASSERT_EQ(map.at("strLogOff"), "log.off");
-    ASSERT_TRUE(map.find("strLogEnd") == map.end());
+    ASSERT_EQ(map.at("strLogEnd"), "log.ended");
+    ASSERT_EQ(normalizeLegacyTemplate("strLogEnd", "{log_file}已封存"), "{log_name}已封存");
+    ASSERT_TRUE(map.find("strClockToWork") == map.end());
 }
 
 TEST(CustomMessageMigration, NormalizesAuditedLegacyPlaceholders) {

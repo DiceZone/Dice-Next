@@ -246,6 +246,16 @@ public:
     void setDiceEval(std::function<std::string(const std::string&)> f) { diceEval_ = std::move(f); }
     std::string evalDice(const std::string& expr) const { return diceEval_ ? diceEval_(expr) : expr; }
 
+    // seal.format 里算式以外的写法（文字、条件、赋值、{% %}、#{DRAW-}）整段交给宿主按 DiceScript 求值。
+    // temps 与 stored 都是 DiceScript 的 JSON 值；返回空表示不需要或求值失败，沿用逐个替换。
+    using ScriptFormatFn = std::function<std::optional<std::string>(const Message& message, const std::string& text,
+        const std::map<std::string, std::string>& temps, std::map<std::string, std::string>& stored)>;
+    void setScriptFormat(ScriptFormatFn f) { scriptFormat_ = std::move(f); }
+    std::optional<std::string> scriptFormat(const Message& message, const std::string& text,
+        const std::map<std::string, std::string>& temps, std::map<std::string, std::string>& stored) const {
+        return scriptFormat_ ? scriptFormat_(message, text, temps, stored) : std::nullopt;
+    }
+
     // 插件分群启停（地基）：派发前问宿主「此插件(按源文件)在该群是否启用」。id="js:<文件>"。
     using GroupGateFn = std::function<bool(const std::string& platform, const std::string& group, const std::string& pluginId, const std::string& adapterId)>;
     void setGroupGate(GroupGateFn f) { groupGate_ = std::move(f); }
@@ -349,6 +359,7 @@ public:
     }
 
 private:
+    ScriptFormatFn scriptFormat_;
     void installGlobals();
     void freeRuntime();
     int  loadDirLocked(const std::string& dir);   // loadDir body; caller holds mutex_

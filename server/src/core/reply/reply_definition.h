@@ -15,6 +15,13 @@ inline bool legacyReferences(const json& values) {
     });
 }
 
+/// 回复内容按海豹模板（DiceScript）求值，而不是本程序的 {变量}。
+inline bool sealTemplate(const json& values) {
+    return values.is_array() && std::any_of(values.begin(), values.end(), [](const auto& value) {
+        return value.is_object() && value.value("sealTemplate", false);
+    });
+}
+
 inline void decodeResults(const json& values, std::vector<std::string>& texts, std::vector<int>& weights) {
     texts.clear(); weights.clear();
     if (!values.is_array()) return;
@@ -85,6 +92,7 @@ inline ReplyRule replyRuleFromJson(const json& body) {
     rule.matchType = rule.conditions.front().type;
     rule.matchContent = rule.conditions.front().content;
     readResults(body, rule);
+    rule.sealTemplate = body.value("sealTemplate", false);
     rule.prob = (std::clamp)(body.value("prob", 100), 0, 100);
     rule.cooldownSec = (std::max)(0, body.value("cooldownSec", 0));
     rule.dayLimit = (std::max)(0, body.value("dayLimit", 0));

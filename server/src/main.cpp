@@ -850,6 +850,19 @@ static int realMain(int argc, char* argv[]) {
     jsMod.setDeckDraw([&cardDeck](const std::string& name, bool /*shuffle*/) -> std::string {
         return cardDeck.has(name) ? cardDeck.drawFromDeck(name).value_or("") : std::string();
     });
+    // 海豹写法的模板：JS 插件与自定义回复共用同一套求值，$m / $g 变量也是同一份。
+    cmdRouter.setScriptVarStore([&jsMod](const std::string& key) -> std::optional<std::string> {
+        const auto value = jsMod.kvGet(key, "\x01");
+        return value == "\x01" ? std::nullopt : std::optional<std::string>(value);
+    }, [&jsMod](const std::string& key, const std::string& value) { jsMod.kvSet(key, value); });
+    jsMod.setScriptFormat([&cmdRouter](const dice::Message& message, const std::string& text,
+            const std::map<std::string, std::string>& temps, std::map<std::string, std::string>& stored) -> std::optional<std::string> {
+        if (!dice::CommandRouter::needsSealScript(text)) return std::nullopt;
+        auto result = cmdRouter.renderSealText(message, text, temps);
+        if (!result.ok) { DICE_LOG_WARN("插件的文字模板求值失败：{}", result.error); return std::nullopt; }
+        stored = std::move(result.stored);
+        return result.text;
+    });
     jsMod.setDiceEval([&engine](const std::string& expr) -> std::string {
         if (expr.find_first_of("0123456789") == std::string::npos) return expr;   // {b}、{d} 是占位符，不是骰子
         auto r = engine.roll(expr);
@@ -1449,14 +1462,14 @@ static int realMain(int argc, char* argv[]) {
             auto pk = replyManager.pickReply(m.content, rctx);
             if (pk.rule) {
                 reply = cmdRouter.renderReply(m, replyManager.pickResult(*pk.rule),
-                                              pk.rule->matchContent, pk.rule->matchType, pk.rule->legacyReferences);
+                                              pk.rule->matchContent, pk.rule->matchType, pk.rule->legacyReferences, pk.rule->sealTemplate);
                 if (!reply.empty()) {
                     replySrc = "reply";
                     if (sources) *sources = {{"高级回复", "规则 #" + std::to_string(pk.rule->id), "", pk.rule->matchContent}};
                 }
             } else if (!pk.notice.empty()) {
                 // 冷却/日限提示语（原版 cd@echo / 限额回复）。
-                reply = cmdRouter.renderReply(m, pk.notice, "", dice::MatchType::kKeyword, pk.noticeLegacyReferences);
+                reply = cmdRouter.renderReply(m, pk.notice, "", dice::MatchType::kKeyword, pk.noticeLegacyReferences, pk.noticeSealTemplate);
                 if (!reply.empty()) { replySrc = "reply"; if (sources) *sources = {{"高级回复", "冷却或限额提示", "", ""}}; }
             }
         }
@@ -4667,9 +4680,9 @@ static int realMain(int argc, char* argv[]) {
                 std::string rendered;
                 if (pk.rule)
                     rendered = cmdRouter.renderReply(msg, replyManager.pickResult(*pk.rule),
-                                                     pk.rule->matchContent, pk.rule->matchType, pk.rule->legacyReferences);
+                                                     pk.rule->matchContent, pk.rule->matchType, pk.rule->legacyReferences, pk.rule->sealTemplate);
                 else if (!pk.notice.empty())
-                    rendered = cmdRouter.renderReply(msg, pk.notice, "", dice::MatchType::kKeyword, pk.noticeLegacyReferences);
+                    rendered = cmdRouter.renderReply(msg, pk.notice, "", dice::MatchType::kKeyword, pk.noticeLegacyReferences, pk.noticeSealTemplate);
                 out = {{"code", 0}, {"data", {
                     {"matched", pk.rule.has_value()},
                     {"ruleId", pk.rule ? nlohmann::json(pk.rule->id) : nlohmann::json()},
@@ -5987,7 +6000,7 @@ static int realMain(int argc, char* argv[]) {
                     dice::ProcessingScope taskScope(dice::ProcessingContext{{{"定时任务",tk.name,"",tk.action}},"计划触发","已提交执行",origin});
                     cmdRouter.notifyMasters(dice::notice::kImportant,
                         "定时任务「" + tk.name + "」已提交执行。\n任务 ID：" + std::to_string(tk.id)
-                            + "\n动作：" + (tk.action == "command" ? std::string("执行指令") : tk.action == "lua" ? "调用 Lua 定时函数" : "发送消息") + "\n已处理目标数：" + std::to_string(done)
+                            + "\n动作：" + dice::notice::scheduledActionName(tk.action) + "\n已处理目标数：" + std::to_string(done)
                             + (tk.content.empty()?"":"\n任务内容："+dice::notice::triggerText(tk.content))
                             + "\n说明：提交执行不代表平台已经确认送达，实际发送结果请查看消息日志。",
                         "schedule", tk.adapterId);

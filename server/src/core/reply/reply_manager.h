@@ -43,6 +43,7 @@ struct ReplyRule {
     std::vector<std::string> results;            // ≥1 result (random pick on hit)
     std::vector<int> resultWeights;             // per-result relative weight; 0 disables
     bool legacyReferences = false;             // only imported unresolved/ambiguous templates
+    bool sealTemplate = false;                 // 内容按海豹模板（DiceScript）求值
     // 触发限制（原版 DiceTriggerLimit 常用子集）：
     int prob = 100;              // 触发概率 0-100（100=必回）
     int cooldownSec = 0;         // 冷却秒（同一规则×同一群/私聊按人；0=无冷却）
@@ -73,6 +74,7 @@ struct ReplyRule {
         j["results"]       = results;
         j["resultWeights"] = resultWeights;
         j["legacyReferences"] = legacyReferences;
+        j["sealTemplate"]  = sealTemplate;
         j["prob"]          = prob;
         j["cooldown_sec"]  = cooldownSec;
         j["scope_mode"]    = scopeMode;
@@ -107,6 +109,7 @@ struct ReplyPick {
     std::string notice;
     int noticeRuleId = 0;
     bool noticeLegacyReferences = false;
+    bool noticeSealTemplate = false;
 };
 
 /**

@@ -19,6 +19,7 @@ static void normalizeRule(ReplyRule& rule, const std::string& conditionsJson,
     rule.results.clear();
     rule.resultWeights.clear();
     rule.legacyReferences = false;
+    rule.sealTemplate = false;
     rule.logic = (logic == "and") ? "and" : "or";
     try {
         if (!conditionsJson.empty()) {
@@ -37,6 +38,7 @@ static void normalizeRule(ReplyRule& rule, const std::string& conditionsJson,
             json arr = json::parse(resultsJson);
             reply_definition::decodeResults(arr, rule.results, rule.resultWeights);
             rule.legacyReferences = reply_definition::legacyReferences(arr);
+            rule.sealTemplate = reply_definition::sealTemplate(arr);
         }
     } catch (...) {}
     // Legacy fallbacks + keep the back-compat scalar fields aligned to [0].
@@ -118,6 +120,7 @@ static std::string semanticFingerprint(const ReplyRule& source) {
         {"results", rule.results},
         {"resultWeights", rule.resultWeights},
         {"legacyReferences", rule.legacyReferences},
+        {"sealTemplate", rule.sealTemplate},
         {"enabled", rule.enabled},
         {"priority", rule.priority},
         {"prob", rule.prob},
@@ -146,7 +149,7 @@ static void serializeRule(const ReplyRule& rule, ReplyRuleRow& row) {
         row.conditions = arr.dump();
     } else row.conditions = "";   // single → use legacy column only
     row.logic = (rule.logic == "and") ? "and" : "or";
-    if ((rule.resultWeights.size() == rule.results.size() || rule.legacyReferences) && !rule.results.empty()) {
+    if ((rule.resultWeights.size() == rule.results.size() || rule.legacyReferences || rule.sealTemplate) && !rule.results.empty()) {
         json a = json::array();
         for (size_t i = 0; i < rule.results.size(); ++i) {
             const auto parsed = weighted_reply::parse(rule.results[i]);
@@ -154,6 +157,7 @@ static void serializeRule(const ReplyRule& rule, ReplyRuleRow& row) {
             json value = {{"text", formal ? rule.results[i] : std::string(parsed.text)},
                           {"weight", formal ? rule.resultWeights[i] : static_cast<int>(parsed.weight)}};
             if (rule.legacyReferences) value["legacyReferences"] = true;
+            if (rule.sealTemplate) value["sealTemplate"] = true;
             a.push_back(std::move(value));
         }
         row.results = a.dump();
@@ -490,7 +494,7 @@ ReplyPick ReplyManager::pickCandidates(std::vector<ReplyRule> matches, const Rep
             auto it = cooldownAt_.find(key);
             if (it != cooldownAt_.end() && now - it->second < r.cooldownSec) {
                 pick.skipped.push_back({r.id, "cooldown"});
-                if (!r.cooldownNotice.empty()) { pick.notice = r.cooldownNotice; pick.noticeRuleId = r.id; pick.noticeLegacyReferences = r.legacyReferences; return pick; }
+                if (!r.cooldownNotice.empty()) { pick.notice = r.cooldownNotice; pick.noticeRuleId = r.id; pick.noticeLegacyReferences = r.legacyReferences; pick.noticeSealTemplate = r.sealTemplate; return pick; }
                 continue;
             }
         }
@@ -501,7 +505,7 @@ ReplyPick ReplyManager::pickCandidates(std::vector<ReplyRule> matches, const Rep
             auto it = dayCount_.find(key);
             if (it != dayCount_.end() && it->second >= r.dayLimit) {
                 pick.skipped.push_back({r.id, "daylimit"});
-                if (!r.dayLimitNotice.empty()) { pick.notice = r.dayLimitNotice; pick.noticeRuleId = r.id; pick.noticeLegacyReferences = r.legacyReferences; return pick; }
+                if (!r.dayLimitNotice.empty()) { pick.notice = r.dayLimitNotice; pick.noticeRuleId = r.id; pick.noticeLegacyReferences = r.legacyReferences; pick.noticeSealTemplate = r.sealTemplate; return pick; }
                 continue;
             }
         }

@@ -938,6 +938,23 @@ static JSValue jsFavorGrow(JSContext* ctx, JSValueConst, int argc, JSValueConst*
 // 「无 $ 前缀」= 人物卡属性（海豹语义）；有 $ = 个人/群/全局/临时变量（走 KV）。
 static bool isCardAttrName(const std::string& name) { return !name.empty() && name[0] != '$'; }
 
+// $t 变量同时放在本次消息的上下文里，seal.format 与 vars 的读取才看得到同一个值。
+static void setTempVar(JSContext* ctx, JSValueConst ctxObj, const std::string& name, JSValue value) {
+    JSValue vars = name.rfind("$t", 0) == 0 && JS_IsObject(ctxObj) ? JS_GetPropertyStr(ctx, ctxObj, "_tempVars") : JS_UNDEFINED;
+    if (JS_IsObject(vars)) JS_SetPropertyStr(ctx, vars, name.c_str(), value);
+    else JS_FreeValue(ctx, value);
+    JS_FreeValue(ctx, vars);
+}
+static std::optional<std::string> tempVar(JSContext* ctx, JSValueConst ctxObj, const std::string& name) {
+    if (name.rfind("$t", 0) != 0 || !JS_IsObject(ctxObj)) return std::nullopt;
+    JSValue vars = JS_GetPropertyStr(ctx, ctxObj, "_tempVars");
+    JSValue value = JS_IsObject(vars) ? JS_GetPropertyStr(ctx, vars, name.c_str()) : JS_UNDEFINED;
+    std::optional<std::string> out;
+    if (!JS_IsUndefined(value) && !JS_IsNull(value)) out = toStr(ctx, value);
+    JS_FreeValue(ctx, value); JS_FreeValue(ctx, vars);
+    return out;
+}
+
 static JSValue jsVarIntGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* m = mgrOf(ctx); if (!m || argc < 2) return pairVal(ctx, JS_NewInt32(ctx, 0), false);
     std::string name = toStr(ctx, argv[1]);
@@ -947,7 +964,8 @@ static JSValue jsVarIntGet(JSContext* ctx, JSValueConst, int argc, JSValueConst*
         bool ok = m->cardGet(plat, uid, gid, name, out);
         return pairVal(ctx, JS_NewInt64(ctx, out), ok);
     }
-    std::string raw = m->kvGet(varKeyOf(ctx, argv[0], name));
+    std::string raw = tempVar(ctx, argv[0], name).value_or("");
+    if (raw.empty()) raw = m->kvGet(varKeyOf(ctx, argv[0], name));
     try { return pairVal(ctx, JS_NewInt64(ctx, std::stoll(raw)), !raw.empty()); }
     catch (...) { return pairVal(ctx, JS_NewInt32(ctx, 0), false); }
 }
@@ -968,6 +986,7 @@ static JSValue jsVarStrGet(JSContext* ctx, JSValueConst, int argc, JSValueConst*
         if (m->cardGetStr(plat, uid, gid, name, sv))
             return pairVal(ctx, JS_NewString(ctx, sv.c_str()), true);
     }
+    if (auto temp = tempVar(ctx, argv[0], name)) return pairVal(ctx, JS_NewString(ctx, temp->c_str()), true);
     std::string key = varKeyOf(ctx, argv[0], name);
     std::string raw = m->kvGet(key, "\x01");
     bool ok = raw != "\x01"; if (!ok) raw = "";
@@ -982,19 +1001,66 @@ static JSValue jsVarIntSet(JSContext* ctx, JSValueConst, int argc, JSValueConst*
             m->cardSet(plat, uid, gid, name, v);
         } else {
             m->kvSet(varKeyOf(ctx, argv[0], name), std::to_string(v));
+            setTempVar(ctx, argv[0], name, JS_NewInt64(ctx, v));
         }
     }
     return JS_UNDEFINED;
 }
 static JSValue jsVarStrSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* m = mgrOf(ctx); if (m && argc >= 3) m->kvSet(varKeyOf(ctx, argv[0], toStr(ctx, argv[1])), toStr(ctx, argv[2]));
+    auto* m = mgrOf(ctx); if (m && argc >= 3) {
+        const auto name = toStr(ctx, argv[1]), value = toStr(ctx, argv[2]);
+        m->kvSet(varKeyOf(ctx, argv[0], name), value);
+        setTempVar(ctx, argv[0], name, JS_NewString(ctx, value.c_str()));
+    }
     return JS_UNDEFINED;
+}
+
+/// 整段按 DiceScript 求值；模板里没有需要它的写法、或求值失败时返回空。
+static std::optional<std::string> scriptFormatted(JSContext* ctx, JSValueConst ctxObj, const std::string& text) {
+    auto* m = mgrOf(ctx);
+    if (!m || !JS_IsObject(ctxObj)) return std::nullopt;
+    Message message;
+    ctxIds(ctx, ctxObj, message.platform, message.senderId, message.targetId);
+    if (message.platform.empty() || message.senderId.empty()) return std::nullopt;
+    message.adapterId = ctxStr(ctx, ctxObj, "endPoint", "id");
+    JSValue flag = JS_GetPropertyStr(ctx, ctxObj, "isPrivate");
+    const bool isPrivate = JS_ToBool(ctx, flag) > 0; JS_FreeValue(ctx, flag);
+    message.type = isPrivate || message.targetId.empty() ? MessageType::kPrivate : MessageType::kGroup;
+    if (message.type == MessageType::kPrivate) message.targetId = message.senderId;
+    std::map<std::string, std::string> temps, stored;
+    JSValue vars = JS_GetPropertyStr(ctx, ctxObj, "_tempVars");
+    JSPropertyEnum* names = nullptr; uint32_t count = 0;
+    if (JS_IsObject(vars) && JS_GetOwnPropertyNames(ctx, &names, &count, vars, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const char* name = JS_AtomToCString(ctx, names[i].atom);
+            JSValue value = JS_GetProperty(ctx, vars, names[i].atom);
+            if (name) {
+                const auto shown = toStr(ctx, value);
+                temps[name] = JS_IsNumber(value) && shown.find_first_not_of("-0123456789") == std::string::npos
+                    ? "{\"t\":0,\"v\":" + shown + "}"
+                    : nlohmann::json{{"t", 2}, {"v", shown}}.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                JS_FreeCString(ctx, name);
+            }
+            JS_FreeValue(ctx, value); JS_FreeAtom(ctx, names[i].atom);
+        }
+        js_free(ctx, names);
+    }
+    JS_FreeValue(ctx, vars);
+    auto out = m->scriptFormat(message, text, temps, stored);
+    if (out) for (const auto& [name, encoded] : stored) {
+        const auto value = nlohmann::json::parse(encoded, nullptr, false);
+        if (!value.is_object() || !value.contains("v")) continue;
+        if (value["v"].is_number_integer()) setTempVar(ctx, ctxObj, name, JS_NewInt64(ctx, value["v"].get<int64_t>()));
+        else if (value["v"].is_string()) setTempVar(ctx, ctxObj, name, JS_NewString(ctx, value["v"].get<std::string>().c_str()));
+    }
+    return out;
 }
 static JSValue jsFormat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 2) return JS_NewString(ctx, "");
     JSValueConst ctxObj = argv[0];
     std::string s = toStr(ctx, argv[1]);
     auto* m = mgrOf(ctx);
+    if (auto script = scriptFormatted(ctx, ctxObj, s)) return JS_NewString(ctx, script->c_str());
     std::string out; size_t i = 0;
     while (i < s.size()) {
         if (s[i] == '{') {
