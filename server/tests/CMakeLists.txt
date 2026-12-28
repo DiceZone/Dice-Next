@@ -23,6 +23,7 @@ set(TEST_SOURCES
     test_cooldown_manager.cpp
     test_counter_store.cpp
     test_log_usage.cpp
+    test_log_preview.cpp
     test_sso_auth.cpp
     test_mcp.cpp
     test_notice_rules.cpp

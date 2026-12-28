@@ -55,6 +55,7 @@
 #include "broadcast_manager.h"
 #include "log_service.h"
 #include "log_usage.h"
+#include "log_preview.h"
 #include "game_session_list.h"
 #include "ai_gateway.h"     // AI 网关
 #include "ai_usage.h"       // AI 用途分配
@@ -5195,6 +5196,44 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Put, drogon::Delete});
 
+    // 本机各账号与旧配置里的骰娘账号，预览据此认出骰娘的消息。
+    auto logSelfIds = [&adapterMgr, &cfg] {
+        std::set<std::string> ids;
+        for (const auto& adapter : adapterMgr.allAdapters()) if (adapter) ids.insert(adapter->getLoginId());
+        ids.insert(cfg.get<std::string>("dice/self_qq", ""));
+        ids.erase("");
+        return ids;
+    };
+    auto afterParameter = [](const Req& req) {
+        return (std::max)(0, game_sessions::integerParameter(req->getParameter("after"), 0));
+    };
+
+    // GET /api/game-sessions/{code}/items?after=<编号> — 面板预览用：同一团号的各群日志按时间合并。
+    app.registerHandler("/api/game-sessions/{1}/items", [lst, groupNamesFor, logGameMeta, logSelfIds, afterParameter](Req req, CB&& cb, const std::string& code) {
+        try {
+            std::vector<int> ids; std::map<int, std::string> groups; std::set<std::string> groupIds;
+            std::string name; bool active = false;
+            for (const auto& log : lst->get_all<GameLogRow>()) {
+                const auto [gameCode, gameName] = logGameMeta(log);
+                if (code.empty() || gameCode != code) continue;
+                if (name.empty()) name = gameName;
+                active = active || log.status == 0;
+                ids.push_back(log.id); groups[log.id] = log.groupId; groupIds.insert(log.groupId);
+            }
+            if (ids.empty()) { jsonReply(fail("not found"), std::move(cb)); return; }
+            const auto names = groupNamesFor(groupIds);
+            std::map<int, std::string> scenes;
+            for (const auto& [id, groupId] : groups) {
+                const auto found = names.find(groupId);
+                scenes[id] = found == names.end() ? "群 " + groupId : found->second;
+            }
+            J data = log_preview::summary(*lst, ids);
+            data["name"] = name; data["active"] = active;
+            data["items"] = log_preview::items(*lst, ids, afterParameter(req), logSelfIds(), scenes);
+            jsonReply(ok(data), std::move(cb));
+        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
+    }, {drogon::Get});
+
     // POST /api/game-sessions/{code}/export {groupNames:{groupId: displayName}, format:txt|csv|html}
     // 将同一团号的各群日志按时间合并；〔场景：…〕是纯正文标记，不使用 <…> 以免被染色器当作发言标题。
     app.registerHandler("/api/game-sessions/{1}/export", [lst](Req req, CB&& cb, const std::string& code) {
@@ -5341,6 +5380,31 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             jsonReply(ok(J{{"id", s.id}}), std::move(cb));
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Post});
+
+    // GET /api/logs/{id}/items?after=<编号> — 面板预览用：逐条消息；进行中的日志带 after 只取新消息。
+    app.registerHandler("/api/logs/{1}/items", [lst, groupNamesFor, logSelfIds, afterParameter](Req req, CB&& cb, const std::string& idText) {
+        try {
+            const int id = std::stoi(idText);
+            GameLogRow log;
+            try { log = lst->get<GameLogRow>(id); } catch (...) { jsonReply(fail("not found"), std::move(cb)); return; }
+            const auto names = groupNamesFor({log.groupId});
+            J data = log_preview::summary(*lst, {id});
+            data["name"] = log.name.empty() ? "log" + std::to_string(id) : log.name;
+            data["groupName"] = names.empty() ? log.groupId : names.begin()->second;
+            data["active"] = log.status == 0;
+            data["items"] = log_preview::items(*lst, {id}, afterParameter(req), logSelfIds());
+            jsonReply(ok(data), std::move(cb));
+        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
+    }, {drogon::Get});
+
+    // GET /api/logs/image-keys — 预览 QQ 图床图片所需的临时密钥；取不到时为空对象。
+    app.registerHandler("/api/logs/image-keys", [](Req, CB&& cb) {
+        std::thread([cb = std::make_shared<CB>(std::move(cb))] {
+            J keys = J::object();
+            try { keys = log_preview::imageKeys(); } catch (...) {}
+            drogon::app().getLoop()->queueInLoop([cb, keys = std::move(keys)] { jsonReply(ok(keys), std::move(*cb)); });
+        }).detach();
+    }, {drogon::Get});
 
     // GET /api/logs/{id}/export?format=txt|csv — download the transcript.
     app.registerHandler("/api/logs/{1}/export",
