@@ -39,6 +39,19 @@ void CardDeck::seedBuiltins() {
     decks_->put("天干",     {"甲","乙","丙","丁","戊","己","庚","辛","壬","癸"});
     decks_->put("地支",     {"子","丑","寅","卯","辰","巳","午","未","申","酉","戌","亥"});
     decks_->put("八卦",     {"乾","坤","震","巽","坎","离","艮","兑"});
+    // .name / .nnn draw from these; the bundled file replaces them with full lists.
+    decks_->put("first_name_cn", {"赵","钱","孙","李","周","吴","郑","王","冯","陈","杨","黄","张","刘","林","何"});
+    decks_->put("last_name_cn",  {"伟","芳","娜","敏","静","丽","强","磊","军","洋","勇","艳","杰","涛","明","超","霞","怡"});
+    decks_->put("first_name_en", {"James","Mary","John","Patricia","Robert","Jennifer","Michael",
+                                  "Linda","William","Elizabeth","David","Susan","Richard","Karen"});
+    decks_->put("last_name_en",  {"Smith","Johnson","Williams","Brown","Jones","Garcia","Miller",
+                                  "Davis","Wilson","Moore","Taylor","Anderson","Thomas","Harris"});
+    decks_->put("first_name_jp", {"佐藤","铃木","高橋","田中","渡边","伊藤","山本","中村","小林","加藤"});
+    decks_->put("last_name_jp",  {"翔太","結衣","大輔","美咲","健一","葵","直樹","愛","拓海","涼"});
+    decks_->put("随机姓名_cn", {"{first_name_cn}{last_name_cn}"});
+    decks_->put("随机姓名_en", {"{first_name_en}·{last_name_en}"});
+    decks_->put("随机姓名_jp", {"{first_name_jp}{last_name_jp}"});
+    decks_->put("随机姓名",    {"{随机姓名_cn}","{随机姓名_en}","{随机姓名_jp}"});
 }
 
 void CardDeck::Catalog::put(const std::string& name, Deck cards) {

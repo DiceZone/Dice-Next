@@ -122,7 +122,7 @@ TEST(BundledDecks, SafeTemplatesShareFunctionsAndNeverEvaluateInsertedData) {
     ASSERT_EQ(decks.expandText("{case:uid?123=chosen&else=[1d1]}"), "chosen");
     ASSERT_EQ(rolls, 1);
     ASSERT_EQ(decks.expandText(R"(\[1d1] \{ran:1~1} {wait:1}{js:1}{py:1})"), "[1d1] {ran:1~1} {js:1}{py:1}");
-    ASSERT_EQ(decks.expandText("{list_all_deck}"), "6");
+    ASSERT_EQ(decks.expandText("{list_all_deck}"), std::to_string(decks.deckNames().size()));
 }
 
 TEST(BundledDecks, OneRenderKeepsSnapshotAndDepletionAcrossReferences) {

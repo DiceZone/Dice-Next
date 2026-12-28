@@ -4,6 +4,8 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <set>
 
 using namespace dice;
 
@@ -203,6 +205,64 @@ TEST(NicknameCommand, EmptyAttributesMessageDoesNotClaimTheCardIsMissing) {
         const auto expected = f.i18n.tr(locale, "card.empty", {{"nick", "<随春生>"}});
         ASSERT_EQ(localized, expected);
     }
+}
+
+TEST(RandomNames, NameDrawsTheTypedDeckAndFallsBackToTheMixedOne) {
+    NicknameFixture f;
+    f.i18n.setOverride(Locale::kZhHans, "fun.name.result", "{res}");
+    std::ofstream(f.dir.path / "names.json", std::ios::binary)
+        << R"({"随机姓名":["混合"],"随机姓名_cn":["中"],"随机姓名_en":["Shia"],"随机姓名_jp":["日"],)"
+           R"("随机姓名_enzh":["::3::希亚·译"],"随机姓名_ru":["俄"]})";
+    ASSERT_EQ(f.deck.loadDir(u8str(f.dir.path)), 6);
+    ASSERT_EQ(f.run(".name"), "混合");
+    ASSERT_EQ(f.run(".gn 2"), "混合  混合");
+    ASSERT_EQ(f.run(".name cn"), "中");
+    ASSERT_EQ(f.run(".name zh"), "中");
+    ASSERT_EQ(f.run(".name EN 3"), "Shia  Shia  Shia");
+    ASSERT_EQ(f.run(".name 2 jp"), "日  日");
+    ASSERT_EQ(f.run(".name enzh2"), "希亚·译  希亚·译");
+    ASSERT_EQ(f.run(".name ru"), "俄");          // a deck the owner added
+    ASSERT_EQ(f.run(".name en unknown"), "Shia");
+    ASSERT_EQ(f.run(".name unknown"), "混合");
+    ASSERT_EQ(f.run(".name 11"), "最多生成 10 个名字");
+}
+
+TEST(RandomNames, NnnSetsTheDrawnNameAndRenamesTheBoundCard) {
+    NicknameFixture f;
+    std::ofstream(f.dir.path / "names.json", std::ios::binary)
+        << R"({"随机姓名":[" 希亚 "],"随机姓名_enzh":["帕特里克/派翠克·阿德米林德阿德米林德"],"随机姓名_blank":[" "]})";
+    ASSERT_EQ(f.deck.loadDir(u8str(f.dir.path)), 3);
+    ASSERT_EQ(f.run(".nnn"), "已将「平台昵称」改称为「希亚」");
+    // Bundled translated names can exceed the 50-byte limit of a typed .nn.
+    ASSERT_EQ(f.run(".nnn enzh"), "已将「希亚」改称为「帕特里克/派翠克·阿德米林德阿德米林德」");
+    ASSERT_EQ(f.run(".nnn"), "已将「帕特里克/派翠克·阿德米林德阿德米林德」改称为「希亚」");
+    ASSERT_EQ(f.run(".nnn blank"), "已将「希亚」改称为「希亚」");
+    f.run(".pc new 调查员");
+    ASSERT_EQ(f.cards.boundCard(f.msg.senderId, f.msg.targetId), "调查员");
+    f.run(".nnn");
+    ASSERT_EQ(f.cards.boundCard(f.msg.senderId, f.msg.targetId), "希亚");
+    f.run(".nnn blank");
+    ASSERT_EQ(f.cards.boundCard(f.msg.senderId, f.msg.targetId), "希亚");
+}
+
+TEST(RandomNames, BundledDecksReplaceTheSmallFallbackLists) {
+    NicknameFixture f;
+    f.i18n.setOverride(Locale::kZhHans, "fun.name.result", "{res}");
+    const auto sample = [&](const std::string& command) {
+        std::set<std::string> names;
+        for (int i = 0; i < 400; ++i) names.insert(f.run(command));
+        for (const auto& name : names) if (name.empty() || name.find_first_of("{}[]") != std::string::npos)
+            throw std::runtime_error("unexpanded name: " + name);
+        return names.size();
+    };
+    // Without the bundled files the commands still work from the short lists.
+    ASSERT_EQ(f.deck.entries("first_name_cn")->size(), size_t(16));
+    for (const auto* command : {".name", ".name cn", ".name en", ".name jp"}) ASSERT_TRUE(sample(command) > 1);
+    f.deck.loadDir(u8str(std::filesystem::path(__FILE__).parent_path().parent_path() / "resources" / "default-data" / "decks"));
+    ASSERT_EQ(f.deck.entries("first_name_cn")->size(), size_t(491));
+    // 288, 196 and 100 combinations were all the former lists could produce.
+    for (const auto* command : {".name cn", ".name en", ".name jp", ".name enzh"}) ASSERT_TRUE(sample(command) > 300);
+    ASSERT_TRUE(sample(".name") > 200);
 }
 
 TEST(CharacterCardShow, BareShowReadsMixedTypedAttributesRepeatedlyWithoutChangingTheCard) {

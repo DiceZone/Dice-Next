@@ -9817,22 +9817,20 @@ private:
     }
 
     // ─── .nnn 随机改名（原版 DiceEvent.cpp:2935：抽随机姓名并设为昵称）──────
-    // .nnn [cn|en|jp] —— 随机起名（复用 .name 生成器）并直接设为本群昵称。
-    // 未指定类型时随机国家（原版「随机姓名」混合牌堆语义）。
+    // .nnn [cn|en|jp|enzh] —— 与 .name 抽同一组牌堆，并直接设为本群昵称。
     std::optional<std::string> tryHandleNNN(Locale loc, const Message& msg, const std::string& cmd) {
-        std::string low = toLower(cmd);
-        if (low.rfind("nnn", 0) != 0) return std::nullopt;
-        std::string type = toLower(trim(cmd.substr(3)));
-        if (type == "zh") type = "cn";
-        if (type != "cn" && type != "en" && type != "jp") {
-            static const char* kTypes[] = {"cn", "en", "jp"};
-            type = kTypes[engine_.roll("1d3").modifiedTotal - 1];
+        if (toLower(cmd).rfind("nnn", 0) != 0) return std::nullopt;
+        std::istringstream args(cmd.substr(3));
+        std::string type;
+        args >> type;
+        const std::string oldName = displayNameRaw(msg);
+        std::string name = drawName(nameDeck(type));
+        if (name.empty()) name = oldName;   // 自定义牌堆抽到空牌：保持原称呼
+        else {
+            const std::string bound = cards_.boundCard(msg.senderId, cardScope(msg));
+            if (!bound.empty() && bound != name) cards_.renameCard(msg.senderId, bound, name);   // 与 .nn 一致：改绑定卡名
+            setUserSetting(msg, "nick", name);
         }
-        std::string oldName = displayNameRaw(msg);
-        std::string name = genName(type);
-        std::string bound = cards_.boundCard(msg.senderId, cardScope(msg));
-        if (!bound.empty() && bound != name) cards_.renameCard(msg.senderId, bound, name);   // 与 .nn 一致：改绑定卡名
-        setUserSetting(msg, "nick", name);
         return i18n_.tr(loc, "fun.nn.set", {{"old", oldName}, {"new", name}});
     }
 
@@ -14417,30 +14415,16 @@ private:
         if (i < 0 || i >= (int)v.size()) i = 0;
         return v[i];
     }
-    std::string genName(const std::string& type) {
-        if (type == "en") {
-            static const std::vector<std::string> fn = {"James","Mary","John","Patricia","Robert",
-                "Jennifer","Michael","Linda","William","Elizabeth","David","Susan","Richard","Karen"};
-            static const std::vector<std::string> ln = {"Smith","Johnson","Williams","Brown","Jones",
-                "Garcia","Miller","Davis","Wilson","Moore","Taylor","Anderson","Thomas","Harris"};
-            return pickFrom(fn) + " " + pickFrom(ln);
-        }
-        if (type == "jp") {
-            static const std::vector<std::string> sn = {"\xe4\xbd\x90\xe8\x97\xa4","\xe9\x93\x83\xe6\x9c\xa8",
-                "\xe9\xab\x98\xe6\xa9\x8b","\xe7\x94\xb0\xe4\xb8\xad","\xe6\xb8\xa1\xe8\xbe\xb9","\xe4\xbc\x8a\xe8\x97\xa4",
-                "\xe5\xb1\xb1\xe6\x9c\xac","\xe4\xb8\xad\xe6\x9d\x91","\xe5\xb0\x8f\xe6\x9e\x97","\xe5\x8a\xa0\xe8\x97\xa4"};
-            static const std::vector<std::string> gn = {"\xe7\xbf\x94\xe5\xa4\xaa","\xe7\xb5\x90\xe8\xa1\xa3",
-                "\xe5\xa4\xa7\xe8\xbc\x94","\xe7\xbe\x8e\xe5\x92\xb2","\xe5\x81\xa5\xe4\xb8\x80","\xe8\x91\xb5",
-                "\xe7\x9b\xb4\xe6\xa8\xb9","\xe6\x84\x9b","\xe6\x8b\x93\xe6\xb5\xb7","\xe6\xb6\xbc"};
-            return pickFrom(sn) + pickFrom(gn);
-        }
-        static const std::vector<std::string> xing = {"\xe8\xb5\xb5","\xe9\x92\xb1","\xe5\xad\x99","\xe6\x9d\x8e",
-            "\xe5\x91\xa8","\xe5\x90\xb4","\xe9\x83\x91","\xe7\x8e\x8b","\xe5\x86\xaf","\xe9\x99\x88","\xe6\x9d\xa8",
-            "\xe9\xbb\x84","\xe5\xbc\xa0","\xe5\x88\x98","\xe6\x9e\x97","\xe4\xbd\x95"};
-        static const std::vector<std::string> ming = {"\xe4\xbc\x9f","\xe8\x8a\xb3","\xe5\xa8\x9c","\xe6\x95\x8f",
-            "\xe9\x9d\x99","\xe4\xb8\xbd","\xe5\xbc\xba","\xe7\xa3\x8a","\xe5\x86\x9b","\xe6\xb4\x8b","\xe5\x8b\x87",
-            "\xe8\x89\xb3","\xe6\x9d\xb0","\xe6\xb6\x9b","\xe6\x98\x8e","\xe8\xb6\x85","\xe9\x9c\x9e","\xe6\x80\xa1"};
-        return pickFrom(xing) + pickFrom(ming);
+    // 原版 DiceEvent.cpp:2565：有「随机姓名_类型」就抽它，否则抽混合的「随机姓名」。
+    // 牌堆可由骰主覆盖或新增，因此不限定类型名单。
+    std::string nameDeck(std::string type) const {
+        type = toLower(type);
+        if (type == "zh") type = "cn";
+        const std::string deck = "随机姓名_" + type;
+        return !type.empty() && deck_.has(deck) ? deck : "随机姓名";
+    }
+    std::string drawName(const std::string& deck) {
+        return trim(deck_.drawFromDeck(deck).value_or(""));
     }
     std::optional<std::string> tryHandleName(Locale loc, const Message& msg, const std::string& cmd) {
         std::string lc = toLower(cmd);
@@ -14449,22 +14433,22 @@ private:
         else if (lc.rfind("gn", 0) == 0) rest = trim(cmd.substr(2));
         else return std::nullopt;
 
-        std::string type;   // 空=未指定 → 每个名字随机国家（原版「随机姓名」混合牌堆语义）
+        std::string deck = nameDeck("");
         int n = 1;
         std::istringstream iss(rest);
         std::string tok;
         while (iss >> tok) {
-            std::string tl = toLower(tok);
-            if (tl == "cn" || tl == "zh" || tl == "en" || tl == "jp") type = (tl == "zh") ? "cn" : tl;
-            else if (isAllDigits(tok)) n = parseIntOr(tok, 1);
+            // 类型与数量可以连写（.name en3），与原版一致。
+            const auto digits = std::min(tok.find_first_of("0123456789"), tok.size());
+            if (digits) if (const auto named = nameDeck(tok.substr(0, digits)); named != nameDeck("")) deck = named;
+            if (digits < tok.size() && isAllDigits(tok.substr(digits))) n = parseIntOr(tok.substr(digits), 1);
         }
         if (n < 1) n = 1;
         if (n > 10) return i18n_.tr(loc, "fun.name.too_many");
-        static const char* kTypes[] = {"cn", "en", "jp"};
         std::string res;
         for (int i = 0; i < n; ++i) {
             if (i) res += "  ";
-            res += genName(type.empty() ? kTypes[engine_.roll("1d3").modifiedTotal - 1] : type);
+            res += drawName(deck);
         }
         return i18n_.tr(loc, "fun.name.result", {{"nick", displayName(msg)}, {"res", res}});
     }
