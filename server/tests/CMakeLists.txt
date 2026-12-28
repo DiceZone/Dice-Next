@@ -60,6 +60,7 @@ set(TEST_SOURCES
     test_rule_pack.cpp
     test_import_v2.cpp
     test_legacy_import_release.cpp
+    test_seal_import.cpp
     test_group_account_scoping.cpp
     test_group_lifecycle.cpp
     test_sender_role.cpp

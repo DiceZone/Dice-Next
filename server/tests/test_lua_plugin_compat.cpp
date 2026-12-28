@@ -210,6 +210,21 @@ msg_reply.d = {keyword={Match='variable-key'}, echo='ok', limit={user_var={hidde
     origin.groupId = "current"; ASSERT_TRUE(manager.directoryTriggers(origin,false).empty());
 }
 
+// The form importReplyModule writes; its own test checks the generated text.
+TEST(LuaPluginCompat, ImportedCustomRepliesRunAsAModule) {
+    TempWorkspace fixture("dicenext-lua-imported-reply-");
+    std::filesystem::create_directories("data/mod/legacy-custom-reply/reply");
+    writeText("data/mod/legacy-custom-reply/descriptor.json", R"({"mod":"legacy-custom-reply","title":"旧版自定义回复","ver":"1.0.0"})");
+    writeText("data/mod/legacy-custom-reply/reply/a.lua", "msg_reply[\"代码\"] = {\n    type = \"reply\",\n    keyword = {match = {\"代码\", }, },\n    echo = function(msg)\nreturn '甲' .. msg.uid\nend,\n}\n");
+    writeText("data/mod/legacy-custom-reply/reply/b.lua", "msg_reply[\"限制\"] = {\n    type = \"reply\",\n    keyword = {prefix = {\"限制\", }, },\n    limit = \"user_var:flag=1\",\n    echo = {\"乙\", },\n}\n");
+    writeText("data/mod/legacy-custom-reply/reply/c.lua", "msg_reply[\"坏\"] = {\n    echo = function(msg)\nreturn return\nend,\n}\n");
+    LuaPluginManager manager; ASSERT_TRUE(manager.init()); ASSERT_TRUE(manager.loadDir("data/mod") > 0);
+    ASSERT_EQ(manager.dispatch("代码","10001","20001","reader","",false,0,"onebot_v11","account").reply, "甲10001");
+    ASSERT_FALSE(manager.dispatch("限制词","10001","20001","reader","",false,0,"onebot_v11","account").matched);
+    manager.confSet("u:10001","flag","1");
+    ASSERT_EQ(manager.dispatch("限制词","10001","20001","reader","",false,0,"onebot_v11","account").reply, "乙");
+}
+
 TEST(LuaPluginCompat, TemplateWaitYieldsWithoutBlockingAndReloadCancelsContinuation) {
     TempWorkspace fixture("dicenext-lua-template-wait-");
     std::filesystem::create_directories("data/mod/waits/reply");

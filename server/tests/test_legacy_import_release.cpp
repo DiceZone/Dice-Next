@@ -303,11 +303,15 @@ TEST(ReleaseMigration, BothSourceWidthsValidateBeforeCommittingAndFunctionsAreRe
     }
 }
 
-TEST(ReleaseMigration, ConsoleClocksAreNotReportedAsCompleted) {
-    ReleaseImportFixture f; f.file("old/conf/console.yaml","master: 10001\nclock:\n  - moment: '04:00'\n    task: 'off'\n");
-    ReplyManager replies(f.db,f.cfg); const auto report=runImport(f.db,f.cfg,f.i18n,replies,"old",nullptr,&f.lua);
-    ASSERT_TRUE(report["ok"].get<bool>()); ASSERT_FALSE(report["complete"].get<bool>());
-    ASSERT_FALSE(report["diagnostics"].empty());
+TEST(ReleaseMigration, ConsoleClocksBecomeScheduledTasks) {
+    ReleaseImportFixture f; f.file("old/conf/console.yaml","master: 10001\nclock:\n  - moment: '04:00'\n    task: 'off'\n  - moment: '25:00'\n    task: 'on'\n  - moment: '05:00'\n    task: 'save'\n");
+    ReplyManager replies(f.db,f.cfg); auto report=runImport(f.db,f.cfg,f.i18n,replies,"old",nullptr,&f.lua);
+    ASSERT_TRUE(report["ok"].get<bool>()); ASSERT_EQ(report["schedules"],1);
+    ASSERT_FALSE(report["complete"].get<bool>()); // the invalid moment needs a look
+    const auto tasks=f.db.getStorage()->get_all<ScheduledTaskRow>(); ASSERT_EQ(tasks.size(),size_t(1));
+    ASSERT_EQ(tasks[0].action,"silence"); ASSERT_EQ(tasks[0].cronTime,"04:00"); ASSERT_EQ(tasks[0].enabled,1);
+    report=runImport(f.db,f.cfg,f.i18n,replies,"old",nullptr,&f.lua);
+    ASSERT_EQ(f.db.getStorage()->count<ScheduledTaskRow>(),1);
 }
 
 TEST(ReleaseMigration, SelfNameAndSelfCallMoveIntoSettings) {
@@ -486,4 +490,65 @@ TEST(ReleaseMigration, LogIndexIsReadOnceAndStaysConsistentWithinOneRun) {
     ASSERT_EQ(importLogs(f.db, "old", contexts, messages, {}, &report), 1);
     ASSERT_EQ(f.db.getLogStorage()->count<GameLogRow>(), 30);
     ASSERT_EQ(f.db.getLogStorage()->count<GameLogMessageRow>(), 31);
+}
+
+TEST(ReleaseMigration, RelatedBlacklistTargetsFollowExemptions) {
+    ReleaseImportFixture f;
+    f.file("old/conf/BlackList.json", R"([{"type":"kick","fromGID":20001,"fromUID":10001,"inviterQQ":10002,"ownerQQ":10003},
+        {"type":"ban","fromGID":20002,"fromUID":10004,"DiceMaid":30001},{"type":"ban","fromGID":20003,"fromUID":10005,"DiceMaid":30002}])");
+    json report=json::array(); BlacklistExemptions exempt; exempt.groups={"20001"}; exempt.users={"10003"};
+    ASSERT_EQ(importBlacklist(f.db,"old/conf",&report,{"30001"},exempt),4);
+    std::set<std::string> targets;
+    for(const auto& row:f.db.getStorage()->get_all<BanlistRow>()) targets.insert(std::to_string(row.targetType)+":"+row.targetId);
+    ASSERT_TRUE(targets==std::set<std::string>({"0:10001","0:10002","0:10004","1:20002"}));
+}
+TEST(ReleaseMigration, EarlierBlacklistFilesAreReadWhenTheListIsMissing) {
+    ReleaseImportFixture f; f.file("old/com.w4123.dice/BlackGroup.RDconf","20005\n20006\n"); f.file("old/com.w4123.dice/BlackQQ.RDconf","10005 ");
+    ASSERT_TRUE(migration_report::validateRoot("old").empty());
+    ASSERT_EQ(importBlacklist(f.db,"old/conf"),3);
+}
+TEST(ReleaseMigration, CensorLibrariesKeepTheirLevelsAndStopAtTheBlankLine) {
+    ReleaseImportFixture f; f.file("old/conf/censor/words.txt","#UTF8\r\n#Danger\r\n甲甲\r\n#Notice\r\n乙乙\r\n\r\n不读\r\n");
+    ASSERT_EQ(importCensorFiles(f.cfg,"old/conf"),2);
+    const auto censor=f.cfg.get<json>("dice/censor",json());
+    ASSERT_EQ(censor["words"]["甲甲"],4); ASSERT_EQ(censor["words"]["乙乙"],1); ASSERT_FALSE(censor["words"].contains("不读")); ASSERT_EQ(censor["enabled"],true);
+}
+TEST(ReleaseMigration, ModelCardTemplatesBecomeAModule) {
+    ReleaseImportFixture f;
+    f.file(fs::u8path("old/CardTemp/测试.xml"),R"(<model name="测试" type="card"><property><any name="力量" alias="STR"/></property></model>)"); f.file("old/CardTemp/old.dxml","<old/>");
+    const auto result=importCardTemplates("old"); ASSERT_EQ(result.success,1);
+    ASSERT_TRUE(fs::is_regular_file(fs::u8path("data/mod/legacy-card-templates/model/测试.xml"))); ASSERT_TRUE(fs::is_regular_file("data/mod/legacy-card-templates/descriptor.json"));
+}
+TEST(ReleaseMigration, LicensedGroupsEnterTheWhitelistAndLeftGroupsStayLeft) {
+    ReleaseImportFixture f; std::ofstream out("old/user/ChatConf.dat",std::ios::binary); raw<int32_t>(out,3);
+    for(const auto& [id,flag]:std::vector<std::pair<int64_t,std::string>>{{20001,"许可使用"},{20002,"未审核"},{20003,"已退"}}) {
+        raw<int64_t>(out,id); raw<int64_t>(out,id); raw<int16_t>(out,11); raw<int16_t>(out,2); str(out,flag); raw<char>(out,2); raw<int32_t>(out,1);
+        str(out,"inviter"); raw<char>(out,7); raw<int64_t>(out,10001); raw<int16_t>(out,-1);
+    }
+    out.close(); int groups=0; importChatConf(f.db,"old/user",groups,&f.lua,{},nullptr,true); ASSERT_EQ(groups,3);
+    const auto listed=f.db.getStorage()->get_all<BanlistRow>(); ASSERT_EQ(listed.size(),size_t(1)); ASSERT_EQ(listed[0].targetId,"20001"); ASSERT_EQ(listed[0].listType,1);
+    std::map<std::string,std::string> values; for(const auto& row:f.db.getStorage()->get_all<GroupSettingRow>()) values[row.groupId+"/"+row.key]=row.value;
+    ASSERT_EQ(values["20003/left"],"1"); ASSERT_EQ(values["20001/inviter"],"10001"); ASSERT_FALSE(values.count("20001/left"));
+}
+TEST(ReleaseMigration, PrivateModeAndUnavailableConsoleSwitchesAreExplained) {
+    ReleaseImportFixture f; f.file("old/conf/console.yaml","master: 10001\nconfig:\n  Private: 1\n  CheckGroupLicense: 2\n  ListenSpam: 1\n");
+    ImportOptions opts; opts.overwriteData=true; ImportResult details; importMasters(f.cfg,"old/conf",nullptr,opts,&details);
+    ASSERT_TRUE(f.cfg.get<bool>("dice/whitelist_only",false)); ASSERT_TRUE(f.cfg.get<bool>("events/group_license_command",false));
+    ASSERT_TRUE(std::any_of(details.details.begin(),details.details.end(),[](const auto& item){return item.name=="console/ListenSpam"&&item.status=="ignored";}));
+}
+TEST(ReleaseMigration, CodeAndVariableLimitedRepliesMoveIntoALuaModule) {
+    ReleaseImportFixture f; ReplyManager replies(f.db,f.cfg);
+    f.file("old/conf/CustomMsgReply.json",R"({"plain":{"match":["普通"],"answer":"好"},"lua":{"match":["代码"],"echo":"Lua","answer":"return '甲'"},
+        "limited":{"match":["限制"],"answer":"乙","limit":"user_var:trust=4+"},"js":{"match":["脚本"],"echo":"JavaScript","answer":"1"}})");
+    const auto report=runImport(f.db,f.cfg,f.i18n,replies,"old",nullptr,&f.lua);
+    ASSERT_EQ(report["replyModule"]["success"],2); ASSERT_TRUE(report["reloadRequired"].get<bool>()); ASSERT_FALSE(report["complete"].get<bool>());
+    ASSERT_EQ(replies.matchMessage("普通").size(),size_t(1)); ASSERT_TRUE(replies.matchMessage("限制").empty());
+    std::string all; for(const auto& entry:fs::directory_iterator("data/mod/legacy-custom-reply/reply")) all+=readFile(entry.path());
+    ASSERT_TRUE(all.find("limit = \"user_var:trust=4+\"")!=std::string::npos); ASSERT_TRUE(all.find("echo = function(msg)\nreturn '甲'\nend")!=std::string::npos);
+}
+TEST(ReleaseMigration, EmptyListsWrittenAsObjectsAreNotErrors) {
+    ReleaseImportFixture f; ReplyManager replies(f.db,f.cfg);
+    f.file("old/conf/LinkList.json","{}"); f.file("old/conf/NoticeList.json","null"); f.file("old/conf/CustomMsgReply.json","{}");
+    const auto report=runImport(f.db,f.cfg,f.i18n,replies,"old",nullptr,&f.lua);
+    ASSERT_TRUE(report["errors"].empty()); ASSERT_TRUE(report["ok"].get<bool>());
 }

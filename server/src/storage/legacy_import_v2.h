@@ -32,6 +32,9 @@
 #include "../common/legacy_conf_value.h"
 #include "../common/session_deck.h"
 #include "../common/legacy_reply_references.h"
+#include "../common/legacy_mod_limit.h"
+#include "../common/legacy_model.h"
+#include "../core/legacy_clock_command.h"
 #include "../common/bot_message.h"
 #include "../core/reply/reply_definition.h"
 #include "../service/sensitive_word_filter.h"
@@ -44,6 +47,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -545,8 +549,9 @@ inline int importUsers(Database& db, const fs::path& userDir, LuaPluginManager* 
 }
 
 // ── BlackList.json → banlist (distinct ban/kick offenders) ───
-inline int importBlacklist(Database& db, const fs::path& confDir, json* diagnostics = nullptr) {
-    return importBlacklistSafe(db, confDir, diagnostics);
+inline int importBlacklist(Database& db, const fs::path& confDir, json* diagnostics = nullptr,
+                           const std::set<std::string>& localSourceIds = {}, const BlacklistExemptions& exemptions = {}) {
+    return importBlacklistSafe(db, confDir, diagnostics, localSourceIds, exemptions);
 }
 
 // ── CustomMsgReply.json → reply_rules (via ReplyManager) ─────
@@ -556,10 +561,12 @@ inline int importBlacklist(Database& db, const fs::path& confDir, json* diagnost
 //   echo: Text|Deck|Lua|JS|Py          回复形式；answer: 字符串或数组（Deck）
 //   limit: "prob:30;cd:15;grp_id:!123&456;…"  触发限制串
 // 以前只认 match[]（完全匹配）：原版的前缀/包含/正则规则、mode 写法、触发限制
-// 全部被丢弃。Lua/JS/Py 代码型回复无法转成文本规则，跳过并留日志。
+// 全部被丢弃。Lua 代码回复和一般规则表达不了的限制交给 toModule（见
+// legacy_import_extra.inc 的 importReplyModule）；JS/Py 代码保留原稿并写进报告。
 inline int importReplies(ReplyManager& reply, const fs::path& confDir,
                          const legacy_reply_references::Catalog& catalog = {},
-                         legacy_reply_references::Report* migrationReport = nullptr, json* diagnostics = nullptr) {
+                         legacy_reply_references::Report* migrationReport = nullptr, json* diagnostics = nullptr,
+                         const std::function<bool(const std::string&, const json&)>& toModule = {}) {
     legacy_reply_references::Report localReport;
     auto& report = migrationReport ? *migrationReport : localReport;
     // 与旧版源码（DiceMod.cpp custom_reply 段）一致：
@@ -637,6 +644,7 @@ inline int importReplies(ReplyManager& reply, const fs::path& confDir,
             }
             const auto echo = r.value("echo", std::string("Text"));
             if (echo != "Text" && echo != "Deck") {
+                if (toModule && toModule(key, r)) continue;
                 ++skippedCode;
                 reply_import_safety::diagnostic(diagnostics, "CustomMsgReply.json", key, "preserved",
                     {"代码或未知回复形式不执行；原稿已保留"}, r);
@@ -645,6 +653,8 @@ inline int importReplies(ReplyManager& reply, const fs::path& confDir,
             }
             std::vector<std::string> reasons;
             ReplyRule rule = reply_import_safety::convert(key, r, reasons);
+            // 一般规则表达不了的限制或类型，改放进 Lua 模组，行为与旧版一致。
+            if (!reasons.empty() && toModule && toModule(key, r)) continue;
             bool valid = !rule.conditions.empty() && !rule.results.empty();
             for (const auto& condition : rule.conditions)
                 if (condition.type == MatchType::kRegex && !ReplyMatcher::validateRegex(condition.content)) valid = false;
@@ -940,8 +950,13 @@ inline int importCustomMsg(Database& db, I18n& i18n, const fs::path& confDir, in
                 ++imported;
                 if (details) {
                     const auto program = safe_template::compile(normalized);
+                    auto issues = program.issues;
+                    auto provided = safe_template::compile(i18n.getDefault(Locale::kZhHans, it->second)).variables;
+                    if (it->second == "card.st.done" || it->second == "deck.hidden") provided.push_back("cnt");
+                    for (const auto& name : legacyLeftoverVariables(program.variables, provided))
+                        issues.push_back("unavailable variable: " + name);
                     details->push_back({{"source", origKey}, {"target", it->second},
-                        {"status", program.issues.empty() ? "active" : "partial"}, {"issues", program.issues}});
+                        {"status", issues.empty() ? "active" : "partial"}, {"issues", issues}});
                 }
             } else {                                              // unmapped → 无效文本
                 writeOv("zh-Hans", "legacy." + origKey, text);
@@ -1006,6 +1021,9 @@ inline std::map<std::string, int> parseConsoleSettings(const std::string& body, 
 }
 
 // ── Console.xml / console.yaml → current formal settings ──────
+inline void legacyResourceDetail(ImportResult& result, std::string name,
+                                 std::string status, std::string reason);
+inline void reportUnmappedConsoleSettings(const std::map<std::string, int>& legacy, ImportResult* diagnostics);
 inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
                          int* settingsImported = nullptr, const ImportOptions& opts = {}, ImportResult* diagnostics = nullptr) {
     if (settingsImported) *settingsImported = 0;
@@ -1035,7 +1053,7 @@ inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
     }
     // Extract XML master nodes, or the single `master:` scalar from the YAML
     // format used by later Dice!V2 releases.  We intentionally do not import
-    // WebUI/Git credentials, scheduled jobs, or arbitrary runtime flags.
+    // WebUI/Git credentials or arbitrary runtime flags; see importClocks for jobs.
     json arr = cfg.get<json>("dice/masters", json::array());
     if (!arr.is_array()) arr = json::array();
     auto hasMaster = [&](const std::string& id) {
@@ -1076,17 +1094,14 @@ inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
     // Obsolete cloud/private/discussion flags are deliberately ignored rather
     // than kept as inert historical records.
     const auto legacy = parseConsoleSettings(body, xml);
-    if ((!xml && YAML::Load(body)["clock"] && !YAML::Load(body)["clock"].IsNull())
-        || (xml && body.find("<clock") != std::string::npos)) {
-        if (diagnostics) legacyResourceDetail(*diagnostics, "console/clock", "preserved",
-            "旧定时任务未自动执行；请在新版定时任务中确认并重新配置，原任务仍保留在旧配置文件中");
-    }
     int settings = 0;
+    const ConfigManager defaults(cfg.configPath());
     auto maySet = [&](const char* path) {
-        // A freshly-created Next configuration is safe to initialize. Existing
+        // A setting still at its built-in value is safe to initialize. Existing
         // owner settings require the separate, explicit data-overwrite choice.
         if (opts.overwriteData || cfg.createdOnLoad() || !fs::exists(cfg.configPath())) return true;
-        return cfg.get<json>(path, json()).is_null();
+        const auto current = cfg.get<json>(path, json());
+        return current.is_null() || current == defaults.get<json>(path, json());
     };
     auto get = [&](const char* key) -> std::optional<int> {
         auto it = legacy.find(key); if (it == legacy.end()) return std::nullopt; return it->second;
@@ -1152,6 +1167,30 @@ inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
         else if (diagnostics && cfg.get<json>("events/friend_policy", json()) != json(policy))
             legacyResourceDetail(*diagnostics, "console/AllowStranger", "skipped", "保留当前好友策略；未授权覆盖");
     }
+    // 私用模式与公用审核模式：只为获准的群服务。获准名单由 importChatConf 写入群白名单。
+    const bool licensed = get("Private").value_or(0) == 1 || get("CheckGroupLicense").value_or(0) > 0;
+    if (licensed) {
+        if (maySet("dice/whitelist_only")) { cfg.set<bool>("dice/whitelist_only", true); ++settings; }
+        else if (diagnostics && !cfg.get<bool>("dice/whitelist_only", false))
+            legacyResourceDetail(*diagnostics, "console/Private", "skipped", "保留当前的使用范围；未授权覆盖");
+        // 旧版的 !authorize 在审核模式下由群内自助申请。
+        if (get("CheckGroupLicense").value_or(0) > 0 && maySet("events/group_license_command")) {
+            cfg.set<bool>("events/group_license_command", true); ++settings;
+        }
+    }
+    if (const auto lag = get("TimeZoneLag"); lag && *lag != 0 && *lag >= -26 && *lag <= 26) {
+        const bool unset = cfg.get<int>("server/timezone_minutes", (std::numeric_limits<int>::min)()) == (std::numeric_limits<int>::min)();
+        const int minutes = utils::systemLocalOffsetMinutes() + *lag * 60;
+        if ((unset || opts.overwriteData) && minutes >= -12 * 60 && minutes <= 14 * 60) {
+            cfg.set<int>("server/timezone_minutes", minutes); utils::setTimezoneOffset(minutes); ++settings;
+        } else if (diagnostics) legacyResourceDetail(*diagnostics, "console/TimeZoneLag", "skipped", "保留当前时区设置");
+    }
+    if (get("ListenGroupEcho").value_or(0) > 0 || get("ListenSelfEcho").value_or(0) > 0) {
+        if (maySet("dice/respond_self")) { cfg.set<bool>("dice/respond_self", true); ++settings; }
+        else if (diagnostics && !cfg.get<bool>("dice/respond_self", false))
+            legacyResourceDetail(*diagnostics, "console/ListenGroupEcho", "skipped", "保留当前运行设置；未授权覆盖");
+    }
+    reportUnmappedConsoleSettings(legacy, diagnostics);
     if (imported || settings) {
         cfg.set<json>("dice/masters", arr);
         if (!cfg.save()) throw std::runtime_error("Cannot persist imported Console settings");
@@ -1287,7 +1326,8 @@ inline std::string legacyGroupId(const json& chat) {
     return {};
 }
 
-inline int importLinks(ConfigManager& cfg, const fs::path& confDir, const ImportOptions& opts = {}) {
+inline int importLinks(ConfigManager& cfg, const fs::path& confDir, const ImportOptions& opts = {},
+                       ImportResult* diagnostics = nullptr) {
     json old = json::parse(readFile(confDir / "LinkList.json"), nullptr, false);
     if (!old.is_array()) return 0;
     json links = cfg.get<json>("dice/links", json::array());
@@ -1297,7 +1337,12 @@ inline int importLinks(ConfigManager& cfg, const fs::path& confDir, const Import
         if (!item.is_object()) continue;
         const std::string home = legacyGroupId(item.value("origin", json{}));
         const std::string target = legacyGroupId(item.value("target", json{}));
-        if (home.empty() || target.empty() || home == target) continue;
+        if (home.empty() || target.empty()) {
+            if (diagnostics) legacyResourceDetail(*diagnostics, "LinkList/" + item.value("origin", json{}).dump() + " → " + item.value("target", json{}).dump(),
+                "preserved", "新版的跨群链接只连接群聊，私聊、讨论组与频道的链接未导入");
+            continue;
+        }
+        if (home == target) continue;
         std::string mode = item.value("type", std::string("with"));
         if (mode != "with" && mode != "to" && mode != "from") continue;
         bool duplicate = false;
@@ -1318,7 +1363,7 @@ inline int importLinks(ConfigManager& cfg, const fs::path& confDir, const Import
 // Legacy notification windows carry the same QQ user/group target and the
 // same bit-mask based severity subscription.  Newer fine-grained event lists
 // stay empty so the imported window continues to use its original mask.
-inline int importNotices(ConfigManager& cfg, const fs::path& confDir, const ImportOptions& opts = {}) {
+inline int importNotices(ConfigManager& cfg, const fs::path& confDir, const ImportOptions& opts = {}, ImportResult* diagnostics = nullptr) {
     json old = json::parse(readFile(confDir / "NoticeList.json"), nullptr, false);
     if (!old.is_array()) return 0;
     json notice = cfg.get<json>("dice/notice", json::object());
@@ -1345,7 +1390,12 @@ inline int importNotices(ConfigManager& cfg, const fs::path& confDir, const Impo
         int mask = item.value("type", 15);
         if (mask <= 0) continue;
         // Older Dice! masks can set bits above the four areas Dice!Next understands.
+        // 只订阅了其他类别的窗口换算后是 0，在 DiceNext 里收不到任何通知，改为列入报告。
         mask &= 15;
+        if (!mask) {
+            if (diagnostics) legacyResourceDetail(*diagnostics, "通知窗口 " + id, "preserved", "该窗口只接收 DiceNext 没有的通知类别，未导入");
+            continue;
+        }
         notice["windows"].push_back(json{{"platform", opts.targetPlatform}, {"adapter_id", opts.targetAdapterId}, {"chat_id", id},
             {"is_group", group}, {"level_mask", mask}, {"events", json::array()}});
         ++imported;
@@ -1978,7 +2028,7 @@ inline int importLogs(Database& db, const fs::path& root,
 
 inline int importChatConf(Database& db, const fs::path& userDir, int& groups,
                          LuaPluginManager* luaMod = nullptr, const ImportOptions& opts = {},
-                         ImportResult* diagnostics = nullptr) {
+                         ImportResult* diagnostics = nullptr, bool licenseKnownGroups = false) {
     std::vector<std::pair<long long, LegacyChat>> records;
     const auto file = legacyDataFile(userDir, {"ChatConf.dat", "ChatConf.dat.bak", "ChatConf.bak", "ChatConf.RDconf"},
         [&](const fs::path& candidate) {
@@ -2015,6 +2065,10 @@ inline int importChatConf(Database& db, const fs::path& userDir, int& groups,
                 }
             }
             if (!chat.name.empty()) write("legacyGroupName", chat.name);
+            if (const auto it = chat.conf.find("inviter"); it != chat.conf.end()) {
+                const auto inviter = it->second.kind == legacy2::AttrVal::Kind::Str ? it->second.s : std::to_string(it->second.asInt());
+                if (inviter.size() >= 5 && inviter.find_first_not_of("0123456789") == std::string::npos) write("inviter", inviter);
+            }
             if (chat.conf.count("停用指令")) write("enabled", on("停用指令") ? "0" : "1");
             if (chat.conf.count("忽略")) write("locked", on("忽略") ? "1" : "0");
             if (chat.conf.count("免清")) write("cleanupExempt", on("免清") ? "1" : "0");
@@ -2039,8 +2093,17 @@ inline int importChatConf(Database& db, const fs::path& userDir, int& groups,
                 std::string list; for (const auto& command : disabled) { if (!list.empty()) list += ','; list += command; }
                 write("disabledCmds", list);
             }
-            for (const auto* flag : {"许可使用", "未审核"})
-                if (on(flag)) detail(group + "/" + flag, "旧许可/清理策略没有等价的安全映射；已保留兼容变量，需在新版确认");
+            const bool away = on("已退") || on("未进");
+            if (away) write("left", "1");
+            // 许可使用对应群白名单；只审核新群（CheckGroupLicense=1）时，旧群除「未审核」外都算获准。
+            if (on("许可使用") || (licenseKnownGroups && !away && !on("未审核"))) {
+                const auto listed = st->count<BanlistRow>(orm::where(orm::c(&BanlistRow::targetType) == 1
+                    and orm::c(&BanlistRow::listType) == 1 and orm::c(&BanlistRow::targetId) == group));
+                if (!listed) {
+                    BanlistRow row; row.targetType = 1; row.listType = 1; row.targetId = group;
+                    row.reason = "旧版许可使用"; row.createdAt = utils::nowIso8601(); st->insert(row); ++settings;
+                }
+            }
             if (!chat.channels.empty()) {
                 if (luaMod) values.emplace_back(scope, "__legacyChannels", legacy_conf::encode(chat.channels));
                 detail(group + "/channels", "频道子配置已保留，未自动对应新版频道身份");
@@ -2053,12 +2116,14 @@ inline int importChatConf(Database& db, const fs::path& userDir, int& groups,
     return settings;
 }
 
+#include "legacy_import_extra.inc"
+
 // ── Orchestrator ─────────────────────────────────────────────
 inline json importAncillaryResources(const fs::path& root, const ImportOptions& opts = {}) {
     ImportResult files;
     json preserved = json::array(), unsupported = json::array();
     const auto sourceKey = migration_resources::hash(migration_resources::sourceIdentity(root, root));
-    for (const auto* name : {"selfdata", "image", "PublicDeck", "CardTemp", "conf/censor"}) {
+    for (const auto* name : {"selfdata", "image", "PublicDeck", "CardTemp"}) {
         const auto directory = root / name;
         if (!fs::exists(directory)) continue;
         migration_resources::walk(root, directory, [&](const fs::path& path) {
@@ -2069,6 +2134,11 @@ inline json importAncillaryResources(const fs::path& root, const ImportOptions& 
             const bool deckMedia = std::string(name) == "PublicDeck" && migration_resources::mediaFile(path);
             if (std::string(name) == "PublicDeck" && !deckMedia) return;
             const bool activeMedia = std::string(name) == "image" && migration_resources::mediaFile(path);
+            if (std::string(name) == "CardTemp") {   // 能识别的由 importCardTemplates 启用
+                auto text = readFile(path);
+                if (!migration_resources::validUtf8(text)) text = legacy2::gbkToUtf8(text);
+                if (cardTemplateReadable(text)) return;
+            }
             fs::path target;
             bool overwrite = opts.overwrite;
             if (activeSelf) {
@@ -2140,7 +2210,6 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     int users = 0, orphans = 0, consoleSettings = 0, groups = 0, logMessages = 0;
     int cards = timed("人物卡", [&] { return importCards(db, userDir, users, opts, &cardsDetails); });
     int profiles = timed("用户数据", [&] { return importUsers(db, userDir, luaMod, opts, &usersDetails); });
-    int blacklist = timed("黑名单", [&] { return importBlacklist(db, confDir, &safety); });
     int help = timed("自定义帮助", [&] {
         migration_report::validateJsonSource(confDir / "CustomHelp.json", false);
         return importHelp(db, i18n, confDir, opts, &helpDetails);
@@ -2151,17 +2220,20 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
         return importCustomMsg(db, i18n, confDir, orphans, &customTexts, opts, &cfg);
     });
     int masters = timed("控制台配置", [&] { return importMasters(cfg, confDir, &consoleSettings, opts, &consoleDetails); });
+    int clocks = timed("定时任务", [&] { return importClocks(db, confDir, opts, &consoleDetails); });
     int links = timed("跨群链接", [&] {
         migration_report::validateJsonSource(confDir / "LinkList.json", true);
-        return importLinks(cfg, confDir, opts);
+        return importLinks(cfg, confDir, opts, &consoleDetails);
     });
     int notices = timed("通知窗口", [&] {
         migration_report::validateJsonSource(confDir / "NoticeList.json", true);
-        return importNotices(cfg, confDir, opts);
+        return importNotices(cfg, confDir, opts, &consoleDetails);
     });
     int censor = timed("敏感词", [&] {
         migration_report::validateJsonSource(confDir / "CustomCensor.json", false);
-        return importCensorWords(cfg, confDir);
+        // 自定义词的等级优先于词库文件里的同一个词。
+        const int words = importCensorWords(cfg, confDir);
+        return words + importCensorFiles(cfg, confDir, &consoleDetails);
     });
     auto decks = timed("牌堆", [&] { return importDecks(root, opts); });
     if (decks.success > 0 && deck) timed("重新读取牌堆", [&] { deck->reload({"decks", "data/decks"}); return 0; });
@@ -2187,18 +2259,34 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     }
     for (const auto& [original, mapped] : msgKeyMap()) if (i18n.hasOverride(Locale::kZhHans, mapped)) references.texts.insert(original);
     legacy_reply_references::Report referenceReport;
-    int replies = timed("高级回复", [&] { return importReplies(reply, confDir, references, &referenceReport, &safety); });
+    json moduleReplies = json::object();
+    int replies = timed("高级回复", [&] { return importReplies(reply, confDir, references, &referenceReport, &safety,
+        [&](const std::string& key, const json& source) {
+            std::string reason;
+            if (replyModuleSource(key, source, reason).empty()) return false;
+            moduleReplies[key] = source; return true;
+        }); });
     auto mods = timed("Lua 模组", [&] { return importMods(root, opts); });
+    auto generated = timed("回复模组", [&] { return importReplyModule(moduleReplies, opts); });
+    auto cardTemplates = timed("人物卡模板", [&] { return importCardTemplates(root, opts); });
     auto plugins = timed("Lua 插件", [&] { return importPlugins(root, opts); });
     auto assets = timed("插件存档与资源", [&] { return importAncillaryResources(root, opts); });
-    for (const auto* legacyOnly : {"conf/BlackListEx.json", "com.w4123.dice/BlackMarks.json", "com.w4123.dice/BlackHistory.json"}) {
+    for (const auto* legacyOnly : {"conf/BlackListEx.json", "com.w4123.dice/BlackHistory.json"}) {
         if (!fs::exists(root / legacyOnly)) continue;
         if (!migration_resources::safePath(root, root / legacyOnly)) {
             errors.push_back({{"stage", "旧历史数据"}, {"reason", "旧历史数据文件是不安全的链接或越界路径"}});
         } else safety.push_back({{"source", legacyOnly}, {"name", legacyOnly}, {"status", "preserved"}, {"requiresReview", true},
             {"reason", "旧历史/外部黑名单尚未自动转为本地处罚；原文件保留，请确认迁移策略"}});
     }
-    int settings = timed("群设置", [&] { return importChatConf(db, userDir, groups, luaMod, opts, &groupDetails); });
+    const auto console = timed("使用许可", [&] { return readConsoleSettings(confDir); });
+    int settings = timed("群设置", [&] {
+        const auto license = console.find("CheckGroupLicense");
+        return importChatConf(db, userDir, groups, luaMod, opts, &groupDetails, license != console.end() && license->second == 1);
+    });
+    // 放在用户与群设置之后：免黑的群、信任级别高于 1 的用户不因关联记录被拉黑。
+    int blacklist = timed("黑名单", [&] {
+        return importBlacklist(db, confDir, &safety, legacyIdentities(root, confDir), blacklistExemptions(db, opts));
+    });
     std::map<std::string, LegacyLogContext> contexts;
     int sessions = timed("跨群团务", [&] { return importSessions(root, luaMod, contexts, opts, &sessionDetails); });
     int logs = timed("跑团日志", [&] { return importLogs(db, root, contexts, logMessages, opts, &logDetails); });
@@ -2214,6 +2302,7 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     addDetails("控制台配置", consoleDetails);
     addDetails("群设置", groupDetails); addDetails("跨群团务", sessionDetails); addDetails("日志", logDetails);
     addDetails("牌堆", decks); addDetails("模组", mods); addDetails("插件", plugins);
+    addDetails("回复模组", generated); addDetails("人物卡模板", cardTemplates);
     if (assets.is_object()) {
         for (const auto& item : assets.value("files", json::object()).value("details", json::array())) {
             auto detail = item; detail["stage"] = "资源"; details.push_back(detail);
@@ -2232,7 +2321,8 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
     json report = {{"ok", ok}, {"complete", ok && !review}, {"partial", !ok || review},
         {"cards", cards}, {"cardUsers", users}, {"profiles", profiles}, {"blacklist", blacklist},
         {"help", help}, {"msgs", msgs}, {"orphans", orphans}, {"masters", masters}, {"consoleSettings", consoleSettings},
-        {"links", links}, {"notices", notices}, {"censorWords", censor}, {"replies", replies},
+        {"links", links}, {"notices", notices}, {"censorWords", censor}, {"schedules", clocks}, {"replies", replies},
+        {"replyModule", generated.toJSON()}, {"cardTemplates", cardTemplates.toJSON()},
         {"decks", decks.toJSON()}, {"mods", mods.toJSON()}, {"plugins", plugins.toJSON()}, {"assets", assets},
         {"chatGroups", groups}, {"chatSettings", settings}, {"sessions", sessions}, {"logs", logs}, {"logMessages", logMessages},
         {"sessionConfirmations", sessionDetails.confirmations},
@@ -2240,7 +2330,7 @@ inline json runImport(Database& db, ConfigManager& cfg, I18n& i18n, ReplyManager
         {"diagnostics", details}, {"errors", errors}, {"stages", stages},
         {"targetPlatform", opts.targetPlatform}, {"targetAdapterId", opts.targetAdapterId}, {"backupPath", opts.beforeImportBackup},
         {"elapsedMs", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()},
-        {"reloadRequired", mods.success > 0 || plugins.success > 0}};
+        {"reloadRequired", mods.success > 0 || plugins.success > 0 || generated.success > 0 || cardTemplates.success > 0}};
     if (auto resources = image_resources::current()) {
         resources->startMigration(true);
         report["imageResources"] = resources->migrationStatus();

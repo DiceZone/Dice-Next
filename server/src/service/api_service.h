@@ -76,6 +76,7 @@
 #include "backup_service.h"
 #include "update_service.h"
 #include "../storage/legacy_import_v2.h"
+#include "../storage/seal_import.h"
 #include "plugin_verify.h"
 #include "../core/causal/causal_rule_manager.h"
 #include "../core/causal/cooldown_manager.h"
@@ -195,6 +196,7 @@ static ReplyRule replyRuleFromJson(const J& j) {
                                    j.value("matchContent", std::string())});
     reply_definition::readResults(j, rule);
     rule.legacyReferences = j.value("legacyReferences", false);
+    rule.sealTemplate = j.value("sealTemplate", false);
     rule.matchType = rule.conditions[0].type;
     rule.matchContent = rule.conditions[0].content;
     // 触发限制（原版 DiceTriggerLimit 常用子集）。
@@ -498,6 +500,7 @@ static J replyToJson(const ReplyRuleRow& r) {
         {"results", resultTexts},
         {"resultWeights", resultWeights},
         {"legacyReferences", reply_definition::legacyReferences(results)},
+        {"sealTemplate", reply_definition::sealTemplate(results)},
         {"priority", r.priority},
         {"enabled", r.enabled},
         {"prob", r.prob},
@@ -2438,11 +2441,15 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
     // Import a legacy Dice! V2 [DiceData] folder.  POST {dir, overwrite?}.
     // Enhanced — passes CardDeck/LuaPluginManager for reload, accepts overwrite option,
     // returns structured ImportResult for decks and mods.
-    app.registerHandler("/api/legacy/import", [&db, &cfg, &i18n, &replyMgr, &cardDeck, &luaMod, &cmdRouter](Req req, CB&& cb) {
+    // SealDice data (a data directory or its backup zip) is recognised here too
+    // and goes through sealimport::runImport, with the same request and report.
+    app.registerHandler("/api/legacy/import", [&db, &cfg, &i18n, &replyMgr, &cardDeck, &luaMod, &jsMod, &cmdRouter](Req req, CB&& cb) {
         try {
             auto j = J::parse(req->body());
             std::string dir = j.value("dir", "");
             if (dir.empty()) { jsonReply(fail("dir required"), std::move(cb)); return; }
+            const auto source = migration_resources::fromUtf8(dir);
+            const bool seal = sealimport::recognizes(source);
             legacyv2::ImportOptions opts;
             opts.overwrite = j.value("overwrite", false);
             opts.overwriteData = j.value("overwrite_data", false);
@@ -2468,12 +2475,11 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     orm::c(&AdapterRow::id) == std::stoi(opts.targetAdapterId)), orm::limit(1));
                 if (rows.empty()) { jsonReply(fail("迁移目标账号不存在"), std::move(cb)); return; }
                 opts.targetPlatform = adapterTypeToString(static_cast<AdapterType>(rows.front().type));
-                if (opts.targetPlatform != "onebot_v11" && opts.targetPlatform != "milky") {
+                if (!seal && opts.targetPlatform != "onebot_v11" && opts.targetPlatform != "milky") {
                     jsonReply(fail("旧 QQ 数字身份只能直接迁入 OneBot 或 Milky"), std::move(cb)); return;
                 }
             }
-            const auto source = migration_resources::fromUtf8(dir);
-            if (const auto reason = migration_report::validateRoot(source); !reason.empty()) {
+            if (!seal) if (const auto reason = migration_report::validateRoot(source); !reason.empty()) {
                 jsonReply(fail(reason), std::move(cb)); return;
             }
             std::filesystem::path beforeImport; std::string backupError;
@@ -2481,6 +2487,25 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 jsonReply(fail("迁移前备份失败，未开始导入: " + backupError), std::move(cb)); return;
             }
             opts.beforeImportBackup = migration_resources::utf8(beforeImport);
+            if (seal) {
+                sealimport::Hooks hooks;
+                hooks.kvGet = [&jsMod](const std::string& key) -> std::optional<std::string> {
+                    static const std::string missing = "\x1f missing";
+                    auto value = jsMod.kvGet(key, missing);
+                    return value == missing ? std::nullopt : std::optional<std::string>(std::move(value));
+                };
+                hooks.kvSet = [&jsMod](const std::string& key, const std::string& value) { jsMod.kvSet(key, value); };
+                // 刚安装时插件管理指向尚不存在的旧目录，改用标准目录。
+                if (const auto current = jsMod.pluginDir(); !current.empty() && std::filesystem::is_directory(migration_resources::fromUtf8(current)))
+                    hooks.pluginDir = current;
+                const J report = sealimport::runImport(db, cfg, i18n, replyMgr, source, &cardDeck, hooks, opts);
+                cmdRouter.reloadSensitiveWordRules();
+                CommandRouter::reloadRulePacks({"rules", "data/rules"});
+                CommandRouter::loadHelpDocs();
+                jsMod.reload(hooks.pluginDir);
+                CommandRouter::reloadJsGameSystems(jsMod.gameSystemTemplates());
+                jsonReply(ok(report), std::move(cb)); return;
+            }
             std::vector<std::string> availableHelp;
             availableHelp = cmdRouter.helpKeys(Locale::kZhHans);
             J report = legacyv2::runImport(db, cfg, i18n, replyMgr, dir, &cardDeck, &luaMod, opts, availableHelp);
@@ -4450,6 +4475,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         const std::string ttype = r.triggerType.empty() ? "daily" : r.triggerType;
         if (ttype != "daily" && ttype != "interval" && ttype != "once")
             return "triggerType must be daily|interval|once";
+        const bool silence = r.action == "silence" || r.action == "unsilence";
         if (r.targetId.empty()) return "targetId required";
         if (ttype == "interval") {
             if (r.intervalMin < 1 || r.intervalMin > 10080) return "intervalMin must be 1-10080";
@@ -4459,9 +4485,10 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         if (ttype == "once" && !validYMD(r.onceDate)) return "onceDate must be YYYY-MM-DD";
         if (r.targetType != "group" && r.targetType != "private") return "targetType must be group|private";
         if (r.targetId == "*" && r.targetType != "group") return "targetId=* (all groups) requires targetType=group";
-        if (!r.action.empty() && r.action != "send" && r.action != "leave" && r.action != "lua" && r.action != "command") return "action must be send|leave|lua|command";
+        if (!r.action.empty() && r.action != "send" && r.action != "leave" && r.action != "lua" && r.action != "command" && !silence)
+            return "action must be send|leave|lua|command|silence|unsilence";
         if (r.action == "leave" && r.targetType != "group") return "action=leave requires a group target";
-        if (r.action != "leave" && r.content.empty()) return "content required";
+        if (r.action != "leave" && !silence && r.content.empty()) return "content required";
         if (!CommandRouter::isValidScheduledCondition(r.condition))
             return "condition must be empty or inactive>=N (ops: >= > <= < ==)";
         std::stringstream ss(r.days); std::string d;
@@ -4470,6 +4497,11 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             if (d.size() != 1 || d[0] < '0' || d[0] > '6') return "days must be comma-separated 0-6";
         }
         return {};
+    };
+    // 开关全局静默作用于账号，不针对某个会话，也没有内容与条件。
+    static auto schedNormalize = [](ScheduledTaskRow& r) {
+        if (r.action != "silence" && r.action != "unsilence") return;
+        r.targetType = "private"; r.targetId = "global"; r.content.clear(); r.condition.clear();
     };
     // 当前配置时区 "HH:MM" / "YYYY-MM-DD"（lastRun 播种用）。
     static auto schedNow = [](std::string& hm, std::string& ymd) {
@@ -4502,6 +4534,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 r.intervalMin = j.value("intervalMin", 0);
                 r.onceDate = j.value("onceDate", std::string());
                 r.lastRun = ""; r.createdAt = "";
+                schedNormalize(r);
                 if (auto err = schedValidate(r); !err.empty()) { jsonReply(fail(err), std::move(cb)); return; }
                 // lastRun 播种：daily 时刻已过 → 从明天开始（补发窗口会把「刚建的
                 // 09:00 任务」在 09:30 立刻触发，吓人）；interval → 从现在起算一个
@@ -4553,6 +4586,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 }
                 if (j.contains("intervalMin")) r.intervalMin = j["intervalMin"].get<int>();
                 if (j.contains("onceDate")) r.onceDate = j["onceDate"].get<std::string>();
+                schedNormalize(r);
                 if (auto err = schedValidate(r); !err.empty()) { jsonReply(fail(err), std::move(cb)); return; }
                 // 触发定义变了（类型/时刻/间隔/日期）或重新启用 → 重新播种 lastRun：
                 //   daily    时刻已过今天 → 明天开始；没过 → 今天照常触发

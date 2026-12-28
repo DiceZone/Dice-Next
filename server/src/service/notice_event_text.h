@@ -208,6 +208,12 @@ inline EventText ruleChanged(const std::string& name, const std::string& verb, s
     return {"notice_manage", "通知订阅变更", "已" + verb + "通知规则「" + readable(name.empty() ? "未命名规则" : name, 240) +
         "」" + (verb == "删除" ? "。" : "，包含 " + std::to_string(channels) + " 个通知渠道。"), 1};
 }
+inline std::string scheduledActionName(const std::string& action) {
+    static const std::map<std::string, std::string> names{{"command", "执行指令"}, {"lua", "调用 Lua 定时函数"},
+        {"leave", "退出群聊"}, {"silence", "开启全局静默"}, {"unsilence", "关闭全局静默"}};
+    const auto it = names.find(action);
+    return it == names.end() ? "发送消息" : it->second;
+}
 inline EventText scheduleChanged(const ScheduledTaskRow& task, const std::string& verb) {
     std::string timing = task.triggerType == "interval" ? "每 " + std::to_string(task.intervalMin) + " 分钟"
         : task.triggerType == "once" ? task.onceDate + " " + task.cronTime : "每天 " + task.cronTime;

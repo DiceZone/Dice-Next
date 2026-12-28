@@ -2,22 +2,38 @@
 #include "database.h"
 #include "legacy_reply_import_safety.h"
 #include "../common/utils.h"
+#include <sstream>
 
 namespace dice::legacyv2 {
 inline std::string utf8Truncate(const std::string&, size_t);
 inline std::string sanitizeJsonControls(const std::string&);
 
+/// 不因「所在群、邀请人、群主」这类关联记录被拉黑的对象（旧版的免黑群与信任用户）。
+struct BlacklistExemptions { std::set<std::string> groups, users; };
+
 inline int importBlacklistSafe(Database& db, const std::filesystem::path& confDir,
                                nlohmann::json* diagnostics = nullptr,
-                               const std::set<std::string>& localSourceIds = {}) {
+                               const std::set<std::string>& localSourceIds = {},
+                               const BlacklistExemptions& exemptions = {}) {
     using json = nlohmann::json;
     using reply_import_safety::diagnostic;
-    const auto body = reply_import_safety::readSource(confDir / "BlackList.json");
-    if (body.empty()) return 0;
+    auto body = reply_import_safety::readSource(confDir / "BlackList.json");
+    json history = json::array();
+    if (body.empty()) {
+        // 与旧版一致：没有 BlackList.json 时读更早的记录文件。
+        const auto old = confDir.parent_path() / "com.w4123.dice";
+        body = reply_import_safety::readSource(old / "BlackMarks.json");
+        for (const auto& [file, field] : {std::pair<const char*, const char*>{"BlackGroup.RDconf", "fromGID"}, {"BlackQQ.RDconf", "fromUID"}}) {
+            std::istringstream ids(reply_import_safety::readSource(old / file));
+            for (long long id = 0; ids >> id;) if (id > 0) history.push_back({{"type", "local"}, {"danger", 2}, {field, id}, {"note", "旧版历史黑名单"}});
+        }
+    }
+    if (body.empty() && history.empty()) return 0;
     auto* st = db.getStorage();
     if (!st) throw std::runtime_error("blacklist database is not open");
-    const auto arr = json::parse(sanitizeJsonControls(body));
+    auto arr = body.empty() ? json::array() : json::parse(sanitizeJsonControls(body));
     if (!arr.is_array()) throw std::runtime_error("BlackList.json must be an array");
+    for (auto& item : history) arr.push_back(std::move(item));
     struct Mark {
         std::string type, time, source, note;
         std::string ids[4]; bool active[4]{};
@@ -117,10 +133,17 @@ inline int importBlacklistSafe(Database& db, const std::filesystem::path& confDi
         if (!active) { diagnostic(diagnostics, "BlackList.json", std::to_string(index), "ignored", {"all blacklist targets have been revoked"}); continue; }
         if (!mark.local) { diagnostic(diagnostics, "BlackList.json", std::to_string(index), "skipped", {"external/cloud or unattributed source is not converted into a local punishment"}, mark.original); continue; }
         if (mark.active[0]) targets[{0, mark.ids[0]}] = mark.note;
-        // These penalties depend on old cleanup/credit/exemption policies.
-        if (mark.active[1] || mark.active[2] || mark.active[3])
-            diagnostic(diagnostics, "BlackList.json", std::to_string(index), "preserved",
-                {"群及关联人记录需核对旧免黑/信任策略；未自动转为新版封禁"}, mark.original);
+        if (mark.active[1]) {
+            if (exemptions.groups.count(mark.ids[1]))
+                diagnostic(diagnostics, "BlackList.json", std::to_string(index), "ignored", {"群 " + mark.ids[1] + " 已设为免黑"});
+            else targets.emplace(std::pair{1, mark.ids[1]}, mark.note);
+        }
+        // 邀请人与群主：旧版同样计入黑名单，信任级别高于 1 的除外。
+        for (int related : {2, 3}) if (mark.active[related]) {
+            if (exemptions.users.count(mark.ids[related]))
+                diagnostic(diagnostics, "BlackList.json", std::to_string(index), "ignored", {"用户 " + mark.ids[related] + " 为信任用户"});
+            else targets.emplace(std::pair{0, mark.ids[related]}, mark.note);
+        }
     }
     int imported = 0;
     st->transaction([&] {

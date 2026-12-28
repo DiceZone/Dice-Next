@@ -966,6 +966,7 @@ private:
         std::string errorKey;
         long long value = 0;
         std::string matched, rest;   // DiceScript commands: the part that was run, and what follows it
+        std::map<std::string, std::string> stored;   // $t variables a template assigned (DiceScript JSON)
         bool calculated = true;      // false: only text or a number, without dice or arithmetic
         bool unsupported = false;    // nothing was rolled; another engine may try
         std::optional<DiceResult> native;
@@ -1025,6 +1026,7 @@ private:
         bool missingIsZero = false;
         bool useBindings = false;     // 名称绑定过式子（.st &手枪=1d10+2）时取式子
         std::map<std::string, json>* written = nullptr;   // 规则脚本赋值过的名称
+        std::map<std::string, std::string> stored;        // 赋值过的 $t 变量
     };
     /// 规则脚本的额外变量（带类型的 DiceScript 值），以及执行时赋值过的名称。
     struct ScriptBindings { std::map<std::string, json> values, written; };
@@ -1060,6 +1062,11 @@ private:
                 std::lock_guard<std::mutex> lock(router.scriptVarsMutex_);
                 if (router.scriptVars_.size() >= 20000) router.scriptVars_.clear();
                 router.scriptVars_[scriptVarKey(*state->message, name)] = value;
+                state->stored[name] = value;
+            } else if (const auto key = scriptStoreKey(*state->message, name); !key.empty() && state->router->scriptVarSet_) {
+                const auto parsed = json::parse(value, nullptr, false);
+                if (parsed.is_object() && parsed.contains("v") && (parsed["v"].is_string() || parsed["v"].is_number()))
+                    state->router->scriptVarSet_(key, parsed["v"].is_string() ? parsed["v"].get<std::string>() : parsed["v"].dump());
             }
             return 1;
         } catch (...) { return 0; }
@@ -1088,6 +1095,9 @@ private:
                 std::lock_guard<std::mutex> lock(state->router->scriptVarsMutex_);
                 const auto found = state->router->scriptVars_.find(scriptVarKey(*state->message, key));
                 if (found != state->router->scriptVars_.end()) stored = found->second;
+            } else if (const auto storeKey = scriptStoreKey(*state->message, key); !storeKey.empty()) {
+                if (state->router->scriptVarGet_)
+                    if (const auto saved = state->router->scriptVarGet_(storeKey)) stored = scriptValue(*saved);
             } else if (const std::string bound = state->useBindings ? state->router->boundExpression(*state->message, key) : "";
                        !bound.empty()) {
                 stored = json{{"t", 5}, {"v", {{"expr", bound}}}}.dump();   // .st &手枪=1d10+2
@@ -1131,6 +1141,7 @@ private:
         kExpression,   // 整段必须是算式，名称须在人物卡上
         kCommand,      // 取开头能执行的部分，其余是原因；没有录入的名称算 0
         kText,         // {…} 模板：允许赋值和多条语句，结果可以是文字
+        kFormat,       // 整段文字是一个模板，其中的 {…} 与 {% … %} 共用变量
     };
     // 规则脚本可用的函数：max(…)、min(…)、draw('牌堆')。
     static int diceScriptMaximum(void*, const char*, const char* args, dicescript_native_output* out) { return diceScriptExtreme(args, true, out); }
@@ -1178,7 +1189,9 @@ private:
         return deck_.has(name) ? deck_.drawFromDeck(name) : std::nullopt;
     }
 
-    RoutedExpressionResult runDiceScript(const Message& msg, const std::string& text, int faces, ScriptRun mode, ScriptBindings* bindings = nullptr) {
+    /// @p bindings 供规则脚本使用；@p temps 是海豹模板的 $t 变量初值。
+    RoutedExpressionResult runDiceScript(const Message& msg, const std::string& text, int faces, ScriptRun mode,
+                                         ScriptBindings* bindings = nullptr, const std::map<std::string, std::string>* temps = nullptr) {
         RoutedExpressionResult out;
         out.engine = "dicescript";
         dicescript_runtime_options options{};
@@ -1200,6 +1213,7 @@ private:
         hostState.missingIsZero = mode != ScriptRun::kExpression || bindings != nullptr;
         hostState.useBindings = mode != ScriptRun::kExpression;
         if (bindings) for (const auto& [name, value] : bindings->values) hostState.values[name] = value.dump(-1, ' ', false, json::error_handler_t::replace);
+        if (temps) hostState.values.insert(temps->begin(), temps->end());
         dicescript_host_callbacks host{};
         host.load = diceScriptLoad;
         host.store = diceScriptStore;
@@ -1226,6 +1240,7 @@ private:
         *result = {};
         const int ran = mode == ScriptRun::kExpression ? dicescript_context_eval(context.get(), text.c_str(), result.get())
             : mode == ScriptRun::kCommand ? dicescript_context_run_prefix(context.get(), text.c_str(), result.get())
+            : mode == ScriptRun::kFormat ? dicescript_context_format(context.get(), text.c_str(), result.get())
             : dicescript_context_run_complete(context.get(), text.c_str(), result.get());
         if (randomFailed) { out.error = "Secure random source unavailable"; return out; }
         if (!ran) {
@@ -1247,7 +1262,8 @@ private:
         out.matched = trim(text.substr(0, consumed));
         out.rest = text.substr(consumed);
         out.individualResults.assign(result->samples, result->samples + result->sample_count);
-        out.detail = mode == ScriptRun::kText ? std::string(result->text)
+        out.stored = std::move(hostState.stored);
+        out.detail = mode == ScriptRun::kText || mode == ScriptRun::kFormat ? std::string(result->text)
             : roll_command::renderScriptDetail(out.matched, result->text, result->detail);
         return out;
     }
@@ -4096,6 +4112,9 @@ private:
                 if (row.key.rfind("dndskill:", 0) == 0 && !row.value.empty())
                     out[row.key.substr(9)] = parseIntOr(row.value, 0);
         } catch (...) {}
+        // 随人物卡保存的熟练标记（迁入的卡用它在换卡时保留熟练项）。
+        for (const auto& [name, value] : cards_.getAttrs(msg.senderId, cardScope(msg)))
+            if (name.find('*') != std::string::npos) out.emplace(name, value);
         return out;
     }
 
@@ -4975,7 +4994,7 @@ private:
                     return i18n_.tr(loc, "card.st.usage");
             clearCardUserSettings(msg);
             cards_.replaceValuesByName(user, cards_.boundCard(user, group), values);
-            return i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", values.dump()}});
+            return i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", values.dump()}, {"cnt", std::to_string(values.size())}});
         }
 
         // COC 武器映射: peel off "&<名>=<伤害式>" tokens — stored as a rollable
@@ -5201,7 +5220,7 @@ private:
             // 「力量*:16」：录入属性，同时标记这项豁免熟练。
             if (const auto mark = attr.find('*'); mark != std::string::npos && dndModeOn(msg)) if (auto ability = dndAbilityName(attr.substr(0, mark))) {
                 for (const auto& [other, bonus] : listDndSkills(msg))
-                    if (other.starts_with(*ability + "豁免*")) clearUserSetting(msg, "dndskill:" + other);
+                    if (other.starts_with(*ability + "豁免*")) { clearUserSetting(msg, "dndskill:" + other); cards_.eraseAttr(user, group, other); }
                 setUserSetting(msg, "dndskill:" + *ability + "豁免" + attr.substr(mark), "0");
                 attr = key = *ability;
             }
@@ -5267,7 +5286,7 @@ private:
                 if (previousSkill) skillBefore[key] = *previousSkill;
                 if (const auto mark = key.find('*'); mark != std::string::npos)   // 熟练倍率只保留最后一次录入的
                     for (const auto& [other, bonus] : listDndSkills(msg))
-                        if (other != key && other.starts_with(key.substr(0, mark + 1))) clearUserSetting(msg, "dndskill:" + other);
+                        if (other != key && other.starts_with(key.substr(0, mark + 1))) { clearUserSetting(msg, "dndskill:" + other); cards_.eraseAttr(user, group, other); }
                 setUserSetting(msg, "dndskill:" + key, std::to_string(newVal));
                 cards_.eraseAttr(user, group, key); // remove legacy same-name skill to avoid split ambiguity
                 changes["技能." + key] = newVal;
@@ -5392,8 +5411,9 @@ private:
         edited.insert(edited.end(), std::make_move_iterator(derived.begin()), std::make_move_iterator(derived.end()));
         for (auto& item : hpInfoItems)
             addCommandInfoItem("st", dndModeOn(msg) ? "dnd5e" : "coc7", displayNameRaw(msg), std::move(item));
+        const std::string editedCount = std::to_string(edited.size());
         const std::string fdetail = renderSheet(loc, std::move(edited), card_sheet::Mode::kDelta);
-        std::string reply = i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", fdetail}});
+        std::string reply = i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", fdetail}, {"cnt", editedCount}});
         const auto baseReceipt = reply;
         if (!hpNote.empty()) reply += "\n" + hpNote;
         maybeAutoSn(msg);   // .sn auto：属性变化后实时刷新群名片
@@ -8199,7 +8219,7 @@ public:
         std::string name = personNameOf(msg, target);
         if (!level) return i18n_.tr(loc, "trust.query", {{"user", dice::notice::identity(name, target)}, {"level", std::to_string(cur)}});
         int nl = *level;
-        if (nl < 0 || nl > 255) return i18n_.tr(loc, "trust.range");
+        if (nl < 0 || nl > 255) return i18n_.tr(loc, "trust.range", {{"level", std::to_string(nl)}});
         if (nl >= myLv) return i18n_.tr(loc, "trust.too_high");          // 不能授予 ≥ 自己
         if (cur >= myLv) return i18n_.tr(loc, "trust.target_higher");    // 不能改等级不低于自己的人
         setTrust(msg.platform, target, nl);
@@ -8334,6 +8354,7 @@ public:
 
     // .admin add/del/list <@/QQ> —— 授予/撤销管理员(=trust 4) / 列出管理员。需 Master。
     #include "legacy_admin_commands.inc"
+    #include "seal_text.inc"
 
     std::string handleAdmin(Locale loc, const std::string& args, const Message& msg) {
         const bool master = isMaster(msg);
@@ -9851,8 +9872,9 @@ private:
             return i18n_.tr(loc, "ak.show", {{"title", titleOf(j)}, {"list", listText(j).empty() ? i18n_.tr(loc, "ak.empty_list") : listText(j)}});
         }
         if (act == "clr" || act == "clear") {
+            const std::string title = titleOf(loadAk());
             setGroupSettingFor(msg.platform, gid, "akData", "", msg.adapterId);
-            return i18n_.tr(loc, "ak.cleared");
+            return i18n_.tr(loc, "ak.cleared", {{"title", title}});
         }
         return i18n_.tr(loc, "ak.usage");
     }
@@ -11842,7 +11864,8 @@ public:
     ///   {a|b|c} (random).
     /// @p matchContent/@p type are used to extract regex capture groups.
     std::string renderReply(const Message& msg, const std::string& tmpl,
-                            const std::string& matchContent, MatchType type, bool legacyReferences = false) {
+                            const std::string& matchContent, MatchType type, bool legacyReferences = false,
+                            bool sealTemplate = false) {
         std::vector<std::string> groups;
         if (type == MatchType::kRegex) {
             try {
@@ -11858,6 +11881,7 @@ public:
             else
                 groups.push_back("");
         }
+        if (sealTemplate) return renderSealReply(msg, tmpl, groups);
         return renderReplyWithGroups(msg, tmpl, groups, legacyReferences);
     }
 
@@ -12946,6 +12970,8 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
             if (!ok) DICE_LOG_ERROR("scheduled Lua task '{}' failed: {}", tk.content, error);
             return ok ? 1 : 0;
         }
+        if (action == "silence" || action == "unsilence")
+            return setGlobalSilence(tk.adapterId, action == "silence") ? 1 : 0;
         if (tk.targetId == "*" && tk.targetType != "private") {
             int done = 0;
             if (!tk.adapterId.empty()) {
@@ -12976,6 +13002,15 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
         if (action == "command")
             return runScheduledPluginCommand(tk.adapterId, tk.platform, tk.targetType, tk.targetId, tk.content) ? 1 : 0;
         return sendScheduled(tk.adapterId, tk.platform, tk.targetType, tk.targetId, tk.content) ? 1 : 0;
+    }
+
+    /// 开关全局静默。指定账号时只改这个账号；与全局值相同就去掉账号自己的设置。
+    bool setGlobalSilence(const std::string& adapterId, bool silent) {
+        if (adapterId.empty()) cfg_.set<bool>("dice/silent_global", silent);
+        else if (cfg_.get<bool>("dice/silent_global", false) == silent)
+            scoped_settings::setSection(cfg_, "account", adapterId, "dice", json::object(), json::array({"silent_global"}));
+        else scoped_settings::setSection(cfg_, "account", adapterId, "dice", json{{"silent_global", silent}});
+        return cfg_.save();
     }
 
     /// Leave a group with the given (already-rendered) reason. For #47.
@@ -13911,12 +13946,12 @@ private:
         std::string rest = trim(cmd.substr(hidden ? 5 : 4));
         // `.draw _牌堆`：原版的另一种暗抽写法。
         while (!rest.empty() && rest[0] == '_') { hidden = true; rest = trim(rest.substr(1)); }
-        auto deliver = [&](const std::string& deckName, const std::string& value) {
+        auto deliver = [&](const std::string& deckName, const std::string& value, int count) {
             std::string out = i18n_.tr(loc, "deck.result",
                 {{"nick", displayName(msg)}, {"name", deckName}, {"res", value}});
             if (!hidden) return out;
             sendPrivate(msg, out, msg);
-            return i18n_.tr(loc, "deck.hidden", {{"nick", displayName(msg)}});
+            return i18n_.tr(loc, "deck.hidden", {{"nick", displayName(msg)}, {"cnt", std::to_string(count)}});
         };
         // optional leading count: ".draw3 牌堆" or ".draw 牌堆"
         int times = 1;
@@ -13939,7 +13974,7 @@ private:
             if (items.size() < 2) return i18n_.tr(loc, "deck.inline_usage");
             std::string res;
             for (int i = 0; i < times; ++i) { if (i) res += "\n"; res += pickChoice(items); }
-            return deliver(i18n_.tr(loc, "deck.inline_name"), res);
+            return deliver(i18n_.tr(loc, "deck.inline_name"), res, times);
         }
 
         if (name.empty()) {   // 无牌堆名 → 用本群默认牌堆（.deck set 设定）
@@ -13950,7 +13985,7 @@ private:
         // Explicit Session decks are a separate, depleting layer. Keep Next's
         // pre-existing group temp decks below this layer with replacement.
         bool deckNotice = false;
-        if (auto result = drawSessionDeck(msg, name, loc, times, &deckNotice)) return deckNotice ? *result : deliver(name, *result);
+        if (auto result = drawSessionDeck(msg, name, loc, times, &deckNotice)) return deckNotice ? *result : deliver(name, *result, times);
 
         // 规则自带的牌堆与本群临时牌堆优先于文件牌堆。
         {
@@ -13960,7 +13995,7 @@ private:
                 for (auto& e : td[name]) if (e.is_string()) items.push_back(e.get<std::string>());
                 std::string res;
                 for (int i = 0; i < times; ++i) { if (i) res += "\n"; res += pickChoice(items); }
-                return deliver(name, res);
+                return deliver(name, res, times);
             }
         }
 
@@ -13989,7 +14024,7 @@ private:
                     for (auto& e : td[name]) if (e.is_string()) items.push_back(e.get<std::string>());
                     std::string res;
                     for (int i = 0; i < times; ++i) { if (i) res += "\n"; res += pickChoice(items); }
-                    return deliver(name, res);
+                    return deliver(name, res, times);
                 }
             }
         }
@@ -13997,7 +14032,7 @@ private:
         const auto cards = deck_.drawCards(name, times).value_or(std::vector<std::string>{});
         std::string res;
         for (size_t i = 0; i < cards.size(); ++i) res += (i ? "\n" : "") + cards[i];
-        std::string out = deliver(name, res);
+        std::string out = deliver(name, res, static_cast<int>(cards.size()));
         if (static_cast<int>(cards.size()) < times)
             out += "\n" + i18n_.tr(loc, "deck.all_drawn", {{"name", name}, {"count", std::to_string(cards.size())}});
         return out;

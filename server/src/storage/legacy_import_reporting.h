@@ -18,7 +18,8 @@ inline std::string validateRoot(const fs::path& root) {
         "user/ChatConf.dat", "user/ChatConf.dat.bak", "user/ChatConf.bak", "user/ChatConf.RDconf",
         "conf/BlackList.json", "conf/CustomMsgReply.json", "conf/CustomReply.json", "conf/CustomRegexReply.json",
         "conf/CustomHelp.json", "conf/CustomMsg.json", "conf/Console.xml", "conf/console.yaml",
-        "conf/LinkList.json", "conf/NoticeList.json", "conf/CustomCensor.json", "conf/BlackListEx.json", "com.w4123.dice/BlackMarks.json"};
+        "conf/LinkList.json", "conf/NoticeList.json", "conf/CustomCensor.json", "conf/BlackListEx.json", "com.w4123.dice/BlackMarks.json",
+        "com.w4123.dice/BlackQQ.RDconf", "com.w4123.dice/BlackGroup.RDconf"};
     for (const auto* name : files) {
         const auto file = root / name;
         if (!fs::exists(file, ec)) continue;
@@ -33,7 +34,7 @@ inline std::string validateRoot(const fs::path& root) {
         if (ec) return "无法读取旧数据资源目录";
         if (it != end) found = true;
     }
-    return found ? std::string() : "所选目录没有可识别的旧版数据；请选择包含 conf、user 或旧资源的那一层目录";
+    return found ? std::string() : "所选目录没有可识别的旧版数据；请选择旧版 Dice! 包含 conf、user 的那一层目录，或海豹的 data 文件夹、备份压缩包";
 }
 
 inline void validateJsonSource(const fs::path& file, bool array) {
@@ -57,6 +58,7 @@ inline void validateJsonSource(const fs::path& file, bool array) {
         else if (c == '"') quoted = !quoted;
     }
     const auto value = json::parse(clean);
+    if (value.empty()) return;   // 旧版把空列表写成 {} 或 null
     if (array ? !value.is_array() : !value.is_object()) throw std::runtime_error("旧 JSON 顶层结构不符合预期");
 }
 
