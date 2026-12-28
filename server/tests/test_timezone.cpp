@@ -3,6 +3,7 @@
 
 #include "test_framework.h"
 #include "../src/common/utils.h"
+#include "../src/service/log_service.h"
 #include "../src/service/statistics_range.h"
 
 #include <ctime>
@@ -49,6 +50,25 @@ TEST(Timezone, FormatsInNegativeOffset) {
     TZGuard guard(-300);  // UTC-5
     const std::time_t t = epochOf(2026, 8, 6, 4, 0, 0);
     ASSERT_EQ(utils::formatTimeInTimezone(t, "%Y-%m-%d %H:%M"), std::string("2026-08-05 23:00"));
+}
+
+// 单份日志与跨群团务共用这两个函数：上传的是 UTC 时刻，与服务器和面板的时区无关；写成文字时才换算。
+TEST(Timezone, UploadedLogTimesAreUtcAndExportedTextFollowsTheOffset) {
+    TZGuard guard(540);   // UTC+9
+    GameLogMessageRow message;
+    message.sender = "希亚"; message.userId = "10001"; message.content = "开始"; message.createdAt = "2026-12-28T04:00:00";
+    const std::time_t expected = epochOf(2026, 12, 28, 4, 0, 0);
+    const auto item = logsvc::sealItem(7, message, "〔场景：大厅〕\n开始", "10001");
+    ASSERT_EQ(item["id"], 7);
+    ASSERT_EQ(item["time"].get<long long>(), static_cast<long long>(expected));
+    ASSERT_EQ(item["message"], "〔场景：大厅〕\n开始");
+    ASSERT_TRUE(item["isDice"].get<bool>());
+    ASSERT_TRUE(item["commandInfo"].is_null());
+    const auto row = logsvc::sealRow(7, message, "开始", "");
+    ASSERT_EQ(row.time, static_cast<int64_t>(expected));
+    ASSERT_EQ(row.imUserId, "QQ:10001");
+    ASSERT_FALSE(row.isDice);
+    ASSERT_EQ(logsvc::slashTime(message.createdAt), "2026/12/28 13:00:00");
 }
 
 TEST(StatisticsRange, ServerMidnightYesterdayAndLeapDay) {

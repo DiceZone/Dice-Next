@@ -5249,18 +5249,18 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             if (fmt == "csv") {
                 body = "\xEF\xBB\xBFscene,time,sender,user_id,content\r\n";
                 for (const auto& line : lines)
-                    body += escCsv(scene(line.groupId)) + "," + escCsv(line.msg.createdAt) + "," + escCsv(line.msg.sender) + "," + escCsv(line.msg.userId) + "," + escCsv(line.msg.content) + "\r\n";
+                    body += escCsv(scene(line.groupId)) + "," + escCsv(logsvc::slashTime(line.msg.createdAt)) + "," + escCsv(line.msg.sender) + "," + escCsv(line.msg.userId) + "," + escCsv(line.msg.content) + "\r\n";
                 mime = "text/csv"; ext = "csv";
             } else if (fmt == "html") {
                 body = "<!DOCTYPE html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>" + escHtml(gameName.empty() ? code : gameName) + "</title>"
                     "<style>body{font-family:system-ui,sans-serif;max-width:820px;margin:24px auto;padding:0 16px;color:#222}.msg{margin:8px 0;padding:8px 12px;border-radius:8px;background:#f5f5f7}.scene{font-size:12px;color:#6d28d9;font-weight:600}.meta{font-size:12px;color:#888}.content{white-space:pre-wrap;margin-top:2px}</style></head><body><h2>Dice!Next 跨团日志" + (gameName.empty() ? "" : "：" + escHtml(gameName)) + "</h2><p>团号：" + escHtml(code) + "</p>";
-                for (const auto& line : lines) body += "<div class=\"msg\"><div class=\"scene\">〔场景：" + escHtml(scene(line.groupId)) + "〕</div><div class=\"meta\">" + escHtml(line.msg.sender) + "(" + escHtml(line.msg.userId) + ") " + escHtml(line.msg.createdAt) + "</div><div class=\"content\">" + escHtml(line.msg.content) + "</div></div>";
+                for (const auto& line : lines) body += "<div class=\"msg\"><div class=\"scene\">〔场景：" + escHtml(scene(line.groupId)) + "〕</div><div class=\"meta\">" + escHtml(line.msg.sender) + "(" + escHtml(line.msg.userId) + ") " + escHtml(logsvc::slashTime(line.msg.createdAt)) + "</div><div class=\"content\">" + escHtml(line.msg.content) + "</div></div>";
                 body += "</body></html>"; mime = "text/html"; ext = "html";
             } else {
                 body = "Dice!Next 跨团日志" + (gameName.empty() ? "" : "：" + gameName) + "\n团号：" + code + "\n\n";
                 for (const auto& line : lines) {
                     body += "〔场景：" + scene(line.groupId) + "〕\n";
-                    body += line.msg.sender + "(" + line.msg.userId + ") " + line.msg.createdAt + "\n";
+                    body += line.msg.sender + "(" + line.msg.userId + ") " + logsvc::slashTime(line.msg.createdAt) + "\n";
                     body += line.msg.content + "\n\n";
                 }
                 mime = "text/plain"; ext = "txt";
@@ -5300,16 +5300,6 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 for (char& ch : s) { if (ch == '<') ch = '('; else if (ch == '>') ch = ')'; else if (ch == '\r' || ch == '\n') ch = ' '; }
                 return s;
             };
-            auto toEpoch = [](const std::string& iso) -> long long {
-                if (iso.size() < 19) return 0;
-                std::tm tm{};
-                try {
-                    tm.tm_year = std::stoi(iso.substr(0, 4)) - 1900; tm.tm_mon = std::stoi(iso.substr(5, 2)) - 1;
-                    tm.tm_mday = std::stoi(iso.substr(8, 2)); tm.tm_hour = std::stoi(iso.substr(11, 2));
-                    tm.tm_min = std::stoi(iso.substr(14, 2)); tm.tm_sec = std::stoi(iso.substr(17, 2)); tm.tm_isdst = -1;
-                    return static_cast<long long>(std::mktime(&tm));
-                } catch (...) { return 0; }
-            };
             std::string selfId;
             for (auto& adapter : adapterMgr.allAdapters()) if (adapter && adapter->isConnected()) { selfId = adapter->getLoginId(); break; }
             std::string text = "Dice!Next 跨团日志" + (gameName.empty() ? "" : "：" + gameName) + "\n团号：" + code + "\n\n";
@@ -5319,10 +5309,8 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 const std::string content = "〔场景：" + sceneName + "〕\n" + line.msg.content;
                 const std::string uid = line.msg.userId.empty() ? std::string("0") : line.msg.userId;
                 text += "〔场景：" + sceneName + "〕\n" + line.msg.sender + "(" + uid + ") " + logsvc::slashTime(line.msg.createdAt) + "\n" + line.msg.content + "\n\n";
-                items.push_back(J{{"id", ++index}, {"nickname", line.msg.sender}, {"IMUserId", "QQ:" + uid}, {"time", toEpoch(line.msg.createdAt)}, {"message", content}, {"isDice", !selfId.empty() && uid == selfId}, {"commandId", 0}, {"commandInfo", logsvc::parseCommandInfo(line.msg.commandInfo)}, {"rawMsgId", ""}, {"uniformId", "QQ:" + uid}, {"channel", ""}});
-                parquetw::LogRow row; row.id = static_cast<uint64_t>(index); row.nickname = line.msg.sender; row.imUserId = "QQ:" + uid;
-                row.time = static_cast<int64_t>(toEpoch(line.msg.createdAt)); row.message = content; row.isDice = !selfId.empty() && uid == selfId;
-                row.commandId = 0; row.commandInfo = line.msg.commandInfo; row.uniformId = "QQ:" + uid; parquetRows.push_back(std::move(row));
+                items.push_back(logsvc::sealItem(++index, line.msg, content, selfId));
+                parquetRows.push_back(logsvc::sealRow(index, line.msg, content, selfId));
             }
             const std::string name = gameName.empty() ? ("跨团日志 " + code) : ("跨团日志：" + gameName);
             const std::string groupId = "cross-" + code;
@@ -5374,7 +5362,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 };
                 body = "\xEF\xBB\xBF";   // UTF-8 BOM so Excel reads Chinese
                 body += "time,sender,content\r\n";
-                for (auto& m : msgs) body += esc(m.createdAt) + "," + esc(m.sender) + "," + esc(logsvc::transcriptContent(m, &cfg)) + "\r\n";
+                for (auto& m : msgs) body += esc(logsvc::slashTime(m.createdAt)) + "," + esc(m.sender) + "," + esc(logsvc::transcriptContent(m, &cfg)) + "\r\n";
                 mime = "text/csv"; ext = "csv";
             } else if (fmt == "html") {
                 // 自包含网页（带图）。渲染在 logsvc::renderHtml（与 .log type html

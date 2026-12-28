@@ -193,40 +193,54 @@ inline json parseCommandInfo(const std::string& text) {
     } catch (...) { return nullptr; }
 }
 
+/// 一条消息 → SealDice 标准 items 的一项，与 sealdice-core model/log.go 的 LogOneItem json tag 逐字段对齐。
+/// 单份日志与跨群团务共用。存储时间统一为 UTC ISO，不能按本地时间解析，否则上传后会差一个时区（issue #16）。
+inline json sealItem(long long index, const GameLogMessageRow& m, const std::string& content, const std::string& selfId) {
+    const std::string uid = m.userId.empty() ? std::string("0") : m.userId;
+    return json{
+        {"id", index},
+        {"nickname", m.sender},
+        {"IMUserId", "QQ:" + uid},
+        {"time", static_cast<long long>(utils::parseIsoUtcToEpoch(m.createdAt))},
+        {"message", content},
+        {"isDice", !selfId.empty() && uid == selfId},
+        {"commandId", 0},
+        {"commandInfo", parseCommandInfo(m.commandInfo)},
+        {"rawMsgId", ""},
+        {"uniformId", "QQ:" + uid},
+        {"channel", ""},
+    };
+}
+
+/// 一条消息 → SealDice V105 的 Parquet 行（列名/类型对齐 model/log.go LogOneItemParquet）。
+inline parquetw::LogRow sealRow(long long index, const GameLogMessageRow& m, const std::string& content, const std::string& selfId) {
+    const std::string uid = m.userId.empty() ? std::string("0") : m.userId;
+    parquetw::LogRow r;
+    r.id = static_cast<uint64_t>(index);
+    r.nickname = m.sender;
+    r.imUserId = "QQ:" + uid;
+    r.time = static_cast<int64_t>(utils::parseIsoUtcToEpoch(m.createdAt));
+    r.message = content;
+    r.isDice = !selfId.empty() && uid == selfId;
+    r.commandId = 0;
+    // 海豹 V105 的 commandInfo 列就是 JSON 文本，空串表示没有。
+    r.commandInfo = m.commandInfo;
+    r.uniformId = "QQ:" + uid;
+    return r;
+}
+
 /// 把日志渲染成 SealDice 标准 items 数组（海豹染色器/日志站可解析）。
-/// 与 sealdice-core model/log.go 的 LogOneItem json tag 逐字段对齐。
 /// @p selfId 骰娘账号，用于标注 isDice（骰娘消息染色）。
 inline json renderSealItems(Database& db, int logId, ConfigManager* cfg, const std::string& selfId) {
     json items = json::array();
     auto* st = db.getLogStorage();
     if (!st) return items;
-    // 存储时间统一为 UTC ISO → unix 秒（此前误按本地时间 mktime 解析，
-    // 导致上传日志的时间被时区偏移错位——issue #16）。
-    auto toEpoch = [](const std::string& iso) -> long long {
-        return (long long)utils::parseIsoUtcToEpoch(iso);
-    };
     try {
         auto msgs = st->get_all<GameLogMessageRow>(
             orm::where(orm::c(&GameLogMessageRow::logId) == logId),
             orm::order_by(&GameLogMessageRow::id).asc());
         long long i = 0;
-        for (auto& m : msgs) {
-            std::string uid = m.userId.empty() ? std::string("0") : m.userId;
-            std::string content = transcriptContent(m, cfg);
-            items.push_back(json{
-                {"id", ++i},
-                {"nickname", m.sender},
-                {"IMUserId", "QQ:" + uid},
-                {"time", toEpoch(m.createdAt)},
-                {"message", content},
-                {"isDice", !selfId.empty() && uid == selfId},
-                {"commandId", 0},
-                {"commandInfo", parseCommandInfo(m.commandInfo)},
-                {"rawMsgId", ""},
-                {"uniformId", "QQ:" + uid},
-                {"channel", ""},
-            });
-        }
+        for (auto& m : msgs) items.push_back(sealItem(++i, m, transcriptContent(m, cfg), selfId));
     } catch (...) {}
     return items;
 }
@@ -299,35 +313,17 @@ inline void uploadSeal(const std::string& fullUrl, const std::string& name,
     }).detach();
 }
 
-/// SealDice V105：把日志渲染成 Parquet 行（列名/类型对齐 model/log.go LogOneItemParquet）。
+/// SealDice V105：把日志渲染成 Parquet 行。
 inline std::vector<parquetw::LogRow> renderLogRows(Database& db, int logId, ConfigManager* cfg, const std::string& selfId) {
     std::vector<parquetw::LogRow> rows;
     auto* st = db.getLogStorage();
     if (!st) return rows;
-    auto toEpoch = [](const std::string& iso) -> long long {
-        return (long long)utils::parseIsoUtcToEpoch(iso);
-    };
     try {
         auto msgs = st->get_all<GameLogMessageRow>(
             orm::where(orm::c(&GameLogMessageRow::logId) == logId),
             orm::order_by(&GameLogMessageRow::id).asc());
         long long i = 0;
-        for (auto& m : msgs) {
-            std::string uid = m.userId.empty() ? std::string("0") : m.userId;
-            std::string content = transcriptContent(m, cfg);
-            parquetw::LogRow r;
-            r.id = (uint64_t)(++i);
-            r.nickname = m.sender;
-            r.imUserId = "QQ:" + uid;
-            r.time = (int64_t)toEpoch(m.createdAt);
-            r.message = content;
-            r.isDice = (!selfId.empty() && uid == selfId);
-            r.commandId = 0;
-            // 海豹 V105 的 commandInfo 列就是 JSON 文本，空串表示没有。
-            r.commandInfo = m.commandInfo;
-            r.uniformId = "QQ:" + uid;
-            rows.push_back(std::move(r));
-        }
+        for (auto& m : msgs) rows.push_back(sealRow(++i, m, transcriptContent(m, cfg), selfId));
     } catch (...) {}
     return rows;
 }
