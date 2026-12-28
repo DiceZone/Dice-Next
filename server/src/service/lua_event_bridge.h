@@ -22,21 +22,14 @@ void dispatchLegacyLuaEvent(AdapterManager& adapters, CommandRouter& router, con
     if (router.handleLegacyLuaNoticeEvent(text, platform, selected->id())) return;
     const bool pv = gid.empty() || gid == "0";
     const auto self = selected->getLoginId();
-    const bool selfCall = pv && !self.empty() && self != "0" && uid == self;
-    // Classic Dice! plugins (roulette, etc.) call:
+    // Classic Dice! plugins (roulette, etc.) act as the bot itself:
     //   eventMsg(".group "..gid.." ban "..uid.." "..minutes, 0, getDiceQQ())
-    // getDiceQQ() is often 0/empty when login info is late. The private
-    // `.group ban` shape is enough to intercept; privilege still comes only
-    // from origin (current group + triggering player). Never fall through to
-    // `.group` (no ban subcommand) or send the permission text to 私聊 0.
-    if (pv) if (const auto ban = parseLegacyLuaGroupBan(text)) {
-        const auto error = router.legacyLuaSelfBan(*ban, origin, selected);
-        if (!error.empty()) DICE_LOG_WARN("Lua 插件「{}」的旧版禁言未执行：{}", origin.pluginId, error);
-        else DICE_LOG_INFO("Lua 插件「{}」已提交自禁言请求：群 {}，用户 {}，{} 分钟。", origin.pluginId, ban->groupId, ban->userId, ban->minutes);
-        return;
-    }
+    // getDiceQQ() is often 0/empty while login info is late, so a private event
+    // without a sender is the bot as well. The original gave it trust 255.
+    const bool asBot = uid == self || (pv && (uid.empty() || uid == "0"));
+    const bool selfCall = pv && asBot;
     const auto& target = pv ? uid : gid;
-    if (target.empty() || target == "0" || ((platform == "onebot_v11" || platform == "milky") && !positiveQQId(target))) {
+    if (selfCall) {} else if (target.empty() || target == "0" || ((platform == "onebot_v11" || platform == "milky") && !positiveQQId(target))) {
         DICE_LOG_WARN("Lua 插件「{}」的 eventMsg 目标无效，未向平台发送消息。", origin.pluginId); return;
     }
     Message message;
@@ -44,6 +37,8 @@ void dispatchLegacyLuaEvent(AdapterManager& adapters, CommandRouter& router, con
     message.senderId = uid; message.senderName = router.lookupNick(platform, uid);
     message.type = pv ? MessageType::kPrivate : MessageType::kGroup;
     message.targetId = target; message.content = text; message.rawContent = text; message.displayContent = text;
+    message.extra = nlohmann::json::object();
+    if (asBot) message.extra["__plugin_self"] = true;
     if (!pv && (router.isBlocked(message) || router.isGroupDisabled(message) || !router.groupFeatureEnabled(message, "plugin"))) return;
     CommandRouter::ReplyContext context{message};
     std::string reply = router.handleMessage(context);
@@ -52,8 +47,7 @@ void dispatchLegacyLuaEvent(AdapterManager& adapters, CommandRouter& router, con
     if (reply.empty() && !router.isGroupDisabled(message)) { std::string source; reply = fallback(message, source, &sources); }
     if (reply.empty()) return;
     // Original Dice! executes virtual private self-calls without sending a receipt.
-    // Do not set fromSelf or grant administrative rights to their other commands.
-    if (selfCall) { DICE_LOG_DEBUG("Lua 虚拟私聊自调用已处理，回执不向平台发送：{}", reply); return; }
+    if (selfCall) { DICE_LOG_INFO("Lua 插件「{}」以骰娘身份执行 {}：{}", origin.pluginId, text, reply); return; }
     reply = router.finalizeReply(message, context.subject(), std::move(reply), ContentFormat::kPlainText);
     ProcessingScope processing(ProcessingContext{sources, activeProcessingContext.label() + "调用 eventMsg：" + text, "虚拟指令处理完成"});
     if (pv) {

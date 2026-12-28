@@ -324,6 +324,9 @@ public:
     virtual void setGroupKick(const std::string& groupId, const std::string& userId) = 0;
     virtual void setGroupBan(const std::string& groupId, const std::string& userId, int durationSec) = 0;
 
+    /// 全体禁言的开关；平台不支持时返回 false。
+    virtual bool setGroupWholeBan(const std::string& /*groupId*/, bool /*on*/) { return false; }
+
     /// Leave a group (.dismiss). Default no-op for platforms that don't support it.
     virtual bool supportsGroupLeave() const { return false; }
     virtual void leaveGroup(const std::string& /*groupId*/) {}
@@ -375,6 +378,8 @@ public:
     virtual void refreshMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/) {}
     /// 消息没有带来可信的发送者身份时，能否现在就查询这一名成员。刚查过或离线时返回 false。
     virtual bool canQueryMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/) const { return false; }
+    /// 是否知道这名成员的群身份；不知道时 isGroupAdmin / isGroupOwner 一律返回 false。
+    virtual bool knowsMemberRole(const std::string& groupId, const std::string& /*userId*/) const { return !getMembers(groupId).empty(); }
     /// 记下经 invokeAction 查到的成员身份。
     virtual void observeMemberRole(const std::string& /*groupId*/, const std::string& /*userId*/,
                                    const std::string& /*role*/) {}

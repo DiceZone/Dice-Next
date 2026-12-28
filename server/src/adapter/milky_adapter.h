@@ -267,6 +267,9 @@ public:
     bool isGroupAdmin(const std::string& groupId, const std::string& userId) const override {
         auto role = memberRole(groupId, userId); return role == "admin" || role == "owner";
     }
+    bool knowsMemberRole(const std::string& groupId, const std::string& userId) const override {
+        return !memberRole(groupId, userId).empty() || !getMembers(groupId).empty();
+    }
     bool isGroupOwner(const std::string& groupId, const std::string& userId) const override { return memberRole(groupId, userId) == "owner"; }
 
     void setGroupKick(const std::string& groupId, const std::string& userId) override {
@@ -274,6 +277,10 @@ public:
     }
     void setGroupBan(const std::string& groupId, const std::string& userId, int durationSec) override {
         sendAction("set_group_member_mute", {{"group_id", parseId(groupId)}, {"user_id", parseId(userId)}, {"duration", durationSec > 0 ? durationSec : 0}}, {});
+    }
+    bool setGroupWholeBan(const std::string& groupId, bool on) override {
+        sendAction("set_group_whole_mute", {{"group_id", parseId(groupId)}, {"is_mute", on}}, {});
+        return true;
     }
     bool supportsGroupLeave() const override { return true; }
     void leaveGroup(const std::string& groupId) override { sendAction("quit_group", {{"group_id", parseId(groupId)}}, {}); }
@@ -601,7 +608,7 @@ private:
             {"accept_friend_request", "accept_friend_request"}, {"reject_friend_request", "reject_friend_request"},
             {"accept_group_request", "accept_group_request"}, {"reject_group_request", "reject_group_request"},
             {"accept_group_invitation", "accept_group_invitation"}, {"reject_group_invitation", "reject_group_invitation"},
-            {"kick_group_member", "kick_group_member"}, {"set_group_member_mute", "set_group_member_mute"}, {"quit_group", "quit_group"},
+            {"kick_group_member", "kick_group_member"}, {"set_group_member_mute", "set_group_member_mute"}, {"set_group_whole_mute", "set_group_whole_mute"}, {"quit_group", "quit_group"},
             {"set_group_member_card", "set_group_member_card"}, {"set_group_name", "set_group_name"}, {"set_group_member_special_title", "set_group_member_special_title"},
             {"get_group_files", "get_group_files"}, {"get_group_root_files", "get_group_files"}, {"get_group_files_by_folder", "get_group_files"}, {"get_group_file_download_url", "get_group_file_download_url"},
             {"get_group_file_url", "get_group_file_download_url"}, {"upload_group_file", "upload_group_file"}

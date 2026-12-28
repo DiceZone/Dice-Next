@@ -122,6 +122,23 @@ inline Draw draw(Json& deck, std::mt19937_64& rng) {
     result.ok = true; result.text = deck["meta"][index].get<std::string>();
     return result;
 }
+/// 剩余的牌面，按牌堆里的顺序列出，同一张牌有多份时标出份数。
+inline std::string remaining(const Json& deck, size_t maximum = 100) {
+    std::string error;
+    if (!valid(deck, error)) return {};
+    std::vector<size_t> copies(deck["meta"].size());
+    const auto size = deck["size"].get<size_t>();
+    for (size_t i = 0; i < size; ++i) ++copies[deck["idxs"][i].get<size_t>()];
+    std::string text;
+    size_t listed = 0;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        if (!copies[i]) continue;
+        if (listed++ == maximum) return text + " | …";
+        text += (text.empty() ? "" : " | ") + deck["meta"][i].get<std::string>()
+            + (copies[i] > 1 ? "×" + std::to_string(copies[i]) : "");
+    }
+    return text;
+}
 inline bool reset(Json& deck, std::string& error) {
     if (!valid(deck, error)) return false;
     deck["size"] = deck["idxs"].size(); return true;

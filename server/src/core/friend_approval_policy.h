@@ -6,14 +6,12 @@
 namespace dice {
 
 enum class FriendRequestDecision { kPending, kApprove, kReject };
-enum class LegacyRequestAction { kContinueHost, kLeavePending, kReject };
-// Shared by friend/group hooks. A plugin may make a decision stricter, never
-// turn an application the owner left for manual review into an automatic approval.
-inline LegacyRequestAction legacyRequestAction(bool blocked, std::optional<bool> approval, bool hostAllowsApproval) {
-    if (!blocked) return LegacyRequestAction::kContinueHost;
-    if (approval && !*approval) return LegacyRequestAction::kReject;
-    if (approval && *approval && hostAllowsApproval) return LegacyRequestAction::kContinueHost;
-    return LegacyRequestAction::kLeavePending;
+enum class LegacyRequestAction { kContinueHost, kLeavePending, kReject, kApprove };
+// Shared by friend/group hooks, as in the original Dice!: an explicit approval
+// decides the application; `blocked` alone leaves it for the owner.
+inline LegacyRequestAction legacyRequestAction(bool blocked, std::optional<bool> approval) {
+    if (approval) return *approval ? LegacyRequestAction::kApprove : LegacyRequestAction::kReject;
+    return blocked ? LegacyRequestAction::kLeavePending : LegacyRequestAction::kContinueHost;
 }
 
 inline FriendRequestDecision evaluateFriendRequest(

@@ -829,6 +829,7 @@ static int realMain(int argc, char* argv[]) {
     dice::PersonaManager personaMgr(db, i18n, configMgr);
     personaMgr.loadStartupPersona();
     cmdRouter.setPersonaManager(&personaMgr);
+    cmdRouter.setReplyManager(&replyManager);
     dice::image_resources::configureDocuments(imageResources, db, configMgr, i18n, personaMgr, replyManager, cardDeck);
     struct ImageResourceLifetime {
         std::shared_ptr<dice::image_resources::Service> service;
@@ -1277,8 +1278,8 @@ static int realMain(int argc, char* argv[]) {
         });
     // 卡片模板中的 "js:" 值由 QuickJS 求值。
     cmdRouter.setJsEval([&jsMod](const std::string& script) { return jsMod.evalString(script); });
-    // 旧 Dice! Lua 的 http.get/post 默认可访问公网 HTTP(S)，与原生态兼容；始终保留
-    // SSRF/协议防护，js_fetch_strict=true 时再叠加外置 API 总开关与白名单。
+    // 旧 Dice! Lua 的 http.get/post 与原版一样可以访问公网和本机、内网服务；
+    // js_fetch_strict=true 时改用外置 API 总开关与白名单。
     luaMod.setHttpFetch([&cmdRouter](const std::string& method, const std::string& url,
                                      const std::string& headers, const std::string& body, int& status) {
         return cmdRouter.jsHttpFetch(method, url, headers, body, status, true);
@@ -1517,6 +1518,15 @@ static int realMain(int argc, char* argv[]) {
         if (source.selfId.empty()) source.selfId = luaMod.botIdFor(message.platform, message.adapterId);
         auto context = dice::legacy_log::context(source, logId, row.name, file, count, std::time(nullptr));
         return luaMod.dispatchHook("LogEnd", context);
+    });
+    cmdRouter.setLegacyEventHook([&luaMod](const std::string& hook, const dice::Message& message, nlohmann::json& event) {
+        if (!luaMod.ready() || !luaMod.hasHook(hook)) return false;
+        const auto group = message.type == dice::MessageType::kPrivate ? std::string() : message.targetId;
+        const nlohmann::json context = {{"platform", message.platform}, {"adapterId", message.adapterId}, {"uid", message.senderId},
+            {"gid", group}, {"nick", message.senderName}, {"fromMsg", message.content}, {"fromUser", message.senderId},
+            {"fromGroup", group}, {"msgid", message.id}, {"time", std::time(nullptr)}};
+        event.update(context);
+        return luaMod.dispatchHook(hook, event);
     });
     cmdRouter.setLegacyRuleHelp([&luaMod, legacyGameScope](const std::string& topic, const dice::Message& message) {
         return luaMod.ruleManual(topic, luaMod.confGet(legacyGameScope(message), "rule"));
@@ -1995,6 +2005,15 @@ static int realMain(int argc, char* argv[]) {
         if (reply.empty() && (!disabled || forcedByAt)) {
             reply = replyFallback(msg, replySrc, &replySources, &processingPartial);
             replyFormat = dice::ContentFormat::kPlainText;
+        }
+        // 原版 WhisperIgnored 事件：没有任何功能接手的私聊消息。
+        if (reply.empty() && !didCommand && msg.type == dice::MessageType::kPrivate && !msg.fromSelf
+            && !cmdRouter.isBlocked(msg)) {
+            nlohmann::json event = nlohmann::json::object();
+            if (cmdRouter.legacyEvent("WhisperIgnored", msg, event) && event.contains("msg_reply") && event["msg_reply"].is_string()) {
+                reply = event["msg_reply"].get<std::string>(); replySrc = "plugin";
+                replyFormat = dice::ContentFormat::kPlainText;
+            }
         }
         // Resolve each source before joining. A plugin hook belongs to the actor even
         // when the adjacent built-in command rolls for somebody else's character.
@@ -2756,7 +2775,10 @@ static int realMain(int argc, char* argv[]) {
                         }
                     } catch (...) { DICE_LOG_EXCEPTION("查询发送者的群身份失败"); }
                     if (!target.empty()) try {
-                        const auto name = dice::onebot_members::queriedName(query(target), routed.targetId, target);
+                        const auto member = query(target);
+                        if (const auto role = dice::onebot_members::queriedRole(member, routed.targetId, target); !role.empty())
+                            adapter->observeMemberRole(routed.targetId, target, role);
+                        const auto name = dice::onebot_members::queriedName(member, routed.targetId, target);
                         if (!name.empty()) routed.extra["atNames"][target] = name;
                     } catch (...) { DICE_LOG_EXCEPTION("查询被提及的群成员名称失败"); }
                     if (current()) processMessage(routed);
@@ -2797,7 +2819,8 @@ static int realMain(int argc, char* argv[]) {
             return blocked;
         };
         std::string legacyRequestOutcome, legacyRequestReason;
-        auto legacyRequestVeto = [&](bool friendRequest, bool policyAllowsApproval) {
+        // 返回 true：这条申请已由插件决定，或插件要求留给骰主处理。
+        auto legacyRequestVeto = [&](bool friendRequest) {
             legacyRequestOutcome = "等待人工处理"; legacyRequestReason = "插件阻止了自动审批，未提交同意或拒绝";
             nlohmann::json context;
             const bool blocked = runLegacyHook(friendRequest ? "FriendRequest" : "GroupRequest", &context);
@@ -2805,21 +2828,16 @@ static int realMain(int argc, char* argv[]) {
                 legacyRequestReason = "插件审批钩子执行失败，未提交同意或拒绝";
                 DICE_LOG_WARN_M("Lua 插件", "旧模组审批钩子执行失败，本次申请保留人工处理。"); return true;
             }
-            if (!blocked) return false;
-            const auto approval = context.value("approval", nlohmann::json());
-            const auto action = dice::legacyRequestAction(true, approval.is_boolean() ? std::optional<bool>(approval.get<bool>()) : std::nullopt, policyAllowsApproval);
-            if (action == dice::LegacyRequestAction::kReject) {
-                if (friendRequest) a->setFriendRequest(e.flag, false);
-                else a->setGroupRequest(e.flag, e.subType, false, "");
-                legacyRequestOutcome = "已提交自动拒绝"; legacyRequestReason = "插件审批明确拒绝；等待平台处理结果";
-                return true;
-            }
+            const auto approval = context.is_object() ? context.value("approval", nlohmann::json()) : nlohmann::json();
+            const auto action = dice::legacyRequestAction(blocked, approval.is_boolean() ? std::optional<bool>(approval.get<bool>()) : std::nullopt);
             if (action == dice::LegacyRequestAction::kContinueHost) return false;
-            if (approval.is_boolean() && approval.get<bool>()) {
-                legacyRequestReason = "插件请求同意，但骰主的审批策略不允许自动通过，未提交同意或拒绝";
-                DICE_LOG_WARN_M("Lua 插件", "旧模组请求同意{}，但当前自动审批策略不允许；已保留人工处理。", friendRequest ? "好友申请" : "加群申请");
-            }
-            return true; // a mod may veto, never override a restrictive host policy
+            if (action == dice::LegacyRequestAction::kLeavePending) return true;
+            const bool approve = action == dice::LegacyRequestAction::kApprove;
+            if (friendRequest) a->setFriendRequest(e.flag, approve);
+            else a->setGroupRequest(e.flag, e.subType, approve, "");
+            legacyRequestOutcome = approve ? "已提交自动同意" : "已提交自动拒绝";
+            legacyRequestReason = approve ? "插件审批明确同意；等待平台处理结果" : "插件审批明确拒绝；等待平台处理结果";
+            return true;
         };
 
         nlohmann::json diceSettings = dice::scoped_settings::resolveSection(
@@ -3388,7 +3406,8 @@ static int realMain(int argc, char* argv[]) {
                     && cmdRouter.isDiceBot(observed.userId);
                 const auto subject = dice::legacy_punish::kickSubject(observed, witness);
                 const auto flags = dice::legacy_punish::kickFlags(diceSettings, subject);
-                if (flags.any() && !runLegacyHook("GroupKicked")) {
+                const bool handled = subject != KickSubject::None && runLegacyHook("GroupKicked");
+                if (flags.any() && !handled) {
                     // 从其他账号目击本机的官骰时，只匹配真实 QQ 号，不能把 AppID 或 OpenID 当作 QQ 号。
                     if (subject == KickSubject::OtherDice && dice::legacy_punish::allowsAutoBlacklist(observed)) {
                         for (const auto& other : adapterMgr.allAdapters()) {
@@ -3409,9 +3428,8 @@ static int realMain(int argc, char* argv[]) {
             }
             const bool mutedSelf = !e.selfId.empty() && e.userId == e.selfId;
             const auto flags = dice::legacy_punish::muteFlags(diceSettings);
-            if (flags.any()
-                && dice::legacy_punish::shouldConsiderMute(e, mutedSelf)
-                && !runLegacyHook("GroupBanned")) {
+            if (dice::legacy_punish::shouldConsiderMute(e, mutedSelf)
+                && !runLegacyHook("GroupBanned") && flags.any()) {
                 cmdRouter.enforceLegacyMutePunish(e, flags);
             }
         } else if (e.type == ET::kGroupAdmin) {
@@ -3537,7 +3555,7 @@ static int realMain(int argc, char* argv[]) {
                 pol, e.comment, ev.value("friend_keyword", std::string()), usedInGroup,
                 cmdRouter.isUserWhitelisted(e.userId), cmdRouter.isUserBlacklisted(e.userId));
             if (decision != dice::FriendRequestDecision::kReject
-                && legacyRequestVeto(true, decision == dice::FriendRequestDecision::kApprove)) {
+                && legacyRequestVeto(true)) {
                 reportRequest(legacyRequestOutcome, legacyRequestReason); return;
             }
             if (decision == dice::FriendRequestDecision::kApprove) {
@@ -3607,7 +3625,7 @@ static int realMain(int argc, char* argv[]) {
                 if (pol.empty()) pol = ev.value("auto_approve_group", false) ? "all" : "manual";
                 const bool hostApproves = pol == "all" || (pol == "whitelist"
                     && (cmdRouter.isMasterUser(e.platform, e.userId) || cmdRouter.isUserWhitelisted(e.userId)));
-                if (pol != "reject" && legacyRequestVeto(false, hostApproves)) {
+                if (pol != "reject" && legacyRequestVeto(false)) {
                     reportRequest(legacyRequestOutcome, legacyRequestReason); return;
                 }
                 if (pol == "all") {
@@ -3633,7 +3651,7 @@ static int realMain(int argc, char* argv[]) {
                 const bool hostApproves = !ap.empty() ? ap == "all" || (!e.comment.empty() && e.comment.find(ap) != std::string::npos)
                     : ev.value("auto_approve_group", false) && (ev.value("group_keyword", std::string()).empty()
                         || e.comment.find(ev.value("group_keyword", std::string())) != std::string::npos);
-                if (legacyRequestVeto(false, hostApproves)) { reportRequest(legacyRequestOutcome, legacyRequestReason); return; }
+                if (legacyRequestVeto(false)) { reportRequest(legacyRequestOutcome, legacyRequestReason); return; }
                 if (!ap.empty()) {
                     if (ap == "all" || (!e.comment.empty() && e.comment.find(ap) != std::string::npos)) {
                         a->setGroupRequest(e.flag, e.subType, true);

@@ -292,6 +292,9 @@ inline ParsedInput parse(const std::string& input, bool compact = true) {
     while (countEnd < input.size() &&
            std::isdigit(static_cast<unsigned char>(input[countEnd])))
         ++countEnd;
+    // `1d3#d6`: the number of rounds is itself rolled.
+    static const std::regex diceCount("^\\d*[dD]\\d+([+-]\\d+)?#");
+    if (std::smatch count; std::regex_search(input, count, diceCount)) countEnd = count.length() - 1;
     if (countEnd > 0 && countEnd < input.size() && input[countEnd] == '#') {
         size_t expressionBegin = countEnd + 1;
         while (expressionBegin < input.size() &&

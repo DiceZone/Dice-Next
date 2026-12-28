@@ -37,9 +37,11 @@
 #include "../core/dice/coc7r_rules.h"
 #include "../core/reply/reply_manager.h"
 #include "character/card_store.h"
+#include "character/coc7_expressions.h"
 #include "../service/identity_email_service.h"
 #include "deck/card_deck.h"
 #include "../storage/legacy_message_keys.h"
+#include "../storage/legacy_reply_import_safety.h"
 #include "../storage/command_shortcut_store.h"
 #include "../storage/database.h"
 #include "rules_lock.h"
@@ -145,6 +147,7 @@ public:
 
     /// Set the PersonaManager (called after construction from main.cpp).
     void setPersonaManager(PersonaManager* pm) { personaMgr_ = pm; }
+    void setReplyManager(ReplyManager* manager) { replyManager_ = manager; }
 
     using LuaTaskExistsFn = std::function<bool(const std::string& name)>;
     using LuaTaskRunFn = std::function<bool(const std::string& name, std::string* error)>;
@@ -158,9 +161,8 @@ public:
     void setScheduledPluginCommandBridge(ScheduledPluginCommandFn run) {
         scheduledPluginCommand_ = std::move(run);
     }
-    // Narrow compatibility bridge for trusted Lua code. Only the two legacy
-    // notice commands used by DailyNews are handled here; no general admin
-    // privilege is granted to eventMsg or to other plugin-generated commands.
+    // The two legacy notice commands used by DailyNews work for any uid passed
+    // to eventMsg; other administrative commands need the bot's own identity.
     bool handleLegacyLuaNoticeEvent(const std::string& text, const std::string& platform,
                                     const std::string& adapterId) {
         const std::string body = trim(text);
@@ -174,41 +176,16 @@ public:
             return sendLegacyNotice(body.substr(std::char_traits<char>::length(sendPrefix)), adapterId);
         return false;
     }
-    // Installed legacy plugins may request self-moderation for the actual
-    // triggering player via private `.group <gid> ban <uid> <minutes>`.
-    // Matching getDiceQQ() to the login QQ is not required; origin already
-    // binds the group and user. This never turns arbitrary eventMsg into an
-    // admin. Returned diagnostics stay local; they are not private-message replies.
-    std::string legacyLuaSelfBan(const LegacyLuaGroupBan& ban, const LuaEventOrigin& origin, const AdapterPtr& adapter) {
-        if (origin.virtualEvent || origin.pluginId.rfind("lua:", 0) != 0 || origin.groupId.empty()
-            || origin.adapterId.empty() || ban.groupId != origin.groupId || ban.userId != origin.userId)
-            return "仅允许真实群上下文中的插件对当前触发用户自禁言，不允许虚拟消息提权、跨群或更换目标。";
-        if (!positiveQQId(ban.groupId) || !positiveQQId(ban.userId) || ban.minutes < 0 || ban.minutes > 43200
-            || !adapter || !adapter->isConnected() || adapter->id() != origin.adapterId || adapter->platform() != origin.platform
-            || (origin.platform != "onebot_v11" && origin.platform != "milky") || !positiveQQId(adapter->getLoginId())
-            || adapter->getLoginId() == ban.userId)
-            return "来源账号、群号或目标用户无效，未提交禁言请求。";
-        Message context;
-        context.platform = origin.platform; context.adapterId = origin.adapterId; context.selfId = adapter->getLoginId();
-        context.type = MessageType::kGroup; context.targetId = origin.groupId; context.senderId = origin.userId;
-        if (isBlocked(context) || isGroupDisabled(context) || (silentGlobal(context) && !isMaster(context) && senderTrust(context) < 4)
-            || getGroupSetting(context, "__removed") == "1"
-            || getGroupSetting(context, "left") == "1"
-            || !isPluginEnabledInGroup(origin.platform, origin.groupId, origin.pluginId, origin.adapterId))
-            return "目标群或用户已禁用、列入黑名单，或该插件未在本群启用。";
-        const auto capabilities = adapter->capabilities();
-        if (!capabilities.is_object() || !capabilities.value("ban", false)) return "当前适配器不支持群禁言。";
-        const auto role = toLower(adapter->getSelfRole(ban.groupId));
-        if (role == "member") return "机器人在本群没有管理权限，无法执行禁言。";
-        if (role != "admin" && role != "owner" && role != "administrator" && role != "creator") {
-            adapter->refreshSelfRole(ban.groupId);
-            return "尚未确认机器人具有本群管理权限，已请求刷新权限缓存；请稍后重试。";
-        }
-        if (adapter->isGroupOwner(ban.groupId, ban.userId) || adapter->isGroupAdmin(ban.groupId, ban.userId))
-            return "目标用户是群主或群管理员，不能禁言。";
-        adapter->setGroupBan(ban.groupId, ban.userId, ban.minutes * 60);
-        return {};
+    /// 原版插件用骰娘自己的账号调用 eventMsg 时，指令以骰娘的身份执行（信任 255）。
+    static bool actsAsBot(const Message& msg) {
+        return msg.extra.is_object() && msg.extra.value("__plugin_self", false);
     }
+    using LegacyEventHookFn = std::function<bool(const std::string& hook, const Message&, json& event)>;
+    void setLegacyEventHook(LegacyEventHookFn fn) { legacyEventHook_ = std::move(fn); }
+    bool legacyEvent(const std::string& hook, const Message& msg, json& event) const {
+        return legacyEventHook_ && legacyEventHook_(hook, msg, event);
+    }
+
     /// 智能化阶段D（工具调用）：按发送者的人物卡读取一个属性值（含关联属性/衍生值回退）。
     /// 供 AI function-calling 的 get_attr 工具使用。无卡/无此属性返回 nullopt。
     std::optional<int> aiGetAttr(const Message& msg, const std::string& name) {
@@ -654,7 +631,7 @@ private:
         // .help、.alias > .ai），想让短指令吃字母参数须用空格隔开，与原版语义一致。
         {
             static const char* kWordCmds[] = {   // 本段全部词指令，按长度降序排列
-                "helpdoc", "welcome", "dismiss", "ruleset",
+                "helpdoc", "welcome", "dismiss", "ruleset", "replyre",
                 "notice",
                 "alias", "trust", "admin", "rules", "group", "reply", "cloud", "user", "bind", "info",
                 // “game”不做免空格前缀回退——.game xx 由 tryHandleGame 直达（带空格），
@@ -708,6 +685,7 @@ private:
         if (cmdLower == "sn")      return handleSn(loc, args, msg);
         if (cmdLower == "welcome") return handleWelcome(loc, args, msg);
         if (cmdLower == "reply")   return handleReply(loc, args, msg);
+        if (cmdLower == "replyre") return handleReplyEdit(loc, msg, args, true);
         if (cmdLower == "pc")      return handlePC(loc, args, msg, context);
         if (cmdLower == "npc")     return handleNpc(loc, args, msg, context);   // NPC 卡+代骰
         if (cmdLower == "mod")     return handleMod(loc, args, msg);
@@ -1482,6 +1460,18 @@ private:
         return expr;
     }
 
+    /// 原版 COC7 人物卡自带的伤害式；没有伤害加值时去掉这一项。
+    std::string builtinExpression(const Message& msg, const std::string& name) const {
+        if (dndModeOn(msg)) return {};
+        const auto it = coc7Expressions().find(toLower(name));
+        if (it == coc7Expressions().end()) return {};
+        std::string expr = it->second;
+        const size_t at = expr.find("+db");
+        if (at == std::string::npos) return expr;
+        const std::string bonus = effectiveDamageBonus(msg);
+        return bonus.empty() || bonus == "0" ? expr.substr(0, at) : expr.replace(at + 1, 2, "(" + bonus + ")");
+    }
+
     std::string rollReply(Locale loc, const Message& msg, const std::string& reason, const std::vector<std::string>& results) {
         I18n::Args args{{"nick", displayName(msg)}, {"reason", reason}, {"res", results.front()}};
         if (results.size() == 1)
@@ -1674,8 +1664,15 @@ private:
             return i18n_.tr(loc, "dice.roll.too_many",
                 {{"max", "10"}, {"n", std::to_string(turns)}});
         // COC weapon binding: ".r 手枪" rolls the damage expression saved via
-        // ".st &手枪=1d6" (kept as a string, rolled fresh each time).
-        if (expr.empty() && !reason.empty()) {
+        // ".st &手枪=1d6" (kept as a string, rolled fresh each time), else the
+        // built-in damage of that weapon ("沙漠之鹰").
+        std::string named = boundExpression(msg, userText);
+        if (named.empty()) named = builtinExpression(msg, userText);
+        if (!named.empty()) {
+            expr = substituteFormulaAttrs(named, msg);
+            reason = userText;
+            userExpression.clear();
+        } else if (expr.empty() && !reason.empty()) {
             std::string wexpr = boundExpression(msg, trim(reason));
             if (!wexpr.empty()) expr = wexpr;     // reason stays as the weapon name label
         }
@@ -1854,7 +1851,7 @@ private:
 
     /// `.wwh`、`.wh`、`.dxh`：骰池暗骰，结果私聊告知。
     std::optional<std::string> tryHandleHiddenPool(Locale loc, const Message& msg, const std::string& cmd, const Message& origin) {
-        static const std::regex form("^(ww|w|dx)h(\\s*\\d[\\s\\S]*|\\s*)$", std::regex::icase);
+        static const std::regex form("^(ww|w|dx)h(\\s*[^\\sA-Za-z][\\s\\S]*|\\s*)$", std::regex::icase);
         std::smatch match;
         if (!std::regex_match(cmd, match, form)) return std::nullopt;
         const std::string open = match[1].str() + match[2].str();
@@ -1865,6 +1862,31 @@ private:
         return i18n_.tr(loc, "dice.roll.hidden", {{"nick", displayName(msg)}});
     }
 
+    /// `.ww 力量`、`.ww 力量+格斗a9`：人物卡属性作骰数。返回写在骰数位置的内容，没有属性时为空。
+    std::string poolFromCard(const Message& msg, std::string& text) {
+        const size_t space = (std::min)(text.find(' '), text.size());
+        size_t end = 0;
+        bool named = false;
+        for (; end < space; ++end) {
+            const unsigned char ch = static_cast<unsigned char>(text[end]);
+            if (ch >= 0x80) named = true;
+            else if (std::isalpha(ch) && end + 1 < space && std::isdigit(static_cast<unsigned char>(text[end + 1]))) break;
+        }
+        if (!named) return {};
+        const std::string source = text.substr(0, end);
+        const auto value = arith::evaluate(source, [&](const std::string& name) { return aiGetAttr(msg, name); }, arithRoller()).value;
+        if (!value || *value < 1) return {};
+        text = std::to_string(*value) + text.substr(end);
+        return source;
+    }
+    /// 骰池的默认成功线：本团或人物卡的 `__DPTarget`，没有时为 8。
+    int poolTarget(const Message& msg) const {
+        if (gameActive(msg))
+            if (const int line = parseIntOr(gGet(msg, "__DPTarget"), 0); line >= 1 && line <= 10) return line;
+        const int line = cards_.getAttr(msg.senderId, cardScope(msg), "__DPTarget").value_or(0);
+        return line >= 1 && line <= 10 ? line : 8;
+    }
+
     // ─── Dice pool: .ww (success pool, d10, configurable explosion) ──
 
     std::optional<std::string> tryHandleWW(Locale loc, const Message& msg, const std::string& cmd) {
@@ -1873,10 +1895,13 @@ private:
         const bool full = lower.rfind("ww", 0) == 0;
         if (!full) {
             const size_t first = lower[0] == 'w' ? lower.find_first_not_of(' ', 1) : std::string::npos;
-            if (first == std::string::npos || !std::isdigit(static_cast<unsigned char>(lower[first]))) return std::nullopt;
+            if (first == std::string::npos || !(std::isdigit(static_cast<unsigned char>(lower[first]))
+                    || command_spacing::nonAscii(lower, first))) return std::nullopt;
         }
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.substr(full ? 2 : 1));
+        if (!full && command_spacing::nonAscii(rest, 0) && !aiGetAttr(msg, rest.substr(0, rest.find_first_of("+-*/aAcCkK ")))) return std::nullopt;
+        const std::string source = poolFromCard(msg, rest);
         if (auto reply = rollPoolByLeadEngine(loc, msg, rest, 'a', full ? RollView::kRounds : RollView::kShort)) return *reply;
         // `.ww 3#5`：同一骰池连掷。
         int turns = 1;
@@ -1889,12 +1914,12 @@ private:
         }
         const auto parsedPool = roll_command::parsePoolInput(rest);
         const std::string& poolSpec = parsedPool.expression;
-        const std::string& reason = parsedPool.reason;
+        const std::string& reason = parsedPool.reason.empty() ? source : parsedPool.reason;
         // Legacy: .ww N [success-line] (10 explodes).  Extended Shiki-style:
         // .ww NaAcS+X — a=add/explosion line (default 10), c=success line
         // (default 8), +X=extra successes.  Whitespace is optional in the
         // extended form, so `.ww 10 a8 c7 +2` equals `.ww 10a8c7+2`.
-        int n = 0, addLine = 10, successLine = 8, bonus = 0;
+        int n = 0, addLine = 10, successLine = poolTarget(msg), bonus = 0;
         bool explicitAdd = false, explicitSuccess = false, explicitBonus = false;
         const bool extended = poolSpec.find_first_of("aAcCkK+") != std::string::npos;
         if (!extended) {
@@ -2291,6 +2316,11 @@ private:
             char nx = (j + 1 < cmd.size()) ? cmd[j + 1] : ' ';
             if (!std::isalpha(static_cast<unsigned char>(nx))) { hidden = true; ++j; }
         }
+        // `.ra_侦查`、`.rc _侦查`：原版的另一种暗检定写法。
+        if (const size_t mark = cmd.find_first_not_of(' ', j); mark != std::string::npos && cmd[mark] == '_') {
+            hidden = true;
+            j = mark + 1;
+        }
         // In DND mode, .rc is a d20 ability/skill check (.ra stays COC d100).
         if (c1 == 'c' && dndModeOn(msg)) {
             auto out = handleDndCheck(loc, msg, trim(cmd.substr(j)));
@@ -2420,8 +2450,10 @@ private:
                 expr += token;
                 rest = next == std::string::npos ? std::string() : trim(rest.substr(next + 1));
             }
-            if (arith::hasArithmetic(expr)) {
-                auto perspective = msg; perspective.senderId = owner;
+            auto perspective = msg; perspective.senderId = owner;
+            // 「步枪/霰弹枪」是技能名，不是除法。
+            const bool skillName = expr == first && first.find('/') != std::string::npos && checkAttribute(perspective, first);
+            if (!skillName && arith::hasArithmetic(expr)) {
                 if (auto outcome = evaluateCheckExpression(perspective, expr)) {
                     if (!outcome->value) {
                         // A name that itself contains '-' (e.g. "Cthulhu-Mythos") stays a plain name.
@@ -2484,8 +2516,12 @@ private:
                             int rate, const std::string& reason,
                             const std::string& rollDetail, int rollValue,
                             bool recordStats = true, const std::string& family = "standard",
-                            int rounds = 1, bool* compatibilityPrefix = nullptr) {
+                            int rounds = 1, bool* compatibilityPrefix = nullptr,
+                            const legacy_args::Difficulty& difficulty = {}) {
         SuccessLevel lv = rollSuccessLevel(rollValue, rate, getCocRule(msg));
+        // 简单难度的成功率已经加倍，原成功率以内只算成功。
+        if (difficulty.multiply > 1 && lv == SuccessLevel::kHard) lv = SuccessLevel::kRegular;
+        if (difficulty.automatic && lv == SuccessLevel::kFailure) lv = SuccessLevel::kRegular;
         if (recordStats) {
             recordRollStat(msg, attr, lv);   // accumulate per-skill for .hiy 统计
             recordDiceSamples(msg, 100, {rollValue});
@@ -2619,6 +2655,7 @@ private:
     }
 
     int senderTrust(const Message& msg) const {
+        if (actsAsBot(msg)) return kTrustMaster - 1;
         // 官方群消息没有可验证的发送者 QQ，不能沿用绑定后的信任等级做鉴权。
         if (msg.platform == "qq_official" && msg.type == MessageType::kGroup) return 0;
         auto* st = db_.getStorage(); if (!st) return 0;
@@ -2862,8 +2899,24 @@ private:
         } catch (...) { return i18n_.tr(loc, "hiy.empty", {{"nick", nick}}); }
     }
 
-    std::string handleCheck(Locale loc, const Message& msg, const std::string& rest,
+    /// `卡名:内容`、`卡名的内容`：@p msg 改用发送者自己的这张人物卡，@p text 留下后面的内容。
+    bool selectNamedCard(Message& msg, std::string& text) const {
+        for (const std::string separator : {":", "：", "的"}) {
+            const size_t at = text.find(separator);
+            if (at == std::string::npos || at == 0) continue;
+            const std::string name = trim(text.substr(0, at));
+            if (name.empty() || !cards_.cardExists(msg.senderId, name)) continue;
+            text = trim(text.substr(at + separator.size()));
+            if (!msg.extra.is_object()) msg.extra = json::object();
+            msg.extra["__card"] = name;
+            return true;
+        }
+        return false;
+    }
+
+    std::string handleCheck(Locale loc, const Message& message, const std::string& rest,
                             const Message& origin, bool hidden, bool glued) {
+        Message msg = message;
         std::string s = trim(rest);
 
         // Multi-check (海豹): leading "N#" → roll the check N times. e.g. ".ra 3#侦查".
@@ -2918,16 +2971,10 @@ private:
         };
         if (auto error = consumeFixedRoll()) return *error;
 
-        // Difficulty prefix ".ra 困难侦查"/".ra 极难侦查" → reduced threshold.
-        int div = 1; std::string diffLabel;
-        if (s.rfind("\xe6\x9e\x81\xe9\x9a\xbe", 0) == 0)        // 极难
-            { div = 5; diffLabel = "\xe6\x9e\x81\xe9\x9a\xbe"; s = trim(s.substr(6)); }
-        else if (s.rfind("\xe5\x9b\xb0\xe9\x9a\xbe", 0) == 0)   // 困难
-            { div = 2; diffLabel = "\xe5\x9b\xb0\xe9\x9a\xbe"; s = trim(s.substr(6)); }
-        else if (s.rfind("\xe5\xb8\xb8\xe8\xa7\x84", 0) == 0)   // 常规
-            { s = trim(s.substr(6)); }
-        else if (s.rfind("\xe6\x99\xae\xe9\x80\x9a", 0) == 0)   // 普通
-            { s = trim(s.substr(6)); }
+        if (atTarget(msg).empty()) selectNamedCard(msg, s);
+
+        // Difficulty prefix ".ra 困难侦查"/".ra 简单侦查"/".ra 自动成功侦查".
+        const auto difficulty = legacy_args::takeDifficulty(s);
 
         // Also accept the difficulty before the fixed result, e.g.
         // ".ra困难(1)50", while keeping the expression-oriented argument order.
@@ -2951,11 +2998,12 @@ private:
             if (!after.empty() && looksLikeSkillSpec(msg, after, target)) {
                 std::string attr2, reason2, err2; int rate2 = 0;
                 if (resolveRate(loc, msg, after, attr2, rate2, reason2, err2, target)) {
-                    int eff2 = (div > 1) ? rate2 / div : rate2;
-                    std::string lbl = (target.empty() ? "" : "@" + target + " ") + diffLabel + attr2;
+                    int eff2 = difficulty.apply(rate2);
+                    std::string lbl = (target.empty() ? "" : "@" + target + " ") + difficulty.label + attr2;
                     std::string out2 = i18n_.tr(loc, "dice.roll.result",
                         {{"nick", displayName(msg)}, {"res", rr.formattedOutput}});
-                    out2 += "\n" + formatCheck(loc, msg, lbl, eff2, reason2, rr.formattedOutput, rr.modifiedTotal);
+                    out2 += "\n" + formatCheck(loc, msg, lbl, eff2, reason2, rr.formattedOutput, rr.modifiedTotal,
+                        true, "standard", 1, nullptr, difficulty);
                     if (hidden) { sendPrivate(origin, out2, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
                     return out2;
                 }
@@ -2966,9 +3014,9 @@ private:
         } else if (!resolveRate(loc, msg, s, attr, rate, reason, err, target)) {
             return err;
         }
-        int effRate = (div > 1) ? rate / div : rate;
+        int effRate = difficulty.apply(rate);
         std::string forWhom = target.empty() ? "" : "@" + target + " ";   // 标注被检定者
-        std::string label = forWhom + diffLabel + attr +
+        std::string label = forWhom + difficulty.label + attr +
             (bpType == 'b' ? i18n_.tr(loc, "dice.bp.bonus_label")
            : bpType == 'p' ? i18n_.tr(loc, "dice.bp.penalty_label") : "");  // (奖)/(惩)，随语言切换
 
@@ -2986,7 +3034,7 @@ private:
                    val = r.modifiedTotal; detail = r.formattedOutput; }
             if (i) out += "\n";
             out += formatCheck(loc, msg, label, effRate, reason, detail, val, !fixedRoll.has_value(),
-                bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix);
+                bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix, difficulty);
         }
         if (hidden) { sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
         return out;
@@ -3567,7 +3615,11 @@ private:
     }
 
     /// Card scope: per group for group/channel messages, personal ("") in private.
+    /// `.st 卡名::…`, `.ra 卡名:技能` select one of the sender's cards for that message only.
     static std::string cardScope(const Message& msg) {
+        if (msg.extra.is_object())
+            if (const auto it = msg.extra.find("__card"); it != msg.extra.end() && it->is_string())
+                return CharacterCardStore::namedScope(it->get<std::string>());
         return msg.type == MessageType::kPrivate ? std::string("") : msg.targetId;
     }
 
@@ -4522,6 +4574,21 @@ private:
 
         if (rest.empty()) return i18n_.tr(loc, "card.st.usage");
 
+        // `.st 卡名::力量50 …`：录入到自己的另一张卡，没有时新建。
+        if (const size_t mark = rest.find("::"); mark != std::string::npos && lrest.rfind("json ", 0) != 0
+            && rest.substr(0, mark).find_first_of("=&") == std::string::npos) {
+            Message target = msg;
+            std::string content = trim(rest.substr(mark + 2));
+            if (const std::string name = trim(rest.substr(0, mark)); !name.empty()) {
+                if (content.empty()) return i18n_.tr(loc, "card.st.usage");
+                if (!cards_.cardExists(user, name) && !cards_.createCard(user, name))
+                    return i18n_.tr(loc, "pc.new_usage");
+                if (!target.extra.is_object()) target.extra = json::object();
+                target.extra["__card"] = name;
+            }
+            return tryHandleST(loc, target, "st " + content);
+        }
+
         // 原版卡片锁定（CharaCard::locked）：w=锁写（set/del/clr 拒），r=锁读（show 拒）。
         const bool lockedW = cards_.cardLocked(user, group, "w");
 
@@ -4532,6 +4599,9 @@ private:
             return i18n_.tr(loc, had ? "card.cleared" : "card.empty", {{"nick", nick}});
         }
         if (lrest == "show" || lrest.rfind("show ", 0) == 0) {
+            Message other = msg;   // `.st show 卡名:力量`
+            if (std::string content = trim(rest.substr(4)); selectNamedCard(other, content))
+                return tryHandleST(loc, other, "st show " + content);
             if (cards_.cardLocked(user, group, "r")) return i18n_.tr(loc, "card.locked_r");
             std::string attr = trim(rest.substr(4));
             if (attr.empty()) {
@@ -5902,6 +5972,7 @@ private:
         if (topic.empty()) return i18n_.tr(loc, "help.main");
         topic = toLower(trim(stripPrefix(topic)));   // 容忍 ".help .r"
         if (auto entry = selectHelpExact(topic, msg, loc)) return renderSelectedHelp(*entry, msg, loc);
+        if (auto text = fallbackHelp(loc, msg, topic)) return *text;
         // C#（搜索域）：本群锁定了搜索范围 → 在「构建时」就只收该来源(+内置)，过滤掉其它内容。
         std::string scope = getGroupSetting(msg, "helpScope");
         if (!scope.empty()) {
@@ -6030,6 +6101,7 @@ private:
                 return handleHelpScope(loc, trim(rest), msg);
         }
         std::string topic = toLower(trim(args));
+        if (auto edited = editHelpEntry(loc, msg, trim(args))) return *edited;
         if (!topic.empty()) return handleHelp(loc, args, msg);   // .helpdoc <topic> == .help <topic>
         // 默认文案只给「怎么用」提示，不再罗列全部条目（海量 mod helpdoc 会刷屏）。
         // 仅当骰主把模板改回含 {list} 时，才构建完整条目列表（保留 {list} 变量）。
@@ -6227,6 +6299,14 @@ public:
         return personNameOf(msg, uid);
     }
 
+    /// `.group ban/kick @成员` 要先知道对方是不是群主或管理员。
+    bool unknownModerationTarget(const Message& msg, const std::string& word, const std::string& cmd, const std::string& uid) const {
+        if (word != "group") return false;
+        const auto sub = splitCommand(trim(splitCommand(toLower(cmd)).second)).first;
+        const auto a = adapters_.getAdapter(msg.adapterId);
+        return a && (sub == "ban" || sub == "kick") && !a->knowsMemberRole(msg.targetId, uid);
+    }
+
     // 只在真实群聊里为需要显示玩家称呼的指令预查单个未知成员。
     std::string unresolvedMentionTarget(const Message& msg) const {
         if (msg.atList.empty() || msg.type != MessageType::kGroup ||
@@ -6237,11 +6317,11 @@ public:
         if (word == "admin" && !isMaster(msg)) return {};
         if ((word == "trust" || word == "user") && trustCommandLevel(msg) < kTrustAdmin) return {};
         if (word != "admin" && word != "trust" && word != "user" && !word.starts_with("pc")
-            && !isFavorCmd(word) && !groupFeatureEnabled(msg, "roll")) return {};
+            && word != "group" && !isFavorCmd(word) && !groupFeatureEnabled(msg, "roll")) return {};
         const auto uid = atTarget(msg);
         if (!positiveQQId(uid) || !positiveQQId(msg.targetId) || uid == msg.senderId ||
             mentionsOtherKnownDiceBot(msg) || isBlocked(msg) || isGroupDisabled(msg) ||
-            !knownMemberName(msg, uid).empty()) return {};
+            (!knownMemberName(msg, uid).empty() && !unknownModerationTarget(msg, word, *cmd, uid))) return {};
         const bool characterOnly = word.starts_with("r") || word.starts_with("h") || word.starts_with("ba")
             || word.starts_with("sc") || word.starts_with("ww") || word.starts_with("dx") || word.starts_with("en");
         if (characterOnly && !rollCardName(uid, cards_.boundCard(uid, cardScope(msg))).empty()) return {};
@@ -6272,7 +6352,7 @@ public:
             const auto sub = splitCommand(rest).first;
             return sub == "on" || sub == "off";
         }
-        if (consumesAtTarget(content)) return false;
+        if (word != "group" && consumesAtTarget(content)) return false;
         for (const std::string_view daily : {"st", "nn", "nnn", "name", "draw", "ti", "li", "coc", "dnd"})
             if (word.starts_with(daily) && (word.size() == daily.size()
                 || !std::isalpha(static_cast<unsigned char>(word[daily.size()])))) return false;
@@ -6432,6 +6512,10 @@ public:
 
     /// True if @p content is a command whose @-mention is a player argument
     /// rather than a bot selector (so the anti-chaos gate must not silence it).
+    /// `.group ban @成员` 等：@ 的是被处置的成员，不是在指定骰娘。
+    static bool isGroupMemberCommand(const std::string& word, const std::string& sub) {
+        return word == "group" && (sub == "ban" || sub == "kick" || sub == "card" || sub == "title");
+    }
     bool consumesAtTarget(const std::string& content) const {
         auto body = commandBody(content);
         if (!body) return false;                         // not a configured command prefix
@@ -6455,7 +6539,8 @@ public:
         const auto sub = splitCommand(trim(rest)).first;
         if (word == "trust" || isFavorCmd(cmd) ||
             (word == "admin" && (sub == "add" || sub == "del")) ||
-            (word == "user" && sub == "trust")) return true;
+            (word == "admin" && sub == "isban") || isGroupMemberCommand(word, sub) ||
+            (word == "user" && (sub == "trust" || sub == "state" || sub == "tojson" || sub == "diss"))) return true;
         // Plain roll: 'r' followed by a roll-ish char (so ".r3d6 @p"/".rh @p" count,
         // but ".reply"/".ri" do not — their @ is treated as a bot selector).
         if (!cmd.empty() && (cmd[0] == 'r' || cmd[0] == 'h')) {
@@ -6564,6 +6649,11 @@ public:
         if (remote) { group.targetId = arg; group.extra = json::object(); }
         const auto loc = forced.value_or(resolver_.resolve(msg));
         auto tr = [&](const char* key) { return i18n_.tr(loc, std::string("group_license.") + key); };
+        if (legacyEventHook_ && !revoke && !group.targetId.empty() && licenseState(group) != "granted") {
+            json event = {{"aimGroup", group.targetId}, {"aim_gid", group.targetId}, {"AttachInfo", trim(remote ? splitCommand(args).second : args)}};
+            if (legacyEventHook_("GroupAuthorize", msg, event))
+                return event.contains("msg_reply") && event["msg_reply"].is_string() ? event["msg_reply"].get<std::string>() : std::string();
+        }
         if (!licenseOption(group, "group_license_command") && !(master && revoke)) return std::nullopt;
         if (remote && !master) return "";
         if (!remote && !licenseGroupAvailable(group)) return "";
@@ -7594,7 +7684,7 @@ private:
         std::string head = cmdL.substr(0, cmdL.find(' '));
         if (head == "mrrp" || head == "zrrp") head = "jrrp";   // 同属 jrrp 家族
         // .me has asymmetric group/remote trust rules; its handler owns all gates.
-        static const std::set<std::string> kGated = {"jrrp", "draw", "deck", "send", "help"};
+        static const std::set<std::string> kGated = {"jrrp", "draw", "deck", "send", "help", "ob"};
         if (!kGated.count(head)) return std::nullopt;
         // 开关子指令必须放行到 handler，否则关掉后无法在群内恢复。
         if (head == "jrrp" || head == "help") {
@@ -7622,22 +7712,19 @@ private:
     }
     /// 群管词条 (原版 .group +/-词条) → 内部设定。
     std::string handleGroupTerm(Locale loc, const Message& msg, const std::string& term, bool on) {
-        // 停用指令 / 外置
-        if (term == "\xe5\x81\x9c\xe7\x94\xa8\xe6\x8c\x87\xe4\xbb\xa4" ||      // 停用指令
-            term == "\xe5\xa4\x96\xe7\xbd\xae") {                              // 外置
-            setGroupSetting(msg, "externalMode", on ? "1" : "0");
-            return i18n_.tr(loc, on ? "gate.external_on" : "gate.external_off");
-        }
-        // 禁用回复
-        if (term == "\xe7\xa6\x81\xe7\x94\xa8\xe5\x9b\x9e\xe5\xa4\x8d") {      // 禁用回复
-            setGroupSetting(msg, "replyDisabled", on ? "1" : "0");
+        if (const auto it = groupTerms().find(term); it != groupTerms().end()) {
+            const auto& [key, trust] = it->second;
+            if (!isMaster(msg) && senderTrust(msg) < trust) return i18n_.tr(loc, "group.term_denied", {{"term", term}});
+            if (key == "groupLicense") writeLicense(msg, on ? "granted" : "");
+            else setGroupSetting(msg, key, on ? "1" : "0");
+            if (key == "externalMode") return i18n_.tr(loc, on ? "gate.external_on" : "gate.external_off");
             return i18n_.tr(loc, on ? "group.term_set" : "group.term_cleared", {{"term", term}});
         }
-        // 禁用<cmd>: jrrp/draw/me/help/deck/send
+        // 禁用<cmd>: jrrp/draw/me/help/deck/send/ob
         static const std::string kBan = "\xe7\xa6\x81\xe7\x94\xa8";           // 禁用
         if (term.rfind(kBan, 0) == 0) {
             std::string cmd = toLower(trim(term.substr(kBan.size())));
-            static const std::set<std::string> kKnown = {"jrrp", "draw", "me", "help", "deck", "send"};
+            static const std::set<std::string> kKnown = {"jrrp", "draw", "me", "help", "deck", "send", "ob"};
             if (kKnown.count(cmd)) {
                 setGroupCmdDisabled(msg, cmd, on);
                 return i18n_.tr(loc, on ? "group.term_set" : "group.term_cleared", {{"term", term}});
@@ -7713,11 +7800,13 @@ private:
     }
     static bool knownGroupTerm(const std::string& term) {
         static const std::set<std::string> known = {
-            "停用指令", "外置", "禁用回复", "禁用jrrp", "禁用draw",
-            "禁用me", "禁用help", "禁用deck", "禁用send"
+            "禁用jrrp", "禁用draw", "禁用me", "禁用help", "禁用deck", "禁用send", "禁用ob"
         };
-        return known.count(toLower(term)) != 0;
+        const auto lower = toLower(term);
+        return known.count(lower) != 0 || groupTerms().count(lower) != 0;
     }
+    #include "group_moderation_commands.inc"
+
 
 
     /// Configured command prefixes (from config dice.command_prefixes), with a
@@ -7851,6 +7940,7 @@ private:
     }
     // 消息重载：先做别名归并（原版 TinyList 在 master 判断之前生效），别名号享主号身份。
     bool isMaster(const Message& msg) const {
+        if (actsAsBot(msg)) return true;
         // QQ 官方机器人：OpenID 是每个 AppID 独立的账号标识，先按「平台+账号+OpenID」
         // 精确匹配；再尝试「绑定真实身份跨平台继承」（其他平台是骰主的已绑定用户
         // 自动成为当前官机骰主）；仍未命中时群聊不退回公共号判定（官方群内不可信），
@@ -8215,6 +8305,16 @@ public:
         DICE_LOG_WARN("censor: level={} sender={} target={} rules={}",
                       censor::levelName(match.level), msg.senderId, msg.targetId, matched);
 
+        // 原版 WordCensored 事件：插件接管后，由 break 决定是否中止这条指令。
+        if (legacyEventHook_) {
+            json event = {{"danger", static_cast<int>(match.level)}, {"words", match.words}};
+            if (legacyEventHook_("WordCensored", msg, event)) {
+                if (!event.contains("break") || !event["break"].is_boolean() || !event["break"].get<bool>()) return std::nullopt;
+                markLegacyHandled({});
+                return event.contains("msg_reply") && event["msg_reply"].is_string() ? event["msg_reply"].get<std::string>() : std::string();
+            }
+        }
+
         const std::string origin = msg.type == MessageType::kGroup ? msg.targetId : msg.senderId;
         dice::notice::notify(cfg_, adapters_, censor::noticeMask(match.level),
             i18n_.tr(loc, "censor.owner_notice", {
@@ -8311,11 +8411,21 @@ public:
     }
 
     // .admin add/del/list <@/QQ> —— 授予/撤销管理员(=trust 4) / 列出管理员。需 Master。
+    #include "legacy_admin_commands.inc"
+
     std::string handleAdmin(Locale loc, const std::string& args, const Message& msg) {
-        if (!isMaster(msg)) return i18n_.tr(loc, "gate.not_master");
+        const bool master = isMaster(msg);
+        if (!master && senderTrust(msg) < kTrustAdmin) return i18n_.tr(loc, "gate.not_master");
         std::istringstream iss(args); std::string act; iss >> act;
         const std::string actRaw = act;
         act = toLower(act);
+        {
+            const auto [word, rest] = splitCommand(trim(args));
+            if (auto reply = handleAdminOption(loc, msg, word, rest)) return *reply;
+            if (auto reply = tryHandleMaster(loc, msg, trim(args))) return *reply;
+        }
+        // 授予、撤销权限只归骰主。
+        if (!master && (act == "add" || act == "del" || act == "account-alias")) return i18n_.tr(loc, "gate.not_master");
         std::string origin = (msg.type == MessageType::kGroup) ? msg.targetId : msg.senderId;
         if (act == "censor") {
             std::string censorArgs;
@@ -8338,12 +8448,7 @@ public:
             std::string noticeArgs;
             std::getline(iss, noticeArgs);
             noticeArgs = trim(noticeArgs);
-            if (!updateLegacyNoticeWindow(noticeArgs, msg.platform, msg.adapterId))
-                return i18n_.tr(loc, "admin.notice_usage");
-            const size_t sign = noticeArgs.find_last_of("+-");
-            return sign != std::string::npos && noticeArgs[sign] == '-'
-                ? i18n_.tr(loc, "notice.removed")
-                : i18n_.tr(loc, "notice.set", {{"level", sign == std::string::npos ? "" : noticeArgs.substr(sign + 1)}});
+            return handleAdminNotice(loc, msg, noticeArgs);
         }
         if (act == "list") {
             std::string out; auto* st = db_.getStorage();
@@ -8571,29 +8676,38 @@ public:
     // Original Dice! `.user` compatibility backed by DiceNext's unified
     // profile and banlist. Irreversible record/card deletion remains a WebUI
     // operation so an accidental chat command cannot erase user data.
+    std::string userState(Locale loc, const Message& msg) const {
+        PlayerProfileRow row;
+        row.platform = msg.platform; row.userId = msg.senderId; row.nickname = msg.senderName;
+        if (auto* st = db_.getStorage()) try {
+            namespace orm = sqlite_orm;
+            auto rows = st->get_all<PlayerProfileRow>(orm::where(
+                orm::c(&PlayerProfileRow::platform) == msg.platform and
+                orm::c(&PlayerProfileRow::userId) == msg.senderId), orm::limit(1));
+            if (!rows.empty()) row = rows.front();
+        } catch (...) {}
+        return i18n_.tr(loc, "legacy_user.state", {
+            {"user", row.nickname.empty() ? msg.senderId : row.nickname + "(" + msg.senderId + ")"},
+            {"trust", std::to_string(trustOf(msg))},
+            {"created", row.createdAt.empty() ? "-" : row.createdAt},
+            {"commands", std::to_string(row.cmdCount)},
+            {"cards", std::to_string(cards_.listCards(msg.senderId).size())},
+            {"last", row.lastCmdAt.empty() ? "-" : row.lastCmdAt}
+        });
+    }
     std::string handleLegacyUser(Locale loc, const std::string& args, const Message& msg) {
         auto [actionRaw, rest] = splitCommand(trim(args));
         const std::string action = toLower(actionRaw);
         if (action == "state") {
-            PlayerProfileRow row;
-            row.platform = msg.platform; row.userId = msg.senderId; row.nickname = msg.senderName;
-            if (auto* st = db_.getStorage()) try {
-                namespace orm = sqlite_orm;
-                auto rows = st->get_all<PlayerProfileRow>(orm::where(
-                    orm::c(&PlayerProfileRow::platform) == msg.platform and
-                    orm::c(&PlayerProfileRow::userId) == msg.senderId), orm::limit(1));
-                if (!rows.empty()) row = rows.front();
-            } catch (...) {}
-            return i18n_.tr(loc, "legacy_user.state", {
-                {"user", row.nickname.empty() ? msg.senderId : row.nickname + "(" + msg.senderId + ")"},
-                {"trust", std::to_string(trustOf(msg))},
-                {"created", row.createdAt.empty() ? "-" : row.createdAt},
-                {"commands", std::to_string(row.cmdCount)},
-                {"cards", std::to_string(cards_.listCards(msg.senderId).size())},
-                {"last", row.lastCmdAt.empty() ? "-" : row.lastCmdAt}
-            });
+            Message who = msg;   // 管理员可以查看其他用户
+            if (auto target = atTarget(msg); !target.empty() || isAllDigits(rest)) {
+                if (target.empty()) target = rest;
+                if (target != msg.senderId && trustOf(msg) < kTrustAdmin) return i18n_.tr(loc, "gate.not_admin");
+                if (target != msg.senderId) who = playerView(msg, target);
+            }
+            return userState(loc, who);
         }
-        if (action == "trust") return handleTrust(loc, rest, msg);
+        if (action == "trust") return handleTrust(loc, rest.empty() && atTarget(msg).empty() ? msg.senderId : rest, msg);
 
         if (action == "tojson") {
             std::string target = atTarget(msg);
@@ -8680,6 +8794,13 @@ public:
                                                    const std::string& cmd) {
         auto [legacyKey, valueRaw] = splitCommand(cmd);
         if (legacyKey.size() < 3 || toLower(legacyKey.substr(0, 3)) != "str") return std::nullopt;
+        if (legacyKey.size() == 3 && !valueRaw.empty()) {   // `.str selfName 内容`：键名与指令分开写
+            auto [name, value] = splitCommand(valueRaw);
+            legacyKey = toLower(name).starts_with("str") ? name : "str" + name;
+            valueRaw = value;
+            if (auto self = tryHandleSelfText(loc, msg, legacyKey + " " + valueRaw)) return self;
+            if (i18n_.tr(loc, name) != name && isMaster(msg)) return editTemplate(loc, name, name, trim(valueRaw));
+        }
         std::string mapped, canonical;
         const std::string wanted = toLower(legacyKey);
         for (const auto& [oldKey, newKey] : legacyv2::msgKeyMap()) {
@@ -8691,40 +8812,19 @@ public:
         }
         if (!isMaster(msg)) return i18n_.tr(loc, "gate.not_master");
 
-        const std::string value = trim(valueRaw);
+        return editTemplate(loc, canonical, mapped, trim(valueRaw));
+    }
+    /// 查看、恢复或改写一条回复文案。
+    std::string editTemplate(Locale loc, const std::string& canonical, const std::string& mapped, const std::string& value) {
         const std::string lower = toLower(value);
         if (value.empty() || lower == "show")
             return i18n_.tr(loc, "legacy_str.show", {{"key", canonical}, {"mapped", mapped},
                                                      {"text", i18n_.tr(loc, mapped)}});
-
-        auto* st = db_.getStorage();
-        if (!st) return i18n_.tr(loc, "legacy_str.failed");
-        const std::string localeName = localeToString(loc);
-        try {
-            namespace orm = sqlite_orm;
-            if (lower == "reset") {
-                st->remove_all<I18nOverrideRow>(orm::where(
-                    orm::c(&I18nOverrideRow::locale) == localeName and
-                    orm::c(&I18nOverrideRow::key) == mapped));
-                i18n_.clearOverride(loc, mapped);
-                return i18n_.tr(loc, "legacy_str.reset", {{"key", canonical}});
-            }
-            const std::string normalized = lower == "null" ? std::string()
-                : legacyv2::normalizeLegacyTemplate(canonical, value);
-            auto rows = st->get_all<I18nOverrideRow>(orm::where(
-                orm::c(&I18nOverrideRow::locale) == localeName and
-                orm::c(&I18nOverrideRow::key) == mapped));
-            if (rows.empty()) {
-                I18nOverrideRow row; row.locale = localeName; row.key = mapped;
-                row.value = normalized; row.format = "plain"; st->insert(row);
-            } else {
-                auto row = rows.front(); row.value = normalized; row.format = "plain"; st->update(row);
-            }
-            i18n_.setOverride(loc, mapped, normalized, ContentFormat::kPlainText);
-            return i18n_.tr(loc, "legacy_str.set", {{"key", canonical}});
-        } catch (...) {
-            return i18n_.tr(loc, "legacy_str.failed");
-        }
+        const bool reset = lower == "reset";
+        const std::string normalized = reset || lower == "null" ? std::string()
+            : legacyv2::normalizeLegacyTemplate(canonical, value);
+        if (!saveTextOverride(loc, mapped, reset ? nullptr : &normalized)) return i18n_.tr(loc, "legacy_str.failed");
+        return i18n_.tr(loc, reset ? "legacy_str.reset" : "legacy_str.set", {{"key", canonical}});
     }
 
     /// B：便捷推送——把一条通知发给订阅了该级别的骰主通知窗口（供事件层/定时任务调用）。
@@ -9014,8 +9114,15 @@ private:
     // fallback. Reading or clearing only the legacy table makes `.setcoc`
     // acknowledge a change that neither `show` nor an actual check can observe.
     int getCocRule(const Message& msg) const {
-        if (msg.targetId.empty()) return 0;
-        return parseIntOr(getGroupSetting(msg, coc7rOn(msg) ? "coc7r:houseRule" : "cocRule"), 0);
+        const bool revised = coc7rOn(msg);
+        const int fallback = revised ? 0 : defaultCocRule();
+        if (msg.targetId.empty()) return fallback;
+        return parseIntOr(getGroupSetting(msg, revised ? "coc7r:houseRule" : "cocRule"), fallback);
+    }
+    /// 没有设置过房规的窗口使用的规则（原版 DefaultCOCRoomRule）。
+    int defaultCocRule() const {
+        const int rule = cfg_.get<int>("dice/default_coc_rule", 0);
+        return rule >= 0 && rule <= 7 ? rule : 0;
     }
     void setCocRule(const Message& msg, int rule) {
         setGroupSetting(msg, coc7rOn(msg) ? "coc7r:houseRule" : "cocRule", std::to_string(rule));
@@ -9023,8 +9130,9 @@ private:
     void clearCocRule(const Message& msg) {
         // Keep an explicit rule-0 value in the current scope. Removing an
         // account row would expose a possibly non-zero legacy shared fallback,
-        // contradicting the command's "restore rule 0" result.
-        setGroupSetting(msg, coc7rOn(msg) ? "coc7r:houseRule" : "cocRule", "0");
+        // contradicting the command's "restore the default" result.
+        const bool revised = coc7rOn(msg);
+        setGroupSetting(msg, revised ? "coc7r:houseRule" : "cocRule", std::to_string(revised ? 0 : defaultCocRule()));
     }
 
     /// Map a named COC house rule to its numeric id, or -1 if unknown.
@@ -9085,7 +9193,7 @@ private:
         if (w == "clock" || w == "notice" || w == "censor" ||
             (w.size() > 5 && w.rfind("clock", 0) == 0 && (w[5] == '+' || w[5] == '-')))
             return handleAdmin(loc, word + " " + rest, msg);
-        if (w == "dismiss") return handleDismiss(loc, rest, msg);
+        if (w == "dismiss") return handleDismiss(loc, rest, msg, false, !trim(rest).empty());
         if (auto result = tryHandleMaster(loc, msg, w + " " + rest)) return *result;
         if (w == "boton" || w == "botoff") return i18n_.tr(loc, "master.need_group");
         return i18n_.tr(loc, "master.unsupported");
@@ -9114,14 +9222,14 @@ private:
             std::string gid;
             for (char c : a) { if (std::isdigit((unsigned char)c)) gid += c; else if (!gid.empty()) break; }
             if (gid.empty()) return std::nullopt;   // 裸 botoff/boton → 交给 .bot（本群开关）
-            if (!isMaster(msg)) return i18n_.tr(loc, "gate.not_master");
+            if (!isMaster(msg) && senderTrust(msg) < kTrustAdmin) return i18n_.tr(loc, "gate.not_master");
             setGroupSettingFor(msg.platform, gid, "enabled", w == "boton" ? "1" : "0", msg.adapterId);
             notifyMasters({"group_control", "群指令开关变更", "已通过指令 ." + w + (w == "boton" ? "启用" : "停用") +
                 dice::notice::groupIdentity(groupSettingValue(msg.platform, gid, "name", msg.adapterId), gid) + "的指令响应。", 2}, msg.adapterId);
             return i18n_.tr(loc, w == "boton" ? "master.boton" : "master.botoff", {{"group", gid}});
         }
 
-        if (!isMaster(msg)) return i18n_.tr(loc, "gate.not_master");   // 其余 master 命令需权限（原版 strNotMaster）
+        if (!isMaster(msg) && senderTrust(msg) < kTrustAdmin) return i18n_.tr(loc, "gate.not_master");
         if (w == "blackfriend") return listEntries(loc, 0, 0, "master.list_blackqq");
 
         // black/white list: [-]<id> [id...] ; no id = list
@@ -9217,23 +9325,35 @@ private:
         std::string body = trim(args);
         if (body.empty()) return i18n_.tr(loc, "send.empty");
 
-        // Master push: ".send group <群号> <消息>" / ".send user <QQ> <消息>".
-        if (isMaster(msg)) {
+        // 原版 `.send 窗口 内容`：me / this / [qq|u|user] 账号 / g|group 群号，信任 3 以上可用。
+        if (const bool master = isMaster(msg); master || senderTrust(msg) > 2) {
             auto [kw, rest] = splitCommand(body);
             std::string kwl = toLower(kw);
-            if (kwl == "notice") {
+            if (master && kwl == "notice") {
                 if (!sendLegacyNotice(rest, msg.adapterId))
                     return i18n_.tr(loc, "admin.notice_send_usage");
                 auto [maskText, ignored] = splitCommand(rest);
                 return i18n_.tr(loc, "send.master_done", {{"target", "notice " + maskText}});
             }
-            if (kwl == "group" || kwl == "user") {
-                auto [tgt, text] = splitCommand(rest);
-                if (tgt.empty() || trim(text).empty())
-                    return i18n_.tr(loc, "send.master_usage");
-                pushMessage(msg, kwl == "group" ? MessageType::kGroup : MessageType::kPrivate,
-                            tgt, trim(text));
-                return i18n_.tr(loc, "send.master_done", {{"target", tgt}});
+            const bool group = kwl == "group" || kwl == "g";
+            const bool user = kwl == "user" || kwl == "u" || kwl == "qq";
+            std::string target;
+            MessageType type = group ? MessageType::kGroup : MessageType::kPrivate;
+            if (group || user) {
+                std::tie(target, rest) = splitCommand(rest);
+                if ((kwl == "group" || kwl == "user") && rest.empty()) return i18n_.tr(loc, "send.master_usage");
+                if (!isAllDigits(target)) target.clear();
+            } else if (kwl == "me") {
+                target = msg.senderId;
+            } else if (kwl == "this") {
+                type = msg.type;
+                target = msg.type == MessageType::kPrivate ? msg.senderId : msg.targetId;
+            } else if (kw.size() >= 5 && isAllDigits(kw)) {
+                target = kw;
+            }
+            if (!target.empty() && !rest.empty()) {
+                pushMessage(msg, type, target, rest);
+                return i18n_.tr(loc, "send.master_done", {{"target", target}});
             }
         }
 
@@ -9324,7 +9444,10 @@ private:
         auto targetResult = [&](const std::string& result) {
             return targeted ? i18n_.tr(loc, "group.target_result", {{"group", msg.targetId}, {"result", result}}) : result;
         };
-        if (targeted && (isGroupLocked(msg) || getGroupSetting(msg, "__removed") == "1"))
+        // 被「忽略」的群只接受骰主或信任 4 以上从别处解除忽略，其他设置不变。
+        const bool locked = isGroupLocked(msg)
+            && (command != "-忽略" || (!isMaster(msg) && senderTrust(msg) < kTrustAdmin));
+        if (targeted && (locked || getGroupSetting(msg, "__removed") == "1"))
             return targetResult(i18n_.tr(loc, "gate.no_perm"));
         // Remote reads/writes check the target group; own-group bare queries stay available.
         const bool remote = targeted && (source.type == MessageType::kPrivate || source.targetId != msg.targetId);
@@ -9334,6 +9457,8 @@ private:
             && senderIsGroupAdmin(msg);
         const bool allowed = isMaster(msg) || senderTrust(msg) > 0 || roomHost;
         const auto lower = toLower(command);
+        if (const auto [word, text] = splitCommand(command); isGroupModeration(toLower(word)))
+            return targetResult(handleGroupModeration(loc, msg, toLower(word), text));
         const bool query = command.empty() || lower == "state" || lower == "info";
         if ((targeted || !query) && !allowed) return targetResult(i18n_.tr(loc, "gate.no_perm"));
         if (lower == "auto" || lower.rfind("auto ", 0) == 0)
@@ -9386,14 +9511,8 @@ private:
         if (a) {
             json members = a->getMembers(msg.targetId);
             if (members.is_array())
-                for (auto& m : members) {
-                    std::string uid;
-                    if (m.contains("user_id")) {
-                        if (m["user_id"].is_string()) uid = m["user_id"].get<std::string>();
-                        else if (m["user_id"].is_number()) uid = std::to_string(m["user_id"].get<int64_t>());
-                    }
-                    if (!uid.empty() && banlistHas(0, 0, uid)) ++blk;
-                }
+                for (const auto& member : members)
+                    if (const auto uid = groupMemberId(member); !uid.empty() && banlistHas(0, 0, uid)) ++blk;
         }
 
         std::string lvl = blacklistQuitLevel(msg.platform, msg.targetId, msg.adapterId);
@@ -9834,10 +9953,40 @@ private:
         return i18n_.tr(loc, "fun.nn.set", {{"old", oldName}, {"new", name}});
     }
 
-    std::string handleDismiss(Locale loc, const std::string&, const Message& msg, bool silent = false) {
-        if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "dismiss.private");
+    /// @p number 是不是本骰娘的账号或账号后四位。
+    bool isOwnNumber(const Message& msg, const std::string& number) const {
+        std::string self = msg.selfId;
+        if (self.empty()) if (const auto a = adapters_.getAdapter(msg.adapterId)) self = a->getLoginId();
+        return !self.empty() && (number == self || (number.size() == 4 && self.ends_with(number)));
+    }
+
+    /// 群内 `.dismiss [骰娘账号或后四位]`；私聊、`.admin dismiss` 用群号指定要退出的群（@p remote）。
+    std::string handleDismiss(Locale loc, const std::string& args, const Message& source, bool silent = false,
+                              bool remote = false) {
+        Message msg = source;
+        const std::string text = trim(args), number = text.substr(0, text.find_first_not_of("0123456789"));
+        if (remote || source.type == MessageType::kPrivate) {
+            if (number.empty()) return i18n_.tr(loc, "dismiss.private");
+            const auto targets = groupCommandTargets(source);
+            const auto target = targets.find(number);
+            if (target == targets.end()) return i18n_.tr(loc, "group.not_found", {{"group", number}});
+            remote = true;
+            msg.type = MessageType::kGroup;
+            msg.targetId = number;
+            msg.atList.clear();
+            if (!msg.extra.is_object()) msg.extra = json::object();
+            msg.extra.erase("role");
+            msg.extra["__identity_native_target"] = target->second;
+            for (const auto* key : {"left", "leaving", "__removed"})
+                if (getGroupSetting(msg, key) == "1") return i18n_.tr(loc, "dismiss.away", {{"group", number}});
+            silent = isGroupLocked(msg);
+        } else if (!number.empty() && !isOwnNumber(msg, number)) {
+            return "";   // 点名的是另一个骰娘
+        }
         // 原版 .dismiss 仅 群管理/群主/邀请人/信任>2 可用（DiceEvent.cpp:955-964）。
-        if (!senderIsGroupAdmin(msg)) return i18n_.tr(loc, "gate.no_perm");
+        const bool host = !(remote && msg.platform == "qq_official") && senderIsGroupAdmin(msg);
+        if (!host && !isMaster(source) && senderTrust(source) <= 2) return i18n_.tr(loc, "gate.no_perm");
+        if (remote && !silent) pushMessage(msg, MessageType::kGroup, msg.targetId, applySelf(msg, i18n_.tr(resolver_.resolve(msg), "dismiss.leaving")));
         // 指令退群 —— 普通状态先回退群宣言，再随机延时退群。彻底禁用时
         // 不应在群内产生任何可见回复，改为静默立即退群。
         setGroupSetting(msg, "leaving", "1");
@@ -9865,6 +10014,7 @@ private:
             setGroupSettingFor(plat, gid, kLeaveRequestedAt, leaveRequestStamp(), aid);
             DICE_LOG_INFO(".dismiss：群 {} 的退群请求已提交，等待平台确认（记录保留）", gid);
         });
+        if (remote) return i18n_.tr(loc, "group.target_result", {{"group", msg.targetId}, {"result", i18n_.tr(loc, "dismiss.leaving")}});
         return silent ? "" : i18n_.tr(loc, "dismiss.leaving");
     }
 
@@ -10041,6 +10191,13 @@ private:
         if (!legacy_conf::decode(raw, closed)) closed = json::parse(raw, nullptr, false);
         return closed.is_boolean() && !closed.get<bool>();
     }
+    /// 不放回牌堆跟着团务走；没有开团时跟着群，团暂时关闭时不可用。
+    bool sessionDecksOpen(const Message& msg) const {
+        return msg.type == MessageType::kGroup && gameConf_.set && (gGet(msg, "__name").empty() || gameActive(msg));
+    }
+    bool mayEditSessionDecks(const Message& msg) const {
+        return gGet(msg, "__name").empty() || gameIsGm(msg, msg.senderId) || senderIsGroupAdmin(msg) || isMaster(msg);
+    }
     bool saveSessionDecks(const Message& msg, const json& decks) {
         const auto text = decks.dump(), scope = gameScope(msg);
         if (gameConf_.setChecked) return gameConf_.setChecked(scope, "__decks", text);
@@ -10061,7 +10218,10 @@ private:
         }
         return session_deck::decode(raw, decks, error);
     }
-    std::optional<std::string> drawSessionDeck(const Message& msg, const std::string& name, Locale loc, int times = 1) {
+    std::optional<std::string> drawSessionDeck(const Message& msg, const std::string& name, Locale loc, int times = 1,
+                                               bool* notice = nullptr) {
+        // 牌堆已抽空、数据无效等提示不是抽到的牌，经 notice 告知调用方。
+        const auto report = [&](std::string text) { if (notice) *notice = true; return text; };
         std::vector<std::string> cards;
         bool literalCards = false;
         {
@@ -10069,23 +10229,23 @@ private:
             // Keep rendering/help expansion outside this lock to avoid VM/core
             // lock inversion and commit the draw before delivering its result.
             std::lock_guard<std::mutex> lock(gameSessionMutex());
-            if (!gameActive(msg) || !gameConf_.set) return std::nullopt;
+            if (!sessionDecksOpen(msg)) return std::nullopt;
             json decks; std::string error;
-            if (!sessionDecks(msg, decks, error)) return i18n_.tr(loc, "deck.session_invalid", {{"reason", error}});
+            if (!sessionDecks(msg, decks, error)) return report(i18n_.tr(loc, "deck.session_invalid", {{"reason", error}}));
             const auto key = session_deck::findName(decks, name);
             if (key.empty()) return std::nullopt;
             literalCards = decks[key].value("literal", false);
             static thread_local std::mt19937_64 random{std::random_device{}()};
-            for (int i = 0; i < (std::clamp)(times, 1, 10); ++i) {
+            for (int i = 0; i < times; ++i) {
                 const auto result = session_deck::draw(decks[key], random);
                 if (result.empty) {
-                    if (cards.empty()) return i18n_.tr(loc, "deck.session_exhausted", {{"name", key}});
+                    if (cards.empty()) return report(i18n_.tr(loc, "deck.session_exhausted", {{"name", key}}));
                     break;
                 }
-                if (!result.ok) return i18n_.tr(loc, "deck.session_invalid", {{"reason", result.error}});
+                if (!result.ok) return report(i18n_.tr(loc, "deck.session_invalid", {{"reason", result.error}}));
                 cards.push_back(result.text);
             }
-            if (!saveSessionDecks(msg, decks)) return i18n_.tr(loc, "deck.session_save_failed");
+            if (!saveSessionDecks(msg, decks)) return report(i18n_.tr(loc, "deck.session_save_failed"));
         }
         std::string text;
         for (const auto& card : cards) { if (!text.empty()) text += '\n'; text += literalCards ? card : deck_.expandText(card); }
@@ -10216,16 +10376,26 @@ private:
             std::string name = arg.empty() ? (msg.targetId + "-" + std::to_string((long long)std::time(nullptr) % 100000)) : arg;
             std::string code = newGameCode();
             std::string sessionId = msg.targetId + "-" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+            // 开团前在本群建立的牌堆带入新团。
+            const std::string decks = gameSessionId(msg).empty() && gGet(msg, "__name").empty() ? gGet(msg, "__decks") : std::string();
             if (!gameSessionId(msg).empty()) detachGameArea(msg); else clearGameScope(gameGroupScope(msg));
             attachGameArea(msg, sessionId);
             clearGameScope(gameSessionScope(sessionId));
+            if (!decks.empty()) gSet(msg, "__decks", decks);
             gSet(msg, "__name", name);
             gSet(msg, "__code", code);
             gSet(msg, "__gms", gListDump({uid}));   // 开团者即首任 GM（原版 newGame 由操作者主持）
             gSet(msg, "__areas", gListDump({msg.targetId}));
             gameIndexSet(code, sessionId);
+            // 原版：团名以规则名和「-」开头时（COC7-黑水镇），本团使用该规则。
+            std::string rule;
+            for (size_t dash = name.rfind('-'); dash != std::string::npos && dash > 0; dash = name.rfind('-', dash - 1))
+                if (const std::string prefix = name.substr(0, dash); rulePackByKey(prefix)) {
+                    rule = "\n" + tryHandleSet(loc, msg, "set " + prefix).value_or("");
+                    break;
+                }
             return i18n_.tr(loc, "game.new", {{"game_id", name}})
-                + "\n" + i18n_.tr(loc, "game.join_code", {{"code", code}});
+                + "\n" + i18n_.tr(loc, "game.join_code", {{"code", code}}) + rule;
         }
         if (lact == "open") {
             std::string sessionId = arg.empty() ? gameSessionId(msg) : gameIdByCode(arg);
@@ -11930,7 +12100,8 @@ private:
         } catch (...) {} return v;
     }
     // Scheme + shell-safety + SSRF host blocklist (localhost / LAN). No whitelist.
-    bool isHostSafe(const std::string& url) const {
+    // @p allowLocal: installed plugins may talk to services on this machine or LAN.
+    bool isHostSafe(const std::string& url, bool allowLocal = false) const {
         std::string lo = toLower(url);
         if (lo.rfind("http://", 0) != 0 && lo.rfind("https://", 0) != 0) return false;
         for (unsigned char c : url)
@@ -11977,6 +12148,7 @@ private:
         }
         while (!host.empty() && host.back() == '.') host.pop_back();
         if (host.empty()) return false;
+        if (allowLocal) return true;
 
         if (host == "localhost" ||
             (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0) ||
@@ -12167,10 +12339,10 @@ public:   // 以下方法供 main.cpp / api_service 调用（GLM 误插的 priva
                             const std::string& headerLines, const std::string& body, int& status,
                             bool openMode = false) {
         status = 0;
-        // openMode 对齐海豹 JS fetch 与旧 Dice! Lua http：默认允许公网 HTTP(S)，
-        // 但永远保留协议、SSRF 与 shell 字符防护。strict 时再叠加总开关/白名单。
+        // openMode 对齐海豹 JS fetch 与旧 Dice! Lua http：插件可以访问公网与本机、内网服务，
+        // 只检查协议与 shell 字符。strict 时改用总开关与白名单。
         if (openMode && !jsFetchStrictEnabled()) {
-            if (!isHostSafe(url)) return "";
+            if (!isHostSafe(url, true)) return "";
         } else {
             if (!apiEnabled() || !isApiUrlAllowed(url)) return "";
         }
@@ -12940,7 +13112,8 @@ private:
 
     std::string handleReply(Locale loc, const std::string& args, const Message& msg) {
         const std::string lower = toLower(trim(args));
-        if (lower != "on" && lower != "off") return i18n_.tr(loc, "reply.usage");
+        if (lower.empty()) return i18n_.tr(loc, "reply.usage");
+        if (lower != "on" && lower != "off") return handleReplyEdit(loc, msg, trim(args), false);
         if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "group.private");
         // Dice! allowed any trusted user or a room host to toggle custom replies.
         if (senderTrust(msg) <= 0 && !senderIsGroupAdmin(msg))
@@ -13137,7 +13310,8 @@ private:
         }
 
         // ".pc untag" / ".pc off"：解除本群当前绑定（不删卡）。
-        if (sub == "untag" || sub == "off" || sub == "unbind") {
+        // 原版 ".pc tag" 不带卡名时同样是解除绑定。
+        if (sub == "untag" || sub == "off" || sub == "unbind" || (sub == "tag" && name.empty())) {
             std::string b = cards_.boundCard(user, scope);
             if (b.empty()) return i18n_.tr(loc, "pc.no_bound");
             cards_.bindCard(user, scope, "");
@@ -13146,6 +13320,25 @@ private:
 
         if (sub == "new") {
             if (name.empty()) return i18n_.tr(loc, "pc.new_usage");
+            // 原版写法 `.pc new COC7:bg:希亚`：最后一段是卡名，前面的模板名逐个生成。
+            if (const size_t colon = name.rfind(':'); colon != std::string::npos) {
+                std::string presets;
+                std::istringstream parts(name.substr(0, colon));
+                bool known = true;
+                for (std::string part; std::getline(parts, part, ':');) {
+                    part = toLower(trim(part));
+                    if (part.empty() || part == "coc" || part == "coc7") continue;
+                    if (!cardPresets().count(part)) { known = false; break; }
+                    presets += (presets.empty() ? "" : ":") + part;
+                }
+                const std::string card = trim(name.substr(colon + 1));
+                if (known && !card.empty()) {
+                    if (!cards_.createCard(user, card)) return i18n_.tr(loc, "pc.new_exists", {{"name", card}});
+                    cards_.bindCard(user, scope, card);
+                    const std::string created = i18n_.tr(loc, "pc.new", {{"nick", nick}, {"name", card}});
+                    return presets.empty() ? created : created + "\n" + pcBuild(loc, msg, presets, false);
+                }
+            }
             if (!cards_.createCard(user, name))
                 return i18n_.tr(loc, "pc.new_exists", {{"name", name}});
             cards_.bindCard(user, scope, name);
@@ -13153,7 +13346,6 @@ private:
         }
 
         if (sub == "tag") {
-            if (name.empty()) return i18n_.tr(loc, "pc.tag_usage");
             if (!cards_.cardExists(user, name))
                 return i18n_.tr(loc, "pc.not_found", {{"name", name}});
             cards_.bindCard(user, scope, name);
@@ -13175,6 +13367,16 @@ private:
             return withOfficialCard(loc, msg, renderCard(loc, user, scope, nick, &msg));
         }
         if (sub == "stat") return handleHiy(loc, name, msg);
+        if (sub == "clr") {
+            const auto owned = cards_.listCards(user);
+            if (toLower(name) != "all") return i18n_.tr(loc, "pc.clear_confirm", {{"count", std::to_string(owned.size())}});
+            size_t removed = 0;
+            for (const auto& card : owned)
+                if (!cards_.cardLockedByName(user, card, "w") && cards_.deleteCard(user, card)) ++removed;
+            for (const auto& [group, card] : cards_.listBindings(user))
+                if (!cards_.cardExists(user, card)) cards_.bindCard(user, group, "");
+            return i18n_.tr(loc, "pc.cards_cleared", {{"nick", nick}, {"count", std::to_string(removed)}});
+        }
 
         if (sub == "cpy" || sub == "copy") {
             std::string destinationRaw, sourceRaw;
@@ -13228,6 +13430,12 @@ private:
             return tryHandleSet(loc, msg, setCmd).value_or(i18n_.tr(loc, "fun.set.usage"));
         }
         if (sub == "temp") {
+            if (const auto preset = cardPresets().find(toLower(name) == "coc7" || toLower(name) == "coc" ? "pc" : toLower(name));
+                !name.empty() && preset != cardPresets().end()) {
+                std::string items;
+                for (const auto& item : preset->second) items += (items.empty() ? "" : "\n") + item.attr + "=" + item.src;
+                return i18n_.tr(loc, "pc.template_items", {{"name", preset->first}, {"list", items}});
+            }
             std::string list;
             for (const auto& [preset, items] : cardPresets()) {
                 if (!list.empty()) list += "\n";
@@ -13451,7 +13659,7 @@ private:
             while (q <= p.size()) {
                 size_t c = p.find(':', q);
                 std::string s = toLower(trim(p.substr(q, c == std::string::npos ? std::string::npos : c - q)));
-                if (!s.empty()) parts.push_back(s);
+                if (!s.empty() && s != "coc7" && s != "coc") parts.push_back(s);   // 原版的模板类名
                 if (c == std::string::npos) break; q = c + 1;
             }
             if (parts.empty()) parts.push_back("pc");
@@ -13555,7 +13763,12 @@ private:
         auto [legacySub, legacyArg] = splitCommand(a);
         if (toLower(legacySub) == "set")
             return handleRuleSet(loc, legacyArg, msg);
-        if (ruleBooks_.empty()) return i18n_.tr(loc, "rule.no_books");
+        // 没有装规则书，或规则书里没有时，改查帮助文档里的规则词条。
+        const auto documented = [&](const std::string& item) -> std::optional<std::string> {
+            const auto entry = selectHelpExact(toLower(item), msg, loc);
+            return entry ? std::optional(renderSelectedHelp(*entry, msg, loc)) : std::nullopt;
+        };
+        if (ruleBooks_.empty()) return documented(a).value_or(i18n_.tr(loc, "rule.no_books"));
         // book:item 形式（支持全角冒号）。
         std::string book, item;
         size_t cpos = a.find(':');
@@ -13582,6 +13795,7 @@ private:
         for (auto& b : order)
             if (auto d = lookupRule(b, item))
                 return i18n_.tr(loc, "rule.result", {{"book", b}, {"item", item}, {"desc", *d}});
+        if (resolvedBook.empty()) if (auto text = documented(item)) return *text;
         return i18n_.tr(loc, "rule.not_found", {{"item", item}});
     }
     std::string handleRuleSet(Locale loc, const std::string& args, const Message& msg) {
@@ -13639,8 +13853,10 @@ private:
 
     std::optional<std::string> tryHandleDraw(Locale loc, const Message& msg, const std::string& cmd) {
         if (toLower(cmd).rfind("draw", 0) != 0) return std::nullopt;
-        const bool hidden = cmd.size() > 4 && (cmd[4] == 'h' || cmd[4] == 'H');
+        bool hidden = cmd.size() > 4 && (cmd[4] == 'h' || cmd[4] == 'H');
         std::string rest = trim(cmd.substr(hidden ? 5 : 4));
+        // `.draw _牌堆`：原版的另一种暗抽写法。
+        while (!rest.empty() && rest[0] == '_') { hidden = true; rest = trim(rest.substr(1)); }
         auto deliver = [&](const std::string& deckName, const std::string& value) {
             std::string out = i18n_.tr(loc, "deck.result",
                 {{"nick", displayName(msg)}, {"name", deckName}, {"res", value}});
@@ -13652,8 +13868,14 @@ private:
         int times = 1;
         { size_t i = 0; std::string num; while (i < rest.size() && std::isdigit((unsigned char)rest[i])) num += rest[i++];
           if (!num.empty()) { times = parseIntOr(num, 1); rest = trim(rest.substr(i)); } }
-        if (times < 1) times = 1; if (times > 10) times = 10;
         std::string name = trim(rest);
+        // `.draw 牌堆 3`：数量也可以写在后面。
+        if (const size_t space = name.find_last_of(' '); space != std::string::npos && isAllDigits(name.substr(space + 1))
+            && !hasDeck(msg, name)) {
+            times = parseIntOr(name.substr(space + 1), 1);
+            name = trim(name.substr(0, space));
+        }
+        times = (std::clamp)(times, 1, 50);
 
         // 内联随机：.draw 甲/乙/丙 → 直接随机选一（跑团临时随机，无需建堆）。
         if (name.find('/') != std::string::npos || name.find("\xef\xbc\x8f") != std::string::npos
@@ -13672,7 +13894,8 @@ private:
 
         // Explicit Session decks are a separate, depleting layer. Keep Next's
         // pre-existing group temp decks below this layer with replacement.
-        if (auto result = drawSessionDeck(msg, name, loc, times)) return deliver(name, *result);
+        bool deckNotice = false;
+        if (auto result = drawSessionDeck(msg, name, loc, times, &deckNotice)) return deckNotice ? *result : deliver(name, *result);
 
         // 本群临时牌堆优先于文件牌堆。
         if (msg.type != MessageType::kPrivate) {
@@ -13716,13 +13939,23 @@ private:
             }
         }
 
+        const auto cards = deck_.drawCards(name, times).value_or(std::vector<std::string>{});
         std::string res;
-        for (int i = 0; i < times; ++i) {
-            auto card = deck_.drawFromDeck(name);
-            if (i) res += "\n";
-            res += card.value_or("");
-        }
-        return deliver(name, res);
+        for (size_t i = 0; i < cards.size(); ++i) res += (i ? "\n" : "") + cards[i];
+        std::string out = deliver(name, res);
+        if (static_cast<int>(cards.size()) < times)
+            out += "\n" + i18n_.tr(loc, "deck.all_drawn", {{"name", name}, {"count", std::to_string(cards.size())}});
+        return out;
+    }
+
+    /// 有没有叫这个名字的牌堆：本团或本群的不放回牌堆、本群临时牌堆、文件牌堆。
+    bool hasDeck(const Message& msg, const std::string& name) {
+        if (deck_.has(name)) return true;
+        if (msg.type == MessageType::kPrivate) return false;
+        if (getTempDecks(msg).contains(name)) return true;
+        std::lock_guard<std::mutex> lock(gameSessionMutex());
+        json decks; std::string error;
+        return sessionDecksOpen(msg) && sessionDecks(msg, decks, error) && !session_deck::findName(decks, name).empty();
     }
 
     std::string handleSessionDeck(Locale loc, const Message& msg, const std::string& args) {
@@ -13737,9 +13970,8 @@ private:
         if (creating) {
             {
                 std::lock_guard<std::mutex> lock(gameSessionMutex());
-                if (!gameActive(msg)) return i18n_.tr(loc, "game.void_here", {{"nick", displayName(msg)}});
-                if (!gameIsGm(msg, msg.senderId) && !senderIsGroupAdmin(msg) && !isMaster(msg))
-                    return i18n_.tr(loc, "game.not_master", {{"nick", displayName(msg)}});
+                if (!sessionDecksOpen(msg)) return i18n_.tr(loc, "game.void_here", {{"nick", displayName(msg)}});
+                if (!mayEditSessionDecks(msg)) return i18n_.tr(loc, "game.not_master", {{"nick", displayName(msg)}});
             }
             auto parts = splitCommand(name); name = parts.first;
             if (name.empty() || name.size() > 256 || (parts.second.empty() && verb != "members")
@@ -13778,8 +14010,8 @@ private:
             if (!created.is_object()) return i18n_.tr(loc, "deck.session_invalid", {{"reason", error}});
         }
         std::lock_guard<std::mutex> lock(gameSessionMutex());
-        if (!gameActive(msg) || !gameConf_.set) return i18n_.tr(loc, "game.void_here", {{"nick", displayName(msg)}});
-        if (!listing && !gameIsGm(msg, msg.senderId) && !senderIsGroupAdmin(msg) && !isMaster(msg))
+        if (!sessionDecksOpen(msg)) return i18n_.tr(loc, "game.void_here", {{"nick", displayName(msg)}});
+        if (!listing && !mayEditSessionDecks(msg))
             return i18n_.tr(loc, "game.not_master", {{"nick", displayName(msg)}});
         if (verb == "clr" || verb == "clear") return i18n_.tr(loc,
             saveSessionDecks(msg, json::object()) ? "deck.session_cleared" : "deck.session_save_failed");
@@ -13794,6 +14026,7 @@ private:
                 if (!lines.empty()) lines += '\n';
                 lines += i18n_.tr(loc, "deck.session_state", {{"name", entry}, {"left", data["size"].dump()},
                     {"total", std::to_string(data["idxs"].size())}});
+                if (!name.empty()) if (const auto rest = session_deck::remaining(data); !rest.empty()) lines += "\n" + rest;
             }
             return lines;
         }
@@ -13811,11 +14044,47 @@ private:
         return i18n_.tr(loc, removing ? "deck.session_deleted" : creating ? "deck.session_created" : "deck.session_reset", {{"name", key}});
     }
 
+    /// 原版 `.deck` 的写法换成 `.deck session …`；不是原版写法时返回空。
+    ///   .deck new 名称=甲|乙 / .deck new 甲|乙（名称为 new）
+    ///   .deck set 名称=牌堆|群成员|range 1 10 / .deck set 群成员|range 1 10
+    ///   .deck show|reset|del 名称（已有的不放回牌堆）
+    std::string legacyDeckArguments(const Message& msg, const std::string& verb, const std::string& args) {
+        if (msg.type != MessageType::kGroup || args.empty()) return {};
+        const size_t equals = args.find('=');
+        const std::string name = trim(args.substr(0, equals));
+        const std::string source = equals == std::string::npos ? std::string() : trim(args.substr(equals + 1));
+        if (verb == "new") {
+            if (equals != std::string::npos)
+                return name.empty() || name.find(' ') != std::string::npos || source.empty() ? std::string() : "new " + name + " " + source;
+            const std::string first = splitCommand(args).first;
+            return first.find('|') != std::string::npos ? "new new " + args : std::string();
+        }
+        if (verb == "set") {
+            const std::string cited = equals == std::string::npos ? args : source;
+            const auto [word, tail] = splitCommand(cited);
+            const std::string key = toLower(word);
+            std::string target = equals == std::string::npos ? word : name;
+            if (target.empty() || target.find(' ') != std::string::npos) return {};
+            if (key == "range" && !tail.empty()) return "range " + target + " " + tail;
+            if ((key == "member" || key == "群成员" || key == "群成員") && tail.empty()) return "members " + target;
+            return equals == std::string::npos || cited.empty() ? std::string() : "from " + target + " " + cited;
+        }
+        if (verb == "show" || verb == "reset" || verb == "del") {
+            std::lock_guard<std::mutex> lock(gameSessionMutex());
+            json decks; std::string error;
+            if (sessionDecksOpen(msg) && sessionDecks(msg, decks, error) && !session_deck::findName(decks, args).empty())
+                return (verb == "show" ? "rest" : verb) + " " + args;
+        }
+        return {};
+    }
+
     std::optional<std::string> tryHandleDeck(Locale loc, const Message& msg, const std::string& cmd) {
         if (toLower(cmd).rfind("deck", 0) != 0) return std::nullopt;
         std::string rest = trim(cmd.substr(4)), restL = toLower(rest);
         const auto [namespaceWord, namespaceArgs] = splitCommand(rest);
         if (toLower(namespaceWord) == "session") return handleSessionDeck(loc, msg, namespaceArgs);
+        if (const std::string legacy = legacyDeckArguments(msg, toLower(namespaceWord), namespaceArgs); !legacy.empty())
+            return handleSessionDeck(loc, msg, legacy);
 
         // .deck set/default <name> — 设置/查看本群默认牌堆（牌堆Pro：设默认）
         if (restL.rfind("set", 0) == 0 || restL.rfind("default", 0) == 0) {
@@ -13837,6 +14106,10 @@ private:
             if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "deck.default_group_only");
             if (!senderIsGroupAdmin(msg)) return i18n_.tr(loc, "gate.no_perm");
             setGroupSetting(msg, "defaultDeck", "");
+            std::lock_guard<std::mutex> lock(gameSessionMutex());
+            json decks; std::string error;
+            if (sessionDecksOpen(msg) && sessionDecks(msg, decks, error) && !decks.empty() && saveSessionDecks(msg, json::object()))
+                return i18n_.tr(loc, "deck.default_cleared") + "\n" + i18n_.tr(loc, "deck.session_cleared");
             return i18n_.tr(loc, "deck.default_cleared");
         }
         // .deck new <名> 项1/项2/… — 任何人（含 KP，无需管理员）可建本群临时牌堆
@@ -13883,7 +14156,16 @@ private:
         }
         if (shown >= 40) list += " …";
         if (total == 0) return i18n_.tr(loc, "deck.empty");
-        return i18n_.tr(loc, "deck.list", {{"count", std::to_string(total)}, {"list", list}});
+        std::string own;   // 本团或本群的不放回牌堆列在最前
+        if (msg.type == MessageType::kGroup) {
+            std::lock_guard<std::mutex> lock(gameSessionMutex());
+            json decks; std::string error;
+            if (sessionDecksOpen(msg) && sessionDecks(msg, decks, error))
+                for (const auto& [name, data] : decks.items())
+                    own += i18n_.tr(loc, "deck.session_state", {{"name", name}, {"left", data["size"].dump()},
+                        {"total", std::to_string(data["idxs"].size())}}) + "\n";
+        }
+        return own + i18n_.tr(loc, "deck.list", {{"count", std::to_string(total)}, {"list", list}});
     }
 
     std::optional<std::string> tryHandleGacha(Locale loc, const Message& msg, const std::string& cmd) {
@@ -14024,6 +14306,16 @@ private:
                 st->insert(r);
             } else { auto r = rows.front(); r.value = value; st->update(r); }
         } catch (...) {}
+    }
+    /// `.nn clr`：清除在所有群和私聊中的称呼。
+    void clearAllNicknames(const std::string& user) {
+        auto* st = db_.getStorage();
+        if (!st) return;
+        try {
+            namespace orm = sqlite_orm;
+            st->remove_all<UserSettingRow>(orm::where(orm::c(&UserSettingRow::userId) == user
+                and orm::c(&UserSettingRow::key) == std::string("nick")));
+        } catch (...) { DICE_LOG_EXCEPTION("clearing nicknames"); }
     }
     void clearUserSetting(const Message& msg, const std::string& key) {
         auto* st = db_.getStorage();
@@ -14378,8 +14670,9 @@ private:
     std::optional<std::string> tryHandleInsane(Locale loc, const Message& msg, const std::string& cmd) {
         std::string lc = toLower(cmd);
         bool temp;
-        if (lc == "ti") temp = true;
-        else if (lc == "li") temp = false;
+        const std::string word = splitCommand(lc).first;   // 与原版一样不理会后面的文字
+        if (word == "ti") temp = true;
+        else if (word == "li") temp = false;
         else return std::nullopt;
         if (coc7rRule(msg, "sanity")) return temp ? coc7rStatus(loc,msg,coc7r::sanityState(coc7rState(msg)))
             : coc7rText(loc,"changed_help");
@@ -14568,9 +14861,13 @@ private:
         // The default card's key is empty; do not rewrite its global metadata
         // to set a local nickname. displayNameRaw ignores its legacy placeholder.
         std::string bound = cards_.boundCard(msg.senderId, cardScope(msg));
-        if (name.empty()) {
+        if (name.empty() || toLower(name) == "del") {
             clearUserSetting(msg, "nick");
             return i18n_.tr(loc, "fun.nn.clear", {{"old", oldName}});
+        }
+        if (toLower(name) == "clr") {
+            clearAllNicknames(msg.senderId);
+            return i18n_.tr(loc, "fun.nn.clear_all", {{"nick", displayName(msg)}});
         }
         if (name.size() > 50) return i18n_.tr(loc, "fun.nn.too_long");
         if (!bound.empty() && bound != name) cards_.renameCard(msg.senderId, bound, name);
@@ -14679,6 +14976,7 @@ private:
     std::unordered_map<std::string, IdentityBindPending> identityBindPending_;
     censor::Matcher sensitiveWordMatcher_;
     PersonaManager* personaMgr_ = nullptr;  // set via setPersonaManager()
+    ReplyManager* replyManager_ = nullptr;
     LuaTaskExistsFn luaTaskExists_;
     LuaTaskRunFn luaTaskRun_;
     ScheduledPluginCommandFn scheduledPluginCommand_;
@@ -14703,6 +15001,7 @@ private:
     TemplateDirectoryFn templateDirectory_;
     LegacyMessageStageFn legacyMessageStage_;
     LegacyLogEndFn legacyLogEndHook_;
+    LegacyEventHookFn legacyEventHook_;
     ScopedHelpFn legacyRuleHelp_;
     PluginListFn pluginProvider_;   // 
     PluginCommandClaimFn pluginCommandClaim_;

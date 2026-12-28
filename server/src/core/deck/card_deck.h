@@ -80,6 +80,9 @@ public:
 
     /// Draw one (fully expanded) card from the named deck. nullopt if no such deck.
     std::optional<std::string> drawFromDeck(const std::string& name);
+    /// Draw up to @p count different cards, like taking them from one shuffled
+    /// deck: a `::N::card` can come up N times. Shorter when the deck runs out.
+    std::optional<std::vector<std::string>> drawCards(const std::string& name, int count);
 
     // One authored reply shares depletion state across its legacy references.
     // Keeping the context local prevents state leaking between users/messages.
@@ -103,7 +106,10 @@ private:
     std::string drawCard(Deck& deck, bool back, ReferenceContext& context, unsigned depth);
     /// Draw from a deck that is not depleted (put-back draws, one-off draws).
     std::string drawShared(const Deck& deck, ReferenceContext& context, unsigned depth);
-    bool pickCard(const Deck& deck, size_t& idx, long long& weight);
+    /// Weight and start of the card text; `::[1d4]::card` rolls its weight.
+    struct Weight { long long count = 1; size_t text = 0; };
+    Weight cardWeight(const std::string& card, ReferenceContext& context, unsigned depth);
+    bool pickCard(const Deck& deck, size_t& idx, Weight& weight, ReferenceContext& context, unsigned depth);
 
     // Copy-on-write snapshots keep an entire render on one catalogue version,
     // without holding a deck mutex across host callbacks or template expansion.

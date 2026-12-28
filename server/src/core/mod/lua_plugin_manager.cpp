@@ -1210,14 +1210,25 @@ static int l_audit(lua_State* L) {
     }
     return 0;
 }
-// sendMsg(text, groupId, userId)：插件主动发消息（经注入的 sender 路由适配器）。
+// sendMsg(text|table, groupId, userId)：插件主动发消息（经注入的 sender 路由适配器）。
+// 表形式 {fwdMsg=,gid=,uid=}；与原版一致，gid 为 0 或空时私聊 uid，uid 为 0 视为空。
 static int l_sendMsg(lua_State* L) {
     OutboundScope newOutput(nullptr);
     auto* m = mgrOf(L);
-    std::string text = dnx_normalizeLuaText(argStr(L, 1));
-    std::string gid = dnx_normalizeLuaText(argStr(L, 2));
-    std::string uid = dnx_normalizeLuaText(argStr(L, 3));
-    if (m && m->hasSender() && !text.empty()) {
+    std::string text, gid, uid;
+    if (lua_istable(L, 1)) {
+        lua_getfield(L, 1, "fwdMsg"); text = argStr(L, -1); lua_pop(L, 1);
+        lua_getfield(L, 1, "gid");    gid  = argStr(L, -1); lua_pop(L, 1);
+        lua_getfield(L, 1, "uid");    uid  = argStr(L, -1); lua_pop(L, 1);
+    } else {
+        text = argStr(L, 1); gid = argStr(L, 2); uid = argStr(L, 3);
+    }
+    text = dnx_normalizeLuaText(text);
+    gid = dnx_normalizeLuaText(gid);
+    uid = dnx_normalizeLuaText(uid);
+    if (gid == "0") gid.clear();
+    if (uid == "0") uid.clear();
+    if (m && m->hasSender() && !text.empty() && !(gid.empty() && uid.empty())) {
         luaAudit(luaAuditMod(m), "sendMsg", "gid=" + gid + " uid=" + uid + " len=" + std::to_string(text.size()));
         try { m->send(text, gid, uid); }
         catch (const std::exception& e) { DICE_LOG_ERROR("[lua] sendMsg host callback failed: {}", e.what()); }
@@ -2789,9 +2800,10 @@ void LuaPluginManager::loadModReplies(LuaMod& mod) {
                         }
                     } else if (kind == "hook") {
                         static const std::set<std::string> allowed = {"startup", "dayend", "daynew", "message", "friendrequest", "friendadd",
-                            "grouprequest", "groupadd", "groupwelcome", "groupdecrease", "grouprecall", "groupupload", "poke", "logend"};
+                            "grouprequest", "groupadd", "groupwelcome", "groupdecrease", "grouprecall", "groupupload", "poke", "logend",
+                            "groupkicked", "groupbanned", "groupauthorize", "wordcensored", "whisperignored"};
                         if (!value.is_string() || !allowed.count(legacy_mod::lower(value.get<std::string>())))
-                            error = "不支持或不安全的 hook（不覆盖授权、敏感词或黑名单处理）";
+                            error = "不支持的 hook";
                         else event.hooks.push_back(legacy_mod::lower(value.get<std::string>()));
                     } else error = "不支持的 trigger." + kind;
                 }

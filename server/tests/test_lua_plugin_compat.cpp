@@ -556,7 +556,7 @@ limit.unknown = true
 echo = "must not run without its condition"
 )TOML");
     writeText(mod / "event" / "mixed.lua", R"LUA(
-event = { mixed = { trigger = { cycle = 10, hook = "WordCensored" }, action = { lua = "never" } } }
+event = { mixed = { trigger = { cycle = 10, hook = "BlackInfoWarned" }, action = { lua = "never" } } }
 )LUA");
     LuaPluginManager manager;
     ASSERT_TRUE(manager.init());
@@ -567,6 +567,37 @@ event = { mixed = { trigger = { cycle = 10, hook = "WordCensored" }, action = { 
     ASSERT_EQ(mods[0].compatibilityWarnings.size(), size_t(3));
     ASSERT_FALSE(manager.dispatch("legacyjs", "u", "g", "n", "", false).matched);
     ASSERT_FALSE(manager.dispatch("unsafe", "u", "g", "n", "", false).matched);
+}
+
+TEST(LuaPluginCompat, OriginalEventsReachTheirHooks) {
+    TempWorkspace workspace("dice_next_lua_original_events_");
+    const auto mod = workspace.root() / "data" / "mod" / "events";
+    fs::create_directories(mod / "event");
+    writeText(mod / "descriptor.json", R"({"title":"events"})");
+    writeText(mod / "event" / "events.lua", R"LUA(
+event = {}
+for _, hook in ipairs({ "GroupKicked", "GroupBanned", "GroupAuthorize", "WordCensored", "WhisperIgnored" }) do
+    event[hook] = { trigger = { hook = hook }, action = { lua = [[
+        msg.blocked = true
+        msg.seen = msg.hook .. ":" .. tostring(msg.danger or msg.aimGroup or "")
+        if msg.hook == "WordCensored" then msg["break"] = true end
+        msg.msg_reply = "handled " .. msg.hook
+    ]] } }
+end
+)LUA");
+    LuaPluginManager manager;
+    ASSERT_TRUE(manager.init());
+    ASSERT_EQ(manager.loadDir((workspace.root() / "data" / "mod").string()), 1);
+    ASSERT_EQ(manager.mods()[0].events, 5);
+    ASSERT_TRUE(manager.mods()[0].compatibilityWarnings.empty());
+    for (const char* hook : {"GroupKicked", "GroupBanned", "GroupAuthorize", "WordCensored", "WhisperIgnored"}) {
+        json context = {{"uid", "10001"}, {"gid", "20001"}, {"danger", 4}};
+        ASSERT_TRUE(manager.hasHook(hook));
+        ASSERT_TRUE(manager.dispatchHook(hook, context));
+        ASSERT_EQ(context.value("seen", ""), std::string(hook) + ":4");
+        ASSERT_EQ(context.value("break", false), std::string(hook) == "WordCensored");
+        ASSERT_EQ(context.value("msg_reply", ""), std::string("handled ") + hook);
+    }
 }
 
 TEST(LuaPluginCompat, TomlLiteralStringsKeepHashesCommasAndRegexBackslashes) {
@@ -1837,6 +1868,28 @@ event.notice={uid="default-user",gid="default-group",platform="default-platform"
     manager.dispatchHook("FriendAdd", context);
     ASSERT_EQ(gates.back(), std::string("native-p:native-a:native-group"));
     ASSERT_EQ(sent.back(), std::string("native-p:native-a:native-group:native-user:notice"));
+}
+
+TEST(LuaPluginCompat, SendMsgTreatsGroupZeroAsAPrivateChat) {
+    TempWorkspace workspace("dice_mod_send_zero_");
+    const auto mod = workspace.root() / "data/mod/zero"; fs::create_directories(mod / "event");
+    writeText(mod / "event/events.lua", R"LUA(
+event.notice={trigger={hook="FriendAdd"},action={lua=function()
+ sendMsg("private",0,1) sendMsg("group",2,0) sendMsg("nobody",0,0)
+ sendMsg({fwdMsg="table",gid=0,uid=3}) sendMsg({fwdMsg="both",gid=4,uid=5})
+end}}
+)LUA");
+    LuaPluginManager manager; ASSERT_TRUE(manager.init());
+    std::vector<std::string> sent;
+    manager.setScopedSender([&](const auto&, const auto&, const auto& text, const auto& g, const auto& u) {
+        sent.push_back(text + ":" + g + ":" + u);
+    });
+    ASSERT_EQ(manager.loadDir("data/mod"), 1);
+    nlohmann::json context = {{"uid","9"},{"platform","p"},{"adapterId","a"}};
+    manager.dispatchHook("FriendAdd", context);
+    ASSERT_EQ(sent.size(), size_t(4));
+    ASSERT_EQ(sent[0], std::string("private::1")); ASSERT_EQ(sent[1], std::string("group:2:"));
+    ASSERT_EQ(sent[2], std::string("table::3")); ASSERT_EQ(sent[3], std::string("both:4:5"));
 }
 
 TEST(LuaPluginCompat, TextTapesCannotReuseAReplyToBypassTheGroupGate) {

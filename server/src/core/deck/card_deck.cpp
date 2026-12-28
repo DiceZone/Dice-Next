@@ -240,6 +240,17 @@ std::optional<std::string> CardDeck::drawFromDeck(const std::string& name) {
     return safe_template::materialize(text, {}, context.budget);
 }
 
+std::optional<std::vector<std::string>> CardDeck::drawCards(const std::string& name, int count) {
+    auto cards = entries(name);
+    if (!cards) return std::nullopt;
+    std::vector<std::string> drawn;
+    while (count-- > 0 && !cards->empty()) {
+        ReferenceContext context; prepare(context);
+        drawn.push_back(safe_template::materialize(drawCard(*cards, false, context, 0), {}, context.budget));
+    }
+    return drawn;
+}
+
 std::string CardDeck::expandReference(const std::string& token, ReferenceContext& context) {
     prepare(context);
     return safe_template::materialize(expand("{" + token + "}", context, 0), {}, context.budget);
@@ -258,27 +269,27 @@ std::string CardDeck::expandText(const std::string& text) {
     return safe_template::materialize(expand(text, context, 0), {}, context.budget);
 }
 
-// "::N::card" → weight N and the offset of the card text; otherwise weight 1, whole text.
-static std::pair<long long, size_t> cardWeight(const std::string& s) {
-    if (s.rfind("::", 0) == 0) {
-        size_t r = s.find("::", 2);
-        if (r != std::string::npos) {
-            try { long long n = std::stoll(s.substr(2, r - 2)); if (n > 0) return {n, r + 2}; }
-            catch (...) {}
-        }
-    }
-    return {1, 0};
+CardDeck::Weight CardDeck::cardWeight(const std::string& card, ReferenceContext& context, unsigned depth) {
+    const size_t close = card.starts_with("::") ? card.find("::", 2) : std::string::npos;
+    if (close == std::string::npos) return {};
+    std::string number = card.substr(2, close - 2);
+    if (number.find_first_of("[{") != std::string::npos) number = safe_template::materialize(expand(number, context, depth + 1), {}, context.budget);
+    try { if (const long long n = std::stoll(number); n > 0) return {n, close + 2}; }
+    catch (...) {}
+    return {};
 }
 
-// Weighted pick without copying card text: only the prefix sums are built.
-bool CardDeck::pickCard(const Deck& deck, size_t& idx, long long& weight) {
+bool CardDeck::pickCard(const Deck& deck, size_t& idx, Weight& weight, ReferenceContext& context, unsigned depth) {
+    std::vector<Weight> weights;
     std::vector<long long> cumulative;
+    weights.reserve(deck.size());
     cumulative.reserve(deck.size());
     long long total = 0;
-    for (const auto& s : deck) {
-        const long long w = cardWeight(s).first;
-        if (w > (std::numeric_limits<long long>::max)() - total) return false;
-        total += w;
+    for (const auto& card : deck) {
+        weights.push_back(cardWeight(card, context, depth));
+        const long long count = weights.back().count;
+        if (count > (std::numeric_limits<long long>::max)() - total) return false;
+        total += count;
         cumulative.push_back(total);
     }
     if (total <= 0) return false;
@@ -288,25 +299,25 @@ bool CardDeck::pickCard(const Deck& deck, size_t& idx, long long& weight) {
     idx = static_cast<size_t>(
         std::upper_bound(cumulative.begin(), cumulative.end(), roll) - cumulative.begin());
     if (idx >= deck.size()) idx = deck.size() - 1;
-    weight = cardWeight(deck[idx]).first;
+    weight = weights[idx];
     return true;
 }
 
 std::string CardDeck::drawShared(const Deck& deck, ReferenceContext& context, unsigned depth) {
     if (deck.empty() || depth >= 32 || !context.budget.nodes || !context.budget.bytes) return "";
-    size_t idx = 0; long long weight = 0;
-    if (!pickCard(deck, idx, weight)) return "";
-    return expand(deck[idx].substr(cardWeight(deck[idx]).second), context, depth + 1);
+    size_t idx = 0; Weight weight;
+    if (!pickCard(deck, idx, weight, context, depth)) return "";
+    return expand(deck[idx].substr(weight.text), context, depth + 1);
 }
 
 std::string CardDeck::drawCard(Deck& deck, bool back, ReferenceContext& context, unsigned depth) {
     if (back) return drawShared(deck, context, depth);
     if (deck.empty() || depth >= 32 || !context.budget.nodes || !context.budget.bytes) return "";
-    size_t idx = 0; long long weight = 0;
-    if (!pickCard(deck, idx, weight)) return "";
-    std::string chosen = deck[idx].substr(cardWeight(deck[idx]).second);
-    if (weight <= 1) deck.erase(deck.begin() + idx);
-    else deck[idx] = "::" + std::to_string(weight - 1) + "::" + chosen;
+    size_t idx = 0; Weight weight;
+    if (!pickCard(deck, idx, weight, context, depth)) return "";
+    std::string chosen = deck[idx].substr(weight.text);
+    if (weight.count <= 1) deck.erase(deck.begin() + idx);
+    else deck[idx] = "::" + std::to_string(weight.count - 1) + "::" + chosen;
     return expand(chosen, context, depth + 1);
 }
 

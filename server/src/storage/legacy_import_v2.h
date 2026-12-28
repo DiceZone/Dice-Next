@@ -1145,6 +1145,7 @@ inline int importMasters(ConfigManager& cfg, const fs::path& confDir,
     mapInt("InactiveGroupLine", "dice/group_record_days", 0, 3650);
     mapInt("GroupClearLimit", "dice/group_clear_limit", 0, 10000);
     mapInt("GroupInvalidSize", "dice/max_group_size", 0, 1000000);
+    mapInt("DefaultCOCRoomRule", "dice/default_coc_rule", 0, 7);
     if (auto allow = get("AllowStranger"); allow) {
         const std::string policy = *allow <= 0 ? "whitelist" : *allow == 1 ? "group_used" : "nonblacklist";
         if (maySet("events/friend_policy")) { cfg.set<std::string>("events/friend_policy", policy); ++settings; }

@@ -463,7 +463,8 @@
     "nn": {
       "set": "Renamed \"{old}\" to \"{new}\"",
       "clear": "Cleared the nickname for \"{old}\"",
-      "too_long": "Nickname too long (max 50 bytes)"
+      "too_long": "Nickname too long (max 50 bytes)",
+      "clear_all": "Cleared every nickname of {nick} in groups and private chats"
     },
     "set": {
       "done": "Set {nick}'s default die to D{default}",
@@ -490,31 +491,31 @@
     "ambiguous": "\"{topic}\" matches several help topics: {list}. Please be more specific.",
     "topic": {
       "rdx": "Double-Cross .rdx\n.rdx <count>c<crit>[±final modifier] // legacy Dice compatibility alias, identical to .dx, e.g. .rdx 5c10+3",
-      "r": "Roll .r\n.r [expr] [reason] // roll dice, e.g. .r3d6+2 attack\n.rh [expr] [reason] // hidden roll, the result is DM'd to you\nN#<expr> // repeat the roll N times\nA non-ASCII default-die reason may be attached without a space, e.g. .rd测试.",
+      "r": "Roll .r\n.r [expr] [reason] // roll dice, e.g. .r3d6+2 attack\n.rh [expr] [reason] // hidden roll, the result is DM'd to you\n.r <weapon> // Roll the damage of a weapon, e.g. .r 沙漠之鹰; expressions saved with .st &name=expression come first\nN#<expr> // repeat the roll N times\nA non-ASCII default-die reason may be attached without a space, e.g. .rd测试.",
       "rh": "Hidden .rh\n.rh [expr] [reason] // hidden roll; the result is DM'd to you and the group only sees \"<name> made a hidden roll\"\n.rah <skill> [rate] // hidden check, also DM'd, e.g. .rah Spot 60\n.rch <skill> [rate] // same\nHouse rules (.setcoc) and bonus/penalty dice still apply; nobody else sees the numbers.",
-      "ra": "Check .ra\n.ra <skill|attr> [rate] [reason] // COC check; reads the card if rate omitted\n.ra(<outcome>)<rate> // preview the text for a specific result level, e.g. .ra(1)1, .ra(100)1\ne.g. .ra spot / .ra str60.\n.ra spot-20 / .ra spot+20 // apply a temporary modifier to the current card value; a skill of 50 checks against 30 or 70 without changing the card\n.ra str+20-30 / .ra (str+dex)/2 / .ra spot+1d10 // + - * /, % remainder, ^ power, parentheses, dice, attribute names and functions such as sqrt or max; the result rounds down\nBy default and in CoC7/CoC7R, .rc uses D100 like .ra. In DND, .rc uses D20; ability scores are converted to modifiers before adjustments.\nSelect CoC with .pc type coc7 / .pc type coc7r or .setcoc; use .setdnd on for DND.",
+      "ra": "Check .ra\n.ra <skill|attr> [rate] [reason] // COC check; reads the card if rate omitted\n.ra <简单|困难|极难><skill> // Choose the difficulty, e.g. .ra 困难侦查; 简单 doubles the success rate\n.ra 自动成功<skill> // Count a failure as a success; fumbles stay\n.ra <card>:<skill> // Check with another of your character cards\n.ra_<skill> // Hidden check, same as .rah\n.ra(<outcome>)<rate> // preview the text for a specific result level, e.g. .ra(1)1, .ra(100)1\ne.g. .ra spot / .ra str60.\n.ra spot-20 / .ra spot+20 // apply a temporary modifier to the current card value; a skill of 50 checks against 30 or 70 without changing the card\n.ra str+20-30 / .ra (str+dex)/2 / .ra spot+1d10 // + - * /, % remainder, ^ power, parentheses, dice, attribute names and functions such as sqrt or max; the result rounds down\nBy default and in CoC7/CoC7R, .rc uses D100 like .ra. In DND, .rc uses D20; ability scores are converted to modifiers before adjustments.\nSelect CoC with .pc type coc7 / .pc type coc7r or .setcoc; use .setdnd on for DND.",
       "rx": "Psychology .rx\n.rx @investigator [rate] // hidden Psychology roll for Keepers; the detailed result with success level is DM'd to you\nReads the target card's Psychology if rate omitted, default 10. The group only sees a non-spoiler receipt.",
       "rb": "Bonus/penalty .rb\n.rb [N] [check] // bonus dice, keep the low tens, e.g. .rb spot\n.rp [N] [check] // penalty dice, keep the high tens, e.g. .rp2 60",
       "sc": "Sanity .sc\n.sc <success>/<fail> [san] // sanity check; auto-deducts SAN and saves to the card, e.g. .sc 1/1d6\nCoC7: losing at least 5 SAN at once rolls recorded INT; success causes temporary insanity for 1D10 hours. Missing INT requires a manual roll. Zero SAN means permanent insanity. Explicit SAN is calculation-only: no card writes or borrowed INT.\n.sc day // Start a game day at current SAN; track this card’s .sc losses in this conversation; one fifth of starting SAN causes indefinite insanity\n.sc show // View tracking; .sc day off // Stop tracking\nNo real-midnight reset. Manual .st edits do not count. Resetting does not cure insanity. coc7r retains its separate revised rules.",
-      "st": "Attributes .st\n.st <attr><value> // set or modify attributes, e.g. .st str50 dex60\n.st <attr>±<value> // adjust an attribute; dice allowed, e.g. hp-2, san+1d3\n.st show // view the current card\n.st clr // clear the card\n.st del <attr> // delete one attribute\nDND coins support pp/gp/ep/sp/cp and make change automatically when spending.",
-      "pc": "Multi-card .pc\n.pc new <name> // create a character card\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
+      "st": "Attributes .st\n.st <attr><value> // set or modify attributes, e.g. .st str50 dex60\n.st <attr>±<value> // adjust an attribute; dice allowed, e.g. hp-2, san+1d3\n.st show // view the current card\n.st show <card>:<attribute> // Look at another of your cards\n.st <card>::<attribute><value> // Save to a named card, creating it if needed\n.st clr // clear the card\n.st del <attr> // delete one attribute\nDND coins support pp/gp/ep/sp/cp and make change automatically when spending.",
+      "pc": "Multi-card .pc\n.pc new <name> // create a character card\n.pc new <preset>:<name> // Create a card and fill it from presets, e.g. .pc new pc:bg:Shia\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc clr // Delete all of your cards after a confirmation\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc temp [preset] // List the presets or show one\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
       "bind": "Cross-platform identity binding .bind\n.bind qq <real-QQ> // QQ Official / Discord / KOOK private: OAuth with a verified key, otherwise automatic email\n.bind confirm // OAuth: approve on the website, then confirm in the original private conversation\n.bind confirm <8-digit-code> // Email: submit the code in the original private conversation, no repeated QQ\n.bind qq <real-QQ> email // Explicitly choose/switch to email; owner must enable SMTP\n.bind qq QQ-Official-<bot-ID>:<OpenID> // Reverse-bind an official user from OneBot / Milky\n.bind qqgroup QQ-Official-<bot-ID>:<group-OpenID> // Group owner/admin in the target OneBot / Milky group\n.bind discord <user-ID> / .bind kook <user-ID> // Reverse-bind from OneBot / Milky\n.info [qq|qqgroup] // Current identity and endpoints; target account must have messaged the bot\nLegacy .bind email <QQ> and .bind qq <QQ> <code> remain compatibility aliases. Avatar verification is disabled.\n.cloud auth [write] / .cloud confirm // Separate cloud-card authorization; not required for binding.",
       "info": "Window info .info\n.info // show the type, identifier, working number and linked endpoints of this window\n.info qq // look it up as a private-chat user\n.info qqgroup // look it up as a group\nA working number shown as a virtual number means no real QQ is linked yet; use .bind to link one.",
       "cloud": "Cloud services .cloud (private chat only)\n.cloud auth [write] // request account authorization; read-only unless write is given\n.cloud confirm // confirm here after approving with the code on the web page\n.cloud status // show the current authorization state\n.cloud logout // clear the authorization stored on this machine\n.cloud list // list your cloud cards\n.cloud pull <cloud card ID> [local name] // pull a cloud card to this machine\n.cloud push <local card> // upload a local card for the first time\n.cloud sync <local card> // submit against the revision last synchronized\nOne authorization covers both: cloud cards and the real-QQ check share the same token. Nothing synchronizes on its own.",
       "npc": "NPC .npc\n.npc new <name> // create a group-shared character card\n.npc list // list NPCs\n.npc <name> st <attr><value> // set attributes, e.g. .npc Bob st str50\n.npc <name> ra <skill> // roll as that NPC\n.npc show <name> // view that NPC\n.npc del <name> // delete that NPC\n.npc clr <name> // clear that NPC's attributes",
       "coc": "Chargen .coc\n.coc [count] // generate COC7 investigator stats",
       "dnd": "Chargen .dnd\n.dnd [count] // generate DND stats, 4d6 keep highest 3",
-      "deck": "Decks .deck\n.deck // list available decks\n.draw <deck> // draw one card\n.deck session help // manage Session decks without replacement\n.gacha // pull",
+      "deck": "Decks .deck\n.deck // list available decks\n.draw <deck> [count] // Draw cards; cards drawn together are all different\n.draw _<deck> // Draw in secret; the result is sent privately\n.deck new <name>=<a>|<b>|<c> // Create a deck for this group that is not replenished; ::copies::card is allowed\n.deck set <name>=<deck|member|range 1 10> // Create it from a deck, the group members or a number range\n.deck show <name> // Show the remaining cards\n.deck reset <name> // Put every card back\n.deck del <name> // Delete it\n.deck session help // manage Session decks without replacement\n.gacha // pull",
       "jrrp": "Luck .jrrp\n.jrrp // luck of the day, fixed per person per day",
       "bot": "Bot control .bot\n.bot // Version, expression modes and owner message\n.bot on / off // Enable/disable ordinary group responses; group administration required\n.bot log|reply|roll|plugin on|off // Control logs, custom replies, rolls or plugins separately\n.bot text plain|markdown|default // Reply format for this group/private conversation; default removes the override\nOrdinary off does not disable independent .log recording/control. .bot, .dismiss and authorized .master operations remain available. The owner controls whether an explicit mention can wake the bot.\nHard locks, blacklists and action permissions still apply.",
-      "group": "Group settings .group\n.group [group ID] <state|info> // show this group's state or info\n.group [group ID] +<term> // turn a term on, e.g. +禁用回复\n.group [group ID] -<term> // turn a term off, e.g. -禁用help\n.group [group ID] clr // clear this group's settings\n.group all +<term> // apply to every group; owner or trust>=5, current bot account only\n.group all -<term> // same conditions, turning the term off",
+      "group": "Group settings .group\n.group [group] state/info // Show group status or information\n.group [group] +<term> -<term> // Turn group settings on or off, e.g. +禁用回复 -禁用help\n.group [group] clr // Clear this group's settings\n.group [group] ban <@member> <minutes|dice> // Mute a member; 0 lifts it\n.group [group] kick <@member> [more] // Remove members\n.group [group] card <@member> [name] // Change a group nickname; omit the name to clear it\n.group [group] title <@member> [title] // Change a title; the bot must own the group\n.group [group] pause // Mute the whole group\n.group [group] restart // Lift the group mute\n.group all +<term> -<term> // Change every group; owner or trust ≥5\nMember management needs a group owner, administrator or trust ≥4, and the bot must be an administrator.",
       "ob": "Observers .ob\n.ob // show this help\n.ob join // join as an observer\n.ob list // list observers\n.ob exit // stop observing\n.ob on // allow observing here; group admin only\n.ob off // disallow observing here; group admin only\n.ob clr // clear the observer list; group admin or this session's GM",
       "feedback": ".fb text — bot owner\n.fb dev text — developers, after confirmation\nDM .fb list or .fb ID for details\n.fb reply ID text — reply\n.fb close ID — close\nAlias .feedback. Never include secrets.",
-      "send": "Message .send\n.send <message> // forward a message to the Master\n.send group <group id> <msg> // Master sends to a group\n.send user <user id> <msg> // Master sends to a user",
+      "send": "Message .send\n.send <message> // forward a message to the Master\n.send group <group id> <msg> // Master sends to a group\n.send user <user id> <msg> // Master sends to a user\n.send <me|this> <message> // Send to yourself or the current chat",
       "log": "Session log .log\n.log live [name] // start a live cloud log and get its viewer URL (BDC key required)\n.log fork <viewer URL> [new name] // copy the history to a new link; also accepts CODE#PASSWORD or CODE PASSWORD\n.log new [name] // create a log and start recording\n.log on // resume recording\n.log off // pause recording\n.log end // finish and upload; sends a link and a group file\n.log halt // finish without uploading\n.log list // list logs\n.log get [name] // upload again and get the link\n.log del <name> // delete a log\n.log stat [name] [--all] // show check statistics, --all for the whole party\n.log export [name] // send the group file only, no upload\n.log type <txt|html> // set the group file format; group admin only\n.log <time|timer> // timing\n.log masterget <group> [name] // owner only; fetch a link across groups",
-      "nn": "Nickname .nn\n.nn <name> // set your display name in the bot\n.nn // clear it",
+      "nn": "Nickname .nn\n.nn <name> // set your display name in the bot\n.nn // clear it\n.nn clr // Clear your nicknames everywhere",
       "set": "Default die and rule system .set\n.set <1-9999> // Personal default die sides for .r without an expression\n.set // Remove personal override (normally D100; a group rule pack may supply a group default)\n.set list / show // Available enabled packs and current group rule\n.set <key> // Group administrators select a pack, e.g. coc7 or coc7r; see list for available keys\nSelecting a pack updates the group default die. Personal overrides still take precedence; existing character cards are not rewritten.\nUse .setcoc for COC critical/fumble rules; see .help setcoc.",
-      "ww": "Dice pool .ww\n.ww <N> [success line] // WOD adding dice pool, legacy form, e.g. .ww 5 or .ww 5 7\n.ww <N>a<add line>c<success line>[+extra successes] // extended form, e.g. .ww 10a8c7+2\nAdd line defaults to 10, success line to 8. Successful dice use circled numerals and every round is shown.",
+      "ww": "Dice pool .ww\n.ww <N> [success line] // WOD adding dice pool, legacy form, e.g. .ww 5 or .ww 5 7\n.ww <N>a<add line>c<success line>[+extra successes] // extended form, e.g. .ww 10a8c7+2\n.ww <attribute>[+attribute][a<add line>] // Take the pool size from the character card, e.g. .ww 力量+格斗a9\nAdd line defaults to 10, success line to 8. Successful dice use circled numerals and every round is shown.",
       "dx": "Double-Cross .dx\n.dx <count>c<crit>[±final modifier] // a d10 reaching the crit value explodes, e.g. .dx 5c10+3\n.dx <count> <crit> // same, written as separate arguments\n.rdx // legacy alias, identical to .dx\nThe modifier is applied once to the final tally. A DX-specific exploding check, not a plain roll.",
       "rav": "Opposed .rav\n.rav <A> <B> // opposed check; both roll d100, compare success level first, then the roll on a tie\n.rav <skill> @someone // oppose the @'d player\ne.g. .rav fighting 60 / .rav spot @someone.",
       "ba": "BRP check .ba\n.ba <skill|attr> [rate] [reason] // roll-under d100 check; reads the card if rate omitted\n.ba <skill> @someone // roll on their behalf\nLevels: critical ≤ skill/20, special ≤ skill/5, success ≤ skill, failure > skill, fumble 100 or 99 on a failure.\nSupports N# multi-roll. e.g. .ba spot / .ba fighting60.",
@@ -533,7 +534,7 @@
       "sn": "Status card .sn\n.sn // Use your saved format, or the group default if none is set\n.sn hp mp san // Show these attributes in order, omitting missing values\n.sn {nick} SAN{san} // Personal status content\n.sn auto [on|off] // Sync cards when attributes change; official QQ replies always use current values\n.sn off // Disable your status card\nOfficial QQ cannot edit real group cards, so status is shown above replies. Owners can choose colored text (with a selectable color), quote, plain text, custom format or hide it under Basic settings → Replies and display → Official QQ SN status line. Hiding it retains player settings.\nOther supported platforms update group cards; .setsn sets group attributes.\n[[bar:HP|{hp}|{hpmax}]] is a separate status-bar component for reply templates.\nOff by default. Enable to sync group cards after .st attribute changes for players without a personal preference. Personal .sn auto on/off takes priority.",
       "ri": "Initiative .ri\n.ri [±mod] [name] // roll d20+mod and join the initiative list\n.init // show the initiative order\n.init clr // clear the list\n.init del <name> // remove an entry",
       "welcome": "Welcome message .welcome\n.welcome <text> // set the join welcome; {at} is supported\n.welcome show // view the current welcome\n.welcome off // turn it off",
-      "dismiss": "Leave .dismiss\n.dismiss // make the bot leave this group; requires group admin or master",
+      "dismiss": "Leave .dismiss\n.dismiss // make the bot leave this group; requires group admin or master\n.dismiss <bot account or last four digits> // Choose which bot leaves when there are several\n.dismiss <group> // In private chat, make the bot leave that group",
       "rules": "Rules .rules\n.rules <term> // look the term up in the group's default rule book\n.rules <book>:<term> // look it up in a specific book, e.g. .rules coc:fumble\n.ruleset <book> // set the group's default rule book",
       "plugin": "Plugins .plugin\n.plugin list // list plugins and their per-group state\n.plugin on <name> // enable one plugin in this group\n.plugin off <name> // disable one plugin in this group\n.plugin all <on|off> // toggle them all\nGroup owners and admins only.",
       "game": "Game table .game\n.game new <name> // create a table; the creator becomes GM\n.game open <16-char code> // attach this group to the same table, GM only\n.game join // take a seat\n.game exit // leave the table\n.game master // claim GM, or list current GMs\n.game state // show the table state\n.game set <var> <value> // set a table variable, GM only\n.game call // call all players, GM only\n.game kick <QQ> // remove someone from the table, GM only\n.game close // close this group's area\n.game over // end the game\n.game rou <faces>[*copies] // roulette dice, GM only\n.game rou <hist|reset|clr> // show, restore or clear the roulette record"
@@ -558,7 +559,7 @@
     "target_higher": "That user's trust level is not below yours; cannot modify."
   },
   "admin": {
-    "usage": "Admins .admin\n.admin add <@user/QQ> // grant admin\n.admin del <@user/QQ> // revoke admin\n.admin list // list admins\n.admin clock // manage global Lua or per-chat plugin schedules\n.admin censor // manage sensitive words\nMaster only.\n.admin account-alias // legacy account permission links",
+    "usage": "Administrators .admin\n.admin add <@user/account> // Grant administrator rights; owner only\n.admin del <@user/account> // Revoke administrator rights; owner only\n.admin list // List administrators\n.admin state // Show the bot status\n.admin on/off // Lift or start global silence\n.admin only/public // Whitelist only, or open to everyone\n.admin <option> [value] // Show or change an original Dice! option, e.g. .admin DisabledJrrp 1\n.admin notice // Manage notification windows\n.admin clock // Manage Lua global or current-window plugin schedules\n.admin censor // Manage sensitive words\n.admin blackqq/blackgroup/whiteqq/whitegroup [-][account] // Manage the lists\n.admin isban <account> // Check the blacklist\n.admin dicelist // List known dice bots\n.admin boton/botoff <group> // Turn a group on or off\n.admin dismiss <group> // Leave a group\n.admin delete // Give up your own administrator rights\n.admin account-alias // Link permissions of alternate accounts; owner only\nTrust ≥4 is enough unless noted.",
     "added": "Granted admin to {user} √",
     "removed": "Revoked admin from {user} √",
     "not_admin": "That user has no admin permission.",
@@ -574,9 +575,25 @@
     "clock_list": "Global Lua tasks / plugin-command tasks in this chat:\n{list}",
     "clock_none": "(no scheduled tasks)",
     "clock_error": "Failed to save scheduled task.",
-    "notice_usage": ".admin notice group/QQ <id> +<level> // add a notice level for that group or user\n.admin notice group/QQ <id> -<level> // remove a notice level",
+    "notice_usage": ".admin notice // List notification windows\n.admin notice <window> <level> // Set the levels; 0 removes the window\n.admin notice <window> +<level> // Add levels\n.admin notice <window> -<level> // Remove levels\n.admin notice -<window> // Remove the window\nA window is me, this, qq <account> or group <group>. Levels: 1 routine, 2 important, 4 critical, 8 error; add them up to combine.",
     "notice_send_usage": ".send notice <level> <message> // push a notice at that level"
-
+,
+    "option_show": "{key} = {value}",
+    "option_set": "{key} is now {value}.",
+    "option_range": "{key} must be between 0 and {max}.",
+    "dice_list": "Known dice bots:\n{list}",
+    "banned_user": "User {id} is blacklisted: {reason}",
+    "banned_group": "Group {id} is blacklisted: {reason}",
+    "no_reason": "no reason given",
+    "not_banned": "{id} is not blacklisted.",
+    "resigned": "You have given up administrator rights.",
+    "state": "Owner: {masters}\nAvailability: {mode}\nGlobal silence: {silent}\nDisabled everywhere: {disabled}\nGroups: {groups}\nFriends: {friends}\nUser records: {users}\nCharacter cards: {cards}\nBlacklist: {black_users} users, {black_groups} groups",
+    "mode_private": "whitelist only",
+    "mode_public": "public",
+    "yes": "yes",
+    "no": "no",
+    "notice_none": "No notification windows are set.",
+    "notice_list": "Notification windows:{list}"
   },
   "censor": {
     "state_on": "enabled",
@@ -692,7 +709,8 @@
   },
   "dismiss": {
     "leaving": "The dice bot is leaving this group...",
-    "private": "Who exactly do you want {self} to leave in a private chat?"
+    "private": "Who exactly do you want {self} to leave in a private chat?",
+    "away": "{self} is no longer in group {group}, or is already leaving."
   },
   "game": {
     "group_only": "Game-table commands are group-only ×",
@@ -795,10 +813,20 @@
   "reply": {
     "on": "Custom replies enabled.",
     "off": "Custom replies disabled.",
-    "usage": "Custom replies .reply\n.reply on/off // toggle custom replies in this window"
+    "usage": "Custom replies .reply\n.reply on/off // Turn custom replies here on or off\n.reply <trigger> <reply 1>|<reply 2> // Answer an exact match with one of the replies; replaces a rule with the same trigger\n.replyre <regex> <reply 1>|<reply 2> // Match a regular expression\n.reply set Prefix=<trigger> Limit=<limits> Text=<reply> // Choose the match mode: Match, Prefix, Search or Regex; use Deck= for several replies\n.reply list [page] // List triggers\n.reply show <trigger|number> // Show a rule\n.reply del <trigger|number> // Delete a rule\nEditing and viewing need trust ≥4.",
+    "invalid": "The rule is invalid and was not saved: {reason}",
+    "set": "Saved the reply for \"{key}\".",
+    "deleted": "Deleted the reply for \"{key}\".",
+    "not_found": "No rule has the trigger or number \"{key}\".",
+    "list": "Custom replies ({count}, page {page}/{pages}):{list}",
+    "show": "[{id}] {key} ({mode})",
+    "mode_keyword": "exact match",
+    "mode_prefix": "prefix",
+    "mode_search": "contains",
+    "mode_regex": "regular expression"
   },
   "pc": {
-    "usage": "Multi-card .pc\n.pc new <name> // create a character card\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
+    "usage": "Multi-card .pc\n.pc new <name> // create a character card\n.pc new <preset>:<name> // Create a card and fill it from presets, e.g. .pc new pc:bg:Shia\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc clr // Delete all of your cards after a confirmation\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc temp [preset] // List the presets or show one\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
     "list": "{nick}'s cards ({count}):\n{list}",
     "list_empty": "{nick} has no character cards yet. Use .pc new <name> to create one.",
     "new": "{nick} created and bound card: {name}",
@@ -830,7 +858,10 @@
     "groups_empty": "No group has an explicitly bound character card.",
     "groups": "Character-card bindings:\n{list}",
     "private_scope": "Private",
-    "templates": "Available character-card build presets:\n{list}"
+    "templates": "Available character-card build presets:\n{list}",
+    "template_items": "Build preset {name}:\n{list}",
+    "clear_confirm": "This deletes all {count} of your character cards and cannot be undone. Send .pc clr all to confirm.",
+    "cards_cleared": "{nick} deleted {count} character cards. Cards locked for writing were kept."
   },
   "deck": {
     "usage": "Draw .draw\n.draw <deck> // draw one card from a deck\n.draw<N> <deck> // draw several, e.g. .draw3 <deck>",
@@ -851,18 +882,19 @@
     "temp_del": "Deleted this group's temp deck \"{name}\".",
     "temp_usage": ".deck new <name> <a>/<b>/<c> // create a temporary deck; anyone can create one",
     "temp_tag": "(temp)",
-    "session_usage": ".deck session // List Session decks\n.deck session new <name> <a/b/c> // Create a deck without replacement; supports ::copies::card\n.deck session from <name> <public deck> // Copy a public deck\n.deck session rest [name] // Show remaining counts\n.deck session reset <name> // Restore all cards\n.deck session del <name> // Delete a deck\n.deck session clr // Clear Session decks\nChanges require a Session GM, group administrator or bot owner. Use .draw <name> to draw. Existing group temp decks are unchanged.",
-    "session_invalid": "Invalid Session deck data; no card drawn: {reason}",
-    "session_exhausted": "Session deck \"{name}\" is empty. Ask a GM to use .deck session reset {name}.",
-    "session_save_failed": "Could not save Session deck state; this operation was not applied.",
-    "session_cleared": "Cleared this Session's private decks.",
-    "session_none": "This Session has no private decks. Create one with .deck session new <name> <a/b>.",
-    "session_state": "Session deck \"{name}\": {left} / {total} cards remaining",
-    "session_full": "A Session can hold at most 10 private decks. Remove an unused deck first.",
-    "session_deleted": "Deleted Session deck \"{name}\".",
+    "session_usage": ".deck session // List decks without replacement\n.deck session new <name> <a/b/c> // Create one; supports ::copies::card\n.deck session from <name> <public deck> // Copy a public deck\n.deck session rest [name] // Show remaining counts\n.deck session reset <name> // Put every card back\n.deck session del <name> // Delete a deck\n.deck session clr // Delete all of them\nDuring a game, changes need its GM, a group administrator or the bot owner. Use .draw <name> to draw.",
+    "session_invalid": "The deck data is invalid; no card was drawn: {reason}",
+    "session_exhausted": "Deck \"{name}\" is empty. Use .deck reset {name} to put every card back.",
+    "session_save_failed": "The deck state could not be saved; the operation was not applied.",
+    "session_cleared": "Deleted every deck without replacement.",
+    "session_none": "There are no decks without replacement yet. Create one with .deck new <name>=<a>|<b>.",
+    "session_state": "Deck \"{name}\": {left} / {total} cards remaining",
+    "session_full": "At most 10 decks without replacement can be kept. Delete one you no longer need first.",
+    "session_deleted": "Deleted the deck \"{name}\".",
     "session_generators": ".deck session range <name> <start> <end> [positive step] // Create from integers; one bound means 0 to that bound, at most 10000 cards\n.deck session members <name> // Snapshot this group's cached members for the current account; retry after the cache is ready",
-    "session_created": "Created or replaced Session deck \"{name}\". Use .draw {name} to draw without replacement.",
-    "session_reset": "Reset Session deck \"{name}\"; all cards are available again."
+    "session_created": "Created or replaced the deck \"{name}\". Use .draw {name} to draw; drawn cards are not put back.",
+    "session_reset": "Reset the deck \"{name}\"; every card is available again.",
+    "all_drawn": "Deck \"{name}\" ran out after {count} cards."
   },
   "mod": {
     "info": "Mod {name} ({id})\nState: {state}\nVersion: {version}\nAuthor: {author}\nDescription: {brief}",
@@ -952,7 +984,7 @@
     "cleared": "Reset this bot account's group settings. Group identity, hard lock and unfinished logs are preserved.",
     "term_set": "Enabled \"{term}\" for this group.",
     "term_cleared": "Disabled \"{term}\" for this group.",
-    "term_unknown": "Unknown group term: {term}\nAvailable: 停用指令/禁用回复/禁用jrrp/禁用draw/禁用me/禁用help/禁用deck/禁用send",
+    "term_unknown": "Unknown group term: {term}\nAvailable: 停用指令/禁用回复/禁用jrrp/禁用draw/禁用me/禁用help/禁用deck/禁用send/禁用ob/许可使用/免清/免黑/协议无效/忽略",
     "auto": {
       "show": "Group automation:\n· Join review (pass) = {pass}\n· Auto-kick = {kick}\n· Auto-mute = {mute} ({min} min)\nUsage: .group auto pass/kick/mute <keyword> (pass 'all' = approve everyone; empty keyword = off)",
       "off": "off",
@@ -967,11 +999,28 @@
       "mute_off": "Auto-mute turned off.",
       "mute_on": "Auto-mute on: anyone whose message contains \"{kw}\" is muted for {min} min."
     },
-    "usage": "Group settings .group\n.group [group ID] state/info // show group status or info\n.group [group ID] +<term> -<term> // add or remove settings, e.g. +禁用回复 -禁用help\n.group [group ID] clr // clear this group's settings\n.group all +<term> -<term> // apply to every group\nOwner or trust >= 5; current bot account only.",
+    "usage": "Group settings .group\n.group [group] state/info // Show group status or information\n.group [group] +<term> -<term> // Turn group settings on or off, e.g. +禁用回复 -禁用help\n.group [group] clr // Clear this group's settings\n.group [group] ban <@member> <minutes|dice> // Mute a member; 0 lifts it\n.group [group] kick <@member> [more] // Remove members\n.group [group] card <@member> [name] // Change a group nickname; omit the name to clear it\n.group [group] title <@member> [title] // Change a title; the bot must own the group\n.group [group] pause // Mute the whole group\n.group [group] restart // Lift the group mute\n.group all +<term> -<term> // Change every group; owner or trust ≥5\nMember management needs a group owner, administrator or trust ≥4, and the bot must be an administrator.",
     "clear_failed": "Could not finish resetting group settings. Check the server log.",
     "not_found": "No record of group {group} for this bot account.",
     "empty": "This bot account has no eligible groups.",
-    "target_result": "Group {group}:\n{result}"
+    "target_result": "Group {group}:\n{result}",
+    "unsupported": "This platform does not support the operation.",
+    "bot_not_admin": "{self} is not an administrator of this group, so the operation cannot be performed.",
+    "bot_not_owner": "{self} is not the owner of this group and cannot set titles.",
+    "whole_ban": "Submitted a mute for the whole group.",
+    "whole_unban": "Submitted a request to lift the group mute.",
+    "member_missing": "Specify a group member by @mention or account number.",
+    "kicked": "Submitted removal: {list}",
+    "member_immune": "Not performed because the member is an owner or administrator: {list}",
+    "ban_value": "Give the mute length in minutes or as dice, up to 43200 minutes; 0 lifts the mute.",
+    "banned": "Submitted a {minutes}-minute mute for {user}.",
+    "unbanned": "Submitted a request to unmute {user}.",
+    "card_set": "Submitted the group nickname \"{text}\" for {user}.",
+    "card_cleared": "Submitted a request to clear the group nickname of {user}.",
+    "title_set": "Submitted the title \"{text}\" for {user}.",
+    "title_cleared": "Submitted a request to clear the title of {user}.",
+    "members_loading": "Loading the member list. Try again in a moment.",
+    "term_denied": "Your trust level is too low to change \"{term}\"."
   },
   "plugin": {
     "group_only": "Plugin toggles can only be set in a group chat.",
@@ -1032,7 +1081,9 @@
       "cleared": "Search scope released; querying all sources again.",
       "group_only": "Search scope can only be set in a group.",
       "empty": "This group's search scope is locked to \"{scope}\", which has no \"{topic}\". Use .helpdoc scope clear to release it."
-    }
+    },
+    "entry_set": "Saved the help entry \"{topic}\".",
+    "entry_reset": "Restored the help entry \"{topic}\"."
   },
   "master": {
     "usage": "Master controls .master\n.master admin [±ID|list] // manage admins\n.master clock // manage schedules\n.master notice // manage notice subscriptions\n.master censor // manage sensitive words\n.master blackqq / blackgroup // manage user and group blocklists\n.master whiteqq / whitegroup // manage user and group allowlists\n.master blackfriend // manage the friend blocklist\n.master boton/botoff <group ID> // switch a specific group\n.master dismiss // make the bot leave a group\nAvailable during ordinary bot off; existing permissions still apply.",
@@ -1315,7 +1366,7 @@
     "proxy_note": "[NPC: {name}]\n"
   },
   "legacy_user": {
-    "usage": "User admin .user\n.user state // show user status\n.user trust <user> [level] // query or set the trust level\n.user tojson [user] // export the user's data\n.user diss <user> [reason] // add the user to the blocklist",
+    "usage": "User admin .user\n.user state [user] // Show a user status; trust ≥4 for other people\n.user trust <user> [level] // query or set the trust level\n.user tojson [user] // export the user's data\n.user diss <user> [reason] // add the user to the blocklist",
     "state": "User record for {user}\nTrust level: {trust}\nCreated: {created}\nCommands: {commands}\nCharacter cards: {cards}\nLast command: {last}",
     "not_found": "No user record exists for {user}.",
     "diss_usage": ".user diss <user> [reason] // add the user to the blocklist",

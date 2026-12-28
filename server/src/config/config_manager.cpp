@@ -55,6 +55,7 @@ static json makeDefaultConfig() {
             {"group_record_days", 0},
             {"group_clear_limit", 20},
             {"max_group_size", 0},
+            {"default_coc_rule", 0},             // 没有设置过 COC 房规的窗口使用的规则
             {"blacklist_quit_level", "member"},  // 黑名单退群默认等级: member=任一成员触发 / admin=仅群主级触发
             {"leave_black_qq", false},
             {"listen_group_kick", false},

@@ -113,6 +113,9 @@ public:
     /// Name of the card the user has bound in @p scope ("" if none/default).
     std::string boundCard(const std::string& user, const std::string& scope) const;
 
+    /// Scope that always resolves to the user's card @p name, whatever is bound.
+    static std::string namedScope(const std::string& name) { return "\x1f" "card:" + name; }
+
     /// Bind a card (by name) as active for the user in @p scope.
     void bindCard(const std::string& user, const std::string& scope,
                   const std::string& name);

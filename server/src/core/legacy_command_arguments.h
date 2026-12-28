@@ -3,6 +3,7 @@
 #include "command_prefix_policy.h"
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,31 @@ inline Growth growth(const std::string& input) {
             if (out.success.empty() || out.failure.size() == 1 || out.success.find('/') != std::string::npos)
                 out.valid = false;
         }
+    }
+    return out;
+}
+
+/// 检定难度前缀：`困难侦查`、`简单侦查`、`自动成功极难侦查`。
+struct Difficulty {
+    std::string label;
+    int multiply = 1, divide = 1;
+    bool automatic = false;   // 失败按成功计，大失败不变
+    int apply(int rate) const { return static_cast<int>(static_cast<long long>(rate) * multiply / divide); }
+};
+inline Difficulty takeDifficulty(std::string& text) {
+    Difficulty out;
+    const auto take = [&](const std::string& word) {
+        if (!text.starts_with(word)) return false;
+        text = trimCommandText(text.substr(word.size()));
+        return true;
+    };
+    if (take("自动成功")) { out.automatic = true; out.label = "自动成功"; }
+    for (const auto& [word, multiply, divide] : {std::tuple<const char*, int, int>{"极难", 1, 5}, {"极限", 1, 5},
+            {"困难", 1, 2}, {"简单", 2, 1}, {"常规", 1, 1}, {"普通", 1, 1}}) {
+        if (!take(word)) continue;
+        out.multiply = multiply; out.divide = divide;
+        if (multiply != divide) out.label += word;
+        break;
     }
     return out;
 }

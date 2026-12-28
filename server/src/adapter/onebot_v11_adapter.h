@@ -412,6 +412,9 @@ public:
         const std::string role = memberRole(groupId, userId);
         return role == "admin" || role == "owner";
     }
+    bool knowsMemberRole(const std::string& groupId, const std::string& userId) const override {
+        return !memberRole(groupId, userId).empty() || !getMembers(groupId).empty();
+    }
     bool isGroupOwner(const std::string& groupId, const std::string& userId) const override {
         return memberRole(groupId, userId) == "owner";
     }
@@ -450,6 +453,10 @@ public:
         DICE_LOG_INFO("OneBotV11 '{}': set_group_ban group={} user={} duration={}s{}",
                       this->name(), groupId, userId, durationSec, durationSec == 0 ? " (解禁)" : "");
         sendOneBotAction("set_group_ban", {{"group_id", parseId(groupId)}, {"user_id", parseId(userId)}, {"duration", durationSec}});
+    }
+    bool setGroupWholeBan(const std::string& groupId, bool on) override {
+        sendOneBotAction("set_group_whole_ban", {{"group_id", parseId(groupId)}, {"enable", on}});
+        return true;
     }
     void setGroupSpecialTitle(const std::string& groupId, const std::string& userId,
                               const std::string& title) override {

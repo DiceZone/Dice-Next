@@ -76,6 +76,16 @@ static std::map<std::string, std::string> builtinAliases() {
         {"魅惑", "取悦"},
         {"巧手", "妙手"},
         {"快速交谈", "话术"},
+        // ── 原版 Dice!（RDConstant.h SkillNameReplace）的其余写法 ──
+        {"luk", "幸运"}, {"电脑使用", "计算机使用"}, {"信誉度", "信用评级"}, {"信用度", "信用评级"},
+        {"驾驶汽车", "驾驶"}, {"驾驶(汽车)", "驾驶"}, {"驾驶：汽车", "驾驶"},
+        {"船", "船驾驶"}, {"驾驶船", "船驾驶"}, {"驾驶(船)", "船驾驶"}, {"驾驶：船", "船驾驶"},
+        {"飞行器", "飞行器驾驶"}, {"驾驶飞行器", "飞行器驾驶"}, {"驾驶(飞行器)", "飞行器驾驶"}, {"驾驶：飞行器", "飞行器驾驶"},
+        {"步枪", "步枪/霰弹枪"}, {"霰弹枪", "步枪/霰弹枪"}, {"散弹枪", "步枪/霰弹枪"},
+        {"步霰", "步枪/霰弹枪"}, {"步/霰", "步枪/霰弹枪"}, {"步散", "步枪/霰弹枪"}, {"步/散", "步枪/霰弹枪"},
+        {"机枪", "机关枪"}, {"绞具", "绞索"}, {"链枷", "连枷"},
+        {"机修", "机械维修"}, {"电器维修", "电气维修"}, {"自然史", "博物学"}, {"骑术", "骑乘"},
+        {"唱歌", "歌唱"}, {"做画", "作画"}, {"耕做", "耕作"},
     };
 }
 static std::map<std::string, std::string>& aliasRegistry() {
@@ -405,6 +415,7 @@ void CharacterCardStore::setValueByName(const std::string& user, const std::stri
 
 std::string CharacterCardStore::boundCard(const std::string& user,
                                           const std::string& scope) const {
+    if (const std::string prefix = namedScope({}); scope.starts_with(prefix)) return scope.substr(prefix.size());
     auto* st = db_.getStorage();
     if (!st) return "";
     try {
