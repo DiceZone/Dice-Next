@@ -4388,6 +4388,9 @@ static int realMain(int argc, char* argv[]) {
         app.setImplicitPageEnable(true);
         app.setImplicitPage("index.html");
         app.setStaticFilesCacheTime(0);
+        // drogon 只提供这些扩展名的文件。前 19 个是它的默认清单，另加皮肤图片所用的 webp。
+        app.setFileTypes({"html", "js", "css", "xml", "xsl", "txt", "svg", "ttf", "otf", "woff2", "woff", "eot",
+                          "png", "jpg", "jpeg", "gif", "bmp", "ico", "icns", "webp"});
         DICE_LOG_DEBUG_M("管理面板", "前端资源目录为「{}」。", webRoot);
         const std::string indexFile = dnx_u8str(webDir / "index.html");
         app.registerHandler("/", [indexFile](const drogon::HttpRequestPtr&,
