@@ -211,6 +211,10 @@ struct Example {
              {"value", "60"},
              {"gain", "2"},
              {"rounds", "4"},
+             {"round", "1"},
+             {"dc", "15"},
+             {"full", "3"},
+             {"team", word("调查队", "Investigators")},
              {"minutes", "3"},
              {"values", "60 / 45 / 70 / 55 / 50 / 65 / 40 / 75"},
              {"mov", "8"},
@@ -713,6 +717,24 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
         } else if (starts(key, "fun.name.")) {
             a["res"] = ex.word("林晓风", "Morgan Reed");
             c.command = ".name";
+        } else if (starts(key, "fun.rsr.")) {
+            a["dice"] = "5,6,2,1";
+            ex.number("count", 4);
+            ex.number("hits", 2);
+            ex.number("ones", 1);
+            a["note"] = "";
+            c.command = ".rsr 4";
+        } else if (starts(key, "fun.ek.")) {
+            a["skill"] = ex.word("「检索」", " \"Search\"");
+            a["dice"] = "3,6,8";
+            a["target"] = "5";
+            ex.number("successes", 1);
+            ex.put("grade", ex.fragment("fun.ek.single"));
+            c.command = ".ek " + ex.word("检索3 5", "Search3 5");
+        } else if (starts(key, "team.")) {
+            a["list"] = "\n1. " + a["card"] + "\n2. " + a["nick"];
+            a["text"] = ex.word("集合", "Gather up");
+            c.command = ".team";
         } else if (starts(key, "shortcut.")) {
             a["source"] = ex.tr("shortcut.group");
             a["shortcut"] = ex.locale == Locale::kZhHant ? "偵查"
@@ -728,6 +750,7 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
         } else if (starts(key, "deck.")) {
             a["name"] = ex.word("塔罗牌", "Tarot");
             a["list"] = ex.word("塔罗牌 (78)、硬币 (2)", "Tarot (78), Coin (2)");
+            a["file"] = "tarot.json";
             a["res"] = ex.word("愚者（正位）", "The Fool (upright)");
             ex.number("total", 78);
             ex.number("left", 77);
@@ -834,6 +857,13 @@ PreviewContext templatePreviewContext(const json &request, const I18n *i18n) {
             a["match"] = ex.word("驱逐魔鬼", "Demon Banish");
             a["list"] = ".help " + a["match"] + "\n.help " + ex.word("魔鬼逐出术", "Banish a Demon");
             c.command = ".help " + a["topic"];
+        } else if (key == "help.found_more") {
+            a["topic"] = ex.word("房规 大失败", "house rule");
+            ex.number("next", 2);
+            c.command = ".find " + a["topic"];
+        } else if (starts(key, "dice.pool.rule_")) {
+            a["rule"] = "a8k6m9";
+            c.command = ".setww a8k6m9";
         } else if (starts(key, "help")) {
             a["list"] = ".r — " + ex.word("掷骰", "Roll dice") + "\n.ra — " + ex.word("技能检定", "Skill check");
             c.command = ".help";

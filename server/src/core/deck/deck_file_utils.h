@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include "deck_document.h"
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -31,6 +32,11 @@ inline bool isSafeJsonFilename(std::string_view name) {
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
     return !base.empty() && !reserved.contains(base);
+}
+
+/// 任意受支持格式的牌堆文件名；转换后的 .json 文件名同样有效。
+inline bool isSafeDeckFilename(std::string_view name) {
+    return isDeckFilename(name) && isSafeJsonFilename(jsonFilename(std::string(name)));
 }
 
 }  // namespace dice::deck_files

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 namespace dice::plugin_command_priority {
@@ -57,6 +58,10 @@ inline std::string separatedCoreCommand(const std::string& body) {
     for (const char* alias : {"roll", "rdh", "rd"})
         if (lowered.rfind(alias, 0) == 0) { name = alias; break; }
     if (const auto core = coreCommandPrefix(word); core.size() > name.size()) name = core;
+    // Core commands that an installed plugin may take over. They are not reserved,
+    // but must not be reported as `set rav` or `rs r`.
+    for (const char* own : {"setrav", "setww", "rsr", "dndx"})
+        if (std::string_view(own).size() > name.size() && lowered.rfind(own, 0) == 0) name = own;
     if (name.empty()) return body;
     const auto rest = body.find_first_not_of(" \t\r\n", name.size());
     return rest == std::string::npos ? name : name + " " + body.substr(rest);

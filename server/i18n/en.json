@@ -298,7 +298,10 @@
     },
     "pool": {
       "usage": "Dice pool .ww\n.ww <dice> [success line] // WOD adding dice pool\n.ww <dice>a<add line>c<success line>+<bonus> // extended form, e.g. .ww 10a8c7+2\nThe add line defaults to 10 and the success line to 8.",
-      "result": "**{nick}** rolls: `{expr}`"
+      "result": "**{nick}** rolls: `{expr}`",
+      "rule_show": "Pool defaults in this group: {rule} (a = explode at, k = success at, m = sides)",
+      "rule_set": "Pool defaults for this group set to {rule}.",
+      "rule_cleared": "Pool defaults restored to a10k8m10."
     },
     "dx": {
       "usage": "Double-Cross .dx\n.dx <dice>c<critical>[±final modifier] // Double Cross exploding roll, e.g. .dx 5c10+3; the modifier is applied once after all rounds\n.dx <dice>a<target> // success pool, WoD style, e.g. .dx 5a7"
@@ -373,7 +376,8 @@
     },
     "dnd": {
       "build": "**{nick}**'s adventurer ability scores (descending):{res}",
-      "total": "Total "
+      "total": "Total ",
+      "build_named": "Ability scores for **{nick}**'s adventurer: {res}"
     },
     "sc": {
       "result": "**Sanity check**\n{output}"
@@ -427,7 +431,10 @@
       "success": "{nick}'s {attr} growth check: {res}\nSuccess! {attr} {change} → {final}",
       "fail": "{nick}'s {attr} growth check: {res}\nNo growth; {attr} unchanged",
       "fail_grow": "{nick}'s {attr} growth check: {res}\nFailed, but fail-growth {change} → {final}",
-      "default_name": "skill"
+      "default_name": "skill",
+      "marks": "{nick}'s skills to improve: {list}\nSend .en to roll improvement for each.",
+      "marks_empty": "This card has no skills to improve. Successful skill checks are recorded automatically.",
+      "marks_cleared": "Cleared {nick}'s skills to improve."
     },
     "insane": {
       "temp": "{nick}'s madness — temporary symptom:\n{res}",
@@ -446,6 +453,17 @@
     },
     "db": {
       "auto": "(Damage bonus auto-computed from STR+SIZ: {db})"
+    },
+    "mh": {
+      "on": "Mythos Hardening (optional rule) is on for this group.",
+      "off": "Mythos Hardening is off for this group.",
+      "added": "{nick} is marked as mythos hardened. Later sanity losses are halved.",
+      "removed": "{nick} is no longer mythos hardened.",
+      "state_on": "Mythos Hardening in this group: on.",
+      "state_off": "Mythos Hardening in this group: off.",
+      "hardened": "{nick}'s current card: hardened.",
+      "normal": "{nick}'s current card: not hardened.",
+      "effect": "Mythos Hardening: loss reduced from {full} to {loss}."
     }
   },
   "fun": {
@@ -481,10 +499,38 @@
     "sleep": "{nick}: the dice bot is off to rest, good night zzz",
     "mrrp": "{nick}'s luck tomorrow is {res}",
     "zrrp": "{nick}'s luck yesterday was {res}",
-    "summon_empty": "You summoned {self}, {nick} — what can I do for you?"
+    "summon_empty": "You summoned {self}, {nick} — what can I do for you?",
+    "jsr": {
+      "invalid": "Cannot draw {count} distinct results from a {face}-sided die."
+    },
+    "drl": {
+      "created": "Created pool {name}: {face} sides, {count} draws. Use .drl to draw.",
+      "none": "This group has no pool. Create one with .drl new <sides> <draws>#.",
+      "finished": "The pool is empty. Create a new one with .drl new.",
+      "drawn": "{nick} draws {res} from {name} ({left} left)"
+    },
+    "who": {
+      "result": "{nick}'s random order: {list}"
+    },
+    "rsr": {
+      "result": "{nick}'s Shadowrun pool {count}D6: {dice}\nHits {hits}, ones {ones}{note}",
+      "glitch": "**Glitch**",
+      "critical": "**Critical glitch**"
+    },
+    "ek": {
+      "result": "{nick}'s Emoklore check{skill}: {dice}\nTarget {target}, successes {successes}: **{grade}**",
+      "fumble": "Fumble",
+      "failure": "Failure",
+      "single": "Single",
+      "double": "Double",
+      "triple": "Triple",
+      "miracle": "Miracle",
+      "catastrophe": "Catastrophe",
+      "build": "{nick}'s Emoklore characters: {res}"
+    }
   },
   "help": {
-    "main": "Dice!Next Help\n- Roll: .r .rh .rb/.rp .ww .dx\n- Checks: .ra .rc .rav .sc(san) .en(grow)\n- Cards: .st .pc (multi-card)\n- Generate: .coc .dnd .name\n- Decks: .deck .draw .gacha\n- Fun: .jrrp .nn .set\n- Admin: .bot .group .log .ob .dismiss .send\n- Account: .bind (identity) .info (endpoints) .cloud (cloud services)\nType .help <cmd> for details (e.g. .help ra); .helpdoc lists all topics.\nDice!Next test group: 933145116\nJoin the group to report bugs or share suggestions.",
+    "main": "Dice!Next Help\n- Roll: .r .rh .rb/.rp .ww .dx\n- Checks: .ra .rc .rav .sc(san) .en(grow)\n- Cards: .st .pc (multi-card)\n- Sessions: .game .team .ri/.init (initiative)\n- Generate: .coc .dnd .name\n- Decks: .deck .draw .gacha\n- Fun: .jrrp .nn .set\n- Admin: .bot .group .log .ob .dismiss .send\n- Account: .bind (identity) .info (endpoints) .cloud (cloud services)\nType .help <cmd> for details (e.g. .help ra); .helpdoc lists all topics.\nDice!Next test group: 933145116\nJoin the group to report bugs or share suggestions.",
     "unknown": "No help found for \"{topic}\". Try .helpdoc for available topics.",
     "redirect": "No exact match for “{topic}”. Showing “{match}”.",
     "suggestions": "No exact match for “{topic}”. Did you mean one of these?\n{list}",
@@ -493,37 +539,37 @@
       "rdx": "Double-Cross .rdx\n.rdx <count>c<crit>[±final modifier] // legacy Dice compatibility alias, identical to .dx, e.g. .rdx 5c10+3",
       "r": "Roll .r\n.r [expr] [reason] // roll dice, e.g. .r3d6+2 attack\n.rh [expr] [reason] // hidden roll, the result is DM'd to you\n.r <weapon> // Roll the damage of a weapon, e.g. .r 沙漠之鹰; expressions saved with .st &name=expression come first\nN#<expr> // repeat the roll N times\nA non-ASCII default-die reason may be attached without a space, e.g. .rd测试.",
       "rh": "Hidden .rh\n.rh [expr] [reason] // hidden roll; the result is DM'd to you and the group only sees \"<name> made a hidden roll\"\n.rah <skill> [rate] // hidden check, also DM'd, e.g. .rah Spot 60\n.rch <skill> [rate] // same\nHouse rules (.setcoc) and bonus/penalty dice still apply; nobody else sees the numbers.",
-      "ra": "Check .ra\n.ra <skill|attr> [rate] [reason] // COC check; reads the card if rate omitted\n.ra <简单|困难|极难><skill> // Choose the difficulty, e.g. .ra 困难侦查; 简单 doubles the success rate\n.ra 自动成功<skill> // Count a failure as a success; fumbles stay\n.ra <card>:<skill> // Check with another of your character cards\n.ra_<skill> // Hidden check, same as .rah\n.ra(<outcome>)<rate> // preview the text for a specific result level, e.g. .ra(1)1, .ra(100)1\ne.g. .ra spot / .ra str60.\n.ra spot-20 / .ra spot+20 // apply a temporary modifier to the current card value; a skill of 50 checks against 30 or 70 without changing the card\n.ra str+20-30 / .ra (str+dex)/2 / .ra spot+1d10 // + - * /, % remainder, ^ power, parentheses, dice, attribute names and functions such as sqrt or max; the result rounds down\nBy default and in CoC7/CoC7R, .rc uses D100 like .ra. In DND, .rc uses D20; ability scores are converted to modifiers before adjustments.\nSelect CoC with .pc type coc7 / .pc type coc7r or .setcoc; use .setdnd on for DND.",
+      "ra": "Check .ra\n.ra <skill|attr> [rate] [reason] // COC check; reads the card if rate omitted\n.ra <简单|困难|极难><skill> // Choose the difficulty, e.g. .ra 困难侦查; 简单 doubles the success rate\n.ra 自动成功<skill> // Count a failure as a success; fumbles stay\n.ra <card>:<skill> // Check with another of your character cards\n.ra_<skill> // Hidden check, same as .rah\n.ra(<outcome>)<rate> // preview the text for a specific result level, e.g. .ra(1)1, .ra(100)1\n.ra 2d50 侦查 // check with other dice\ne.g. .ra spot / .ra str60.\n.ra spot-20 / .ra spot+20 // apply a temporary modifier to the current card value; a skill of 50 checks against 30 or 70 without changing the card\n.ra str+20-30 / .ra (str+dex)/2 / .ra spot+1d10 // + - * /, % remainder, ^ power, parentheses, dice, attribute names and functions such as sqrt or max; the result rounds down\nBy default and in CoC7/CoC7R, .rc uses D100 like .ra. In DND, .rc uses D20; ability scores are converted to modifiers before adjustments.\nSelect CoC with .pc type coc7 / .pc type coc7r or .setcoc; use .setdnd on for DND.",
       "rx": "Psychology .rx\n.rx @investigator [rate] // hidden Psychology roll for Keepers; the detailed result with success level is DM'd to you\nReads the target card's Psychology if rate omitted, default 10. The group only sees a non-spoiler receipt.",
       "rb": "Bonus/penalty .rb\n.rb [N] [check] // bonus dice, keep the low tens, e.g. .rb spot\n.rp [N] [check] // penalty dice, keep the high tens, e.g. .rp2 60",
-      "sc": "Sanity .sc\n.sc <success>/<fail> [san] // sanity check; auto-deducts SAN and saves to the card, e.g. .sc 1/1d6\nCoC7: losing at least 5 SAN at once rolls recorded INT; success causes temporary insanity for 1D10 hours. Missing INT requires a manual roll. Zero SAN means permanent insanity. Explicit SAN is calculation-only: no card writes or borrowed INT.\n.sc day // Start a game day at current SAN; track this card’s .sc losses in this conversation; one fifth of starting SAN causes indefinite insanity\n.sc show // View tracking; .sc day off // Stop tracking\nNo real-midnight reset. Manual .st edits do not count. Resetting does not cure insanity. coc7r retains its separate revised rules.",
-      "st": "Attributes .st\n.st <attr><value> // set or modify attributes, e.g. .st str50 dex60\n.st <attr>±<value> // adjust an attribute; dice allowed, e.g. hp-2, san+1d3\n.st show // view the current card\n.st show <card>:<attribute> // Look at another of your cards\n.st <card>::<attribute><value> // Save to a named card, creating it if needed\n.st clr // clear the card\n.st del <attr> // delete one attribute\nDND coins support pp/gp/ep/sp/cp and make change automatically when spending.",
-      "pc": "Multi-card .pc\n.pc new <name> // create a character card\n.pc new <preset>:<name> // Create a card and fill it from presets, e.g. .pc new pc:bg:Shia\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc clr // Delete all of your cards after a confirmation\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc temp [preset] // List the presets or show one\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
+      "sc": "Sanity .sc\n.sc <success>/<fail> [san] // sanity check; auto-deducts SAN and saves to the card, e.g. .sc 1/1d6\n.sc --half 1/1d6 // halve the loss (rounded up); --cap=5 limits it; .sc(30) 1/1d6 uses a given roll\nCoC7: losing at least 5 SAN at once rolls recorded INT; success causes temporary insanity for 1D10 hours. Missing INT requires a manual roll. Zero SAN means permanent insanity. Explicit SAN is calculation-only: no card writes or borrowed INT.\n.sc day // Start a game day at current SAN; track this card’s .sc losses in this conversation; one fifth of starting SAN causes indefinite insanity\n.sc show // View tracking; .sc day off // Stop tracking\nNo real-midnight reset. Manual .st edits do not count. Resetting does not cure insanity. coc7r retains its separate revised rules.",
+      "st": "Attributes .st\n.st <attr><value> // set or modify attributes, e.g. .st str50 dex60\n.st <attr>±<value> // adjust an attribute; dice allowed, e.g. hp-2, san+1d3\n.st show // view the current card\n.st show <card>:<attribute> // Look at another of your cards\n.st <card>::<attribute><value> // Save to a named card, creating it if needed\n.st <card>-<attribute><value> // same as above, e.g. .st 希亚-力量50 敏捷60\n.st clr // clear the card\n.st del <attr> // delete one attribute\n.st del <attr> <attr> // delete several at once; .st rm also works\nDND coins support pp/gp/ep/sp/cp and make change automatically when spending.\nDND proficiency: .st 隐匿*:0 // proficient; 隐匿*0.5:0 // half proficiency; 力量*:16 // set Strength and mark its saving throw proficient",
+      "pc": "Multi-card .pc\n.pc new <name> // create a character card\n.pc new <preset>:<name> // Create a card and fill it from presets, e.g. .pc new pc:bg:Shia\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc untag all // remove the binding in every chat\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc tag <number> // use the number from the list instead of the name; also works for .pc del and .pc rename\n.pc del <name> // delete a character card\n.pc clr // Delete all of your cards after a confirmation\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc temp [preset] // List the presets or show one\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
       "bind": "Cross-platform identity binding .bind\n.bind qq <real-QQ> // QQ Official / Discord / KOOK private: OAuth with a verified key, otherwise automatic email\n.bind confirm // OAuth: approve on the website, then confirm in the original private conversation\n.bind confirm <8-digit-code> // Email: submit the code in the original private conversation, no repeated QQ\n.bind qq <real-QQ> email // Explicitly choose/switch to email; owner must enable SMTP\n.bind qq QQ-Official-<bot-ID>:<OpenID> // Reverse-bind an official user from OneBot / Milky\n.bind qqgroup QQ-Official-<bot-ID>:<group-OpenID> // Group owner/admin in the target OneBot / Milky group\n.bind discord <user-ID> / .bind kook <user-ID> // Reverse-bind from OneBot / Milky\n.info [qq|qqgroup] // Current identity and endpoints; target account must have messaged the bot\nLegacy .bind email <QQ> and .bind qq <QQ> <code> remain compatibility aliases. Avatar verification is disabled.\n.cloud auth [write] / .cloud confirm // Separate cloud-card authorization; not required for binding.",
       "info": "Window info .info\n.info // show the type, identifier, working number and linked endpoints of this window\n.info qq // look it up as a private-chat user\n.info qqgroup // look it up as a group\nA working number shown as a virtual number means no real QQ is linked yet; use .bind to link one.",
       "cloud": "Cloud services .cloud (private chat only)\n.cloud auth [write] // request account authorization; read-only unless write is given\n.cloud confirm // confirm here after approving with the code on the web page\n.cloud status // show the current authorization state\n.cloud logout // clear the authorization stored on this machine\n.cloud list // list your cloud cards\n.cloud pull <cloud card ID> [local name] // pull a cloud card to this machine\n.cloud push <local card> // upload a local card for the first time\n.cloud sync <local card> // submit against the revision last synchronized\nOne authorization covers both: cloud cards and the real-QQ check share the same token. Nothing synchronizes on its own.",
       "npc": "NPC .npc\n.npc new <name> // create a group-shared character card\n.npc list // list NPCs\n.npc <name> st <attr><value> // set attributes, e.g. .npc Bob st str50\n.npc <name> ra <skill> // roll as that NPC\n.npc show <name> // view that NPC\n.npc del <name> // delete that NPC\n.npc clr <name> // clear that NPC's attributes",
       "coc": "Chargen .coc\n.coc [count] // generate COC7 investigator stats",
-      "dnd": "Chargen .dnd\n.dnd [count] // generate DND stats, 4d6 keep highest 3",
-      "deck": "Decks .deck\n.deck // list available decks\n.draw <deck> [count] // Draw cards; cards drawn together are all different\n.draw _<deck> // Draw in secret; the result is sent privately\n.deck new <name>=<a>|<b>|<c> // Create a deck for this group that is not replenished; ::copies::card is allowed\n.deck set <name>=<deck|member|range 1 10> // Create it from a deck, the group members or a number range\n.deck show <name> // Show the remaining cards\n.deck reset <name> // Put every card back\n.deck del <name> // Delete it\n.deck session help // manage Session decks without replacement\n.gacha // pull",
+      "dnd": "Chargen .dnd\n.dnd [count] // generate DND stats, 4d6 keep highest 3\n.dndx [count] // values are assigned to STR, CON, DEX, INT, WIS, CHA in order",
+      "deck": "Decks .deck\n.deck // list available decks\n.deck list <page> // turn pages; .draw search <word> // search by name\n.draw keys <file> // decks in the same file; .draw desc <deck> // source and author\n.draw <deck> [count] // Draw cards; cards drawn together are all different\n.draw _<deck> // Draw in secret; the result is sent privately\n.deck new <name>=<a>|<b>|<c> // Create a deck for this group that is not replenished; ::copies::card is allowed\n.deck set <name>=<deck|member|range 1 10> // Create it from a deck, the group members or a number range\n.deck show <name> // Show the remaining cards\n.deck reset <name> // Put every card back\n.deck del <name> // Delete it\n.deck session help // manage Session decks without replacement\n.gacha // pull",
       "jrrp": "Luck .jrrp\n.jrrp // luck of the day, fixed per person per day",
       "bot": "Bot control .bot\n.bot // Version, expression modes and owner message\n.bot on / off // Enable/disable ordinary group responses; group administration required\n.bot log|reply|roll|plugin on|off // Control logs, custom replies, rolls or plugins separately\n.bot text plain|markdown|default // Reply format for this group/private conversation; default removes the override\nOrdinary off does not disable independent .log recording/control. .bot, .dismiss and authorized .master operations remain available. The owner controls whether an explicit mention can wake the bot.\nHard locks, blacklists and action permissions still apply.",
       "group": "Group settings .group\n.group [group] state/info // Show group status or information\n.group [group] +<term> -<term> // Turn group settings on or off, e.g. +禁用回复 -禁用help\n.group [group] clr // Clear this group's settings\n.group [group] ban <@member> <minutes|dice> // Mute a member; 0 lifts it\n.group [group] kick <@member> [more] // Remove members\n.group [group] card <@member> [name] // Change a group nickname; omit the name to clear it\n.group [group] title <@member> [title] // Change a title; the bot must own the group\n.group [group] pause // Mute the whole group\n.group [group] restart // Lift the group mute\n.group all +<term> -<term> // Change every group; owner or trust ≥5\nMember management needs a group owner, administrator or trust ≥4, and the bot must be an administrator.",
       "ob": "Observers .ob\n.ob // show this help\n.ob join // join as an observer\n.ob list // list observers\n.ob exit // stop observing\n.ob on // allow observing here; group admin only\n.ob off // disallow observing here; group admin only\n.ob clr // clear the observer list; group admin or this session's GM",
       "feedback": ".fb text — bot owner\n.fb dev text — developers, after confirmation\nDM .fb list or .fb ID for details\n.fb reply ID text — reply\n.fb close ID — close\nAlias .feedback. Never include secrets.",
       "send": "Message .send\n.send <message> // forward a message to the Master\n.send group <group id> <msg> // Master sends to a group\n.send user <user id> <msg> // Master sends to a user\n.send <me|this> <message> // Send to yourself or the current chat",
-      "log": "Session log .log\n.log live [name] // start a live cloud log and get its viewer URL (BDC key required)\n.log fork <viewer URL> [new name] // copy the history to a new link; also accepts CODE#PASSWORD or CODE PASSWORD\n.log new [name] // create a log and start recording\n.log on // resume recording\n.log off // pause recording\n.log end // finish and upload; sends a link and a group file\n.log halt // finish without uploading\n.log list // list logs\n.log get [name] // upload again and get the link\n.log del <name> // delete a log\n.log stat [name] [--all] // show check statistics, --all for the whole party\n.log export [name] // send the group file only, no upload\n.log type <txt|html> // set the group file format; group admin only\n.log <time|timer> // timing\n.log masterget <group> [name] // owner only; fetch a link across groups",
+      "log": "Session log .log\n.log live [name] // start a live cloud log and get its viewer URL (BDC key required)\n.log fork <viewer URL> [new name] // copy the history to a new link; also accepts CODE#PASSWORD or CODE PASSWORD\n.log new [name] // create a log and start recording\n.log on // resume recording\n.log off // pause recording\n.log set <name> // switch recording to another log\n.log end // finish and upload; sends a link and a group file\n.log halt // finish without uploading\n.log list // list logs\n.log info [name] // status, message count and time of a log\n.log rename [old name] <new name> // rename a log\n.log get [name] // upload again and get the link\n.log temp // upload what has been recorded so far and keep recording\n.log del <name> // delete a log\n.log stat [name] [--all] // show check statistics, --all for the whole party\n.log export [name] // send the group file only, no upload\n.log type <txt|html> // set the group file format; group admin only\n.log <time|timer> // timing\n.log masterget <group> [name] // owner only; fetch a link across groups",
       "nn": "Nickname .nn\n.nn <name> // set your display name in the bot\n.nn // clear it\n.nn clr // Clear your nicknames everywhere",
-      "set": "Default die and rule system .set\n.set <1-9999> // Personal default die sides for .r without an expression\n.set // Remove personal override (normally D100; a group rule pack may supply a group default)\n.set list / show // Available enabled packs and current group rule\n.set <key> // Group administrators select a pack, e.g. coc7 or coc7r; see list for available keys\nSelecting a pack updates the group default die. Personal overrides still take precedence; existing character cards are not rewritten.\nUse .setcoc for COC critical/fumble rules; see .help setcoc.",
-      "ww": "Dice pool .ww\n.ww <N> [success line] // WOD adding dice pool, legacy form, e.g. .ww 5 or .ww 5 7\n.ww <N>a<add line>c<success line>[+extra successes] // extended form, e.g. .ww 10a8c7+2\n.ww <attribute>[+attribute][a<add line>] // Take the pool size from the character card, e.g. .ww 力量+格斗a9\nAdd line defaults to 10, success line to 8. Successful dice use circled numerals and every round is shown.",
+      "set": "Default die and rule system .set\n.set <1-9999> // Personal default die sides for .r without an expression\n.set // Remove personal override (normally D100; a group rule pack may supply a group default)\n.set list / show // Available enabled packs and current group rule\n.set coc / .set dnd // switch to COC7 or DND5E\n.set <key> // Group administrators select a pack, e.g. coc7 or coc7r; see list for available keys\nSelecting a pack updates the group default die. Personal overrides still take precedence; existing character cards are not rewritten.\nUse .setcoc for COC critical/fumble rules; see .help setcoc.",
+      "ww": "Dice pool .ww\n.ww <N> [success line] // WOD adding dice pool, legacy form, e.g. .ww 5 or .ww 5 7\n.ww <N>a<add line>c<success line>[+extra successes] // extended form, e.g. .ww 10a8c7+2\n.ww <N>a<add line>k<success line>m<sides> // use dice with other sides, e.g. .ww 10a6k5m6\n.setww a8k6m9 // set the group defaults, group admin only\n.ww <attribute>[+attribute][a<add line>] // Take the pool size from the character card, e.g. .ww 力量+格斗a9\nAdd line defaults to 10, success line to 8. Successful dice use circled numerals and every round is shown.",
       "dx": "Double-Cross .dx\n.dx <count>c<crit>[±final modifier] // a d10 reaching the crit value explodes, e.g. .dx 5c10+3\n.dx <count> <crit> // same, written as separate arguments\n.rdx // legacy alias, identical to .dx\nThe modifier is applied once to the final tally. A DX-specific exploding check, not a plain roll.",
-      "rav": "Opposed .rav\n.rav <A> <B> // opposed check; both roll d100, compare success level first, then the roll on a tie\n.rav <skill> @someone // oppose the @'d player\ne.g. .rav fighting 60 / .rav spot @someone.",
+      "rav": "Opposed .rav\n.rav <A> <B> // opposed check; both roll d100, compare success level first, then the roll on a tie\n.rav 斗殴70 闪避40 / .rav 困难斗殴 @someone // give values or a difficulty\n.rav(<roll A>,<roll B>) <A> <B> // use given rolls; an omitted side rolls normally\n.rav <skill> @someone // oppose the @'d player\ne.g. .rav fighting 60 / .rav spot @someone.",
       "ba": "BRP check .ba\n.ba <skill|attr> [rate] [reason] // roll-under d100 check; reads the card if rate omitted\n.ba <skill> @someone // roll on their behalf\nLevels: critical ≤ skill/20, special ≤ skill/5, success ≤ skill, failure > skill, fumble 100 or 99 on a failure.\nSupports N# multi-roll. e.g. .ba spot / .ba fighting60.",
       "bav": "Resistance .bav\n.bav <active> <passive> // BRP resistance table; either side may be an attribute name (read from card) or a number\ntarget% = 50 + (active − passive)×5; roll 1d100 ≤ target → active wins. e.g. .bav STR SIZ.",
-      "en": "Growth .en\n.en <skill> [value] [([fail-growth]/)success-growth] // COC skill growth; a d100 above the current value, or above 95, grows it and saves to the card\n.en <skill> <skill> // batch growth, also written .en a|b\nGrowth starts with +/-, default +1d10.",
+      "en": "Growth .en\n.en <skill> [value] [([fail-growth]/)success-growth] // COC skill growth; a d100 above the current value, or above 95, grows it and saves to the card\n.en <skill> <skill> // batch growth, also written .en a|b\n.en // improve every skill that succeeded in a check; .en list shows them, .en clr clears them\n.en(<roll>) <skill> // use a given roll\nGrowth starts with +/-, default +1d10.",
       "ti": "Madness .ti\n.ti // draw a COC7 temporary madness symptom\n.li // draw a COC7 indefinite madness symptom\nIncludes fear and mania subtables, for when a character loses sanity.",
       "setcoc": "COC house rules .setcoc\n.setcoc <0-7> // Set the rule for this group and bot account; group administration required\n.setcoc show // Current rule; .setcoc help / list // All rules\n.setcoc clr // Restore rule 0; .setcoc dg // Rule 6\nA = skill, D = D100 result. Integer division truncates toward zero. Special outcomes take precedence over ordinary grades.\n0 (default): critical on 1; fumble on 96–100 if A<50, otherwise on 100.\n1: critical on 1 if A<50, or 1–5 if A≥50; fumbles as rule 0.\n2: critical if D≤5 and D≤A; fumble on 100, or on a failed check with D≥96.\n3: critical on 1–5; fumble on 96–100.\n4: critical if D≤5 and D≤A/10; fumble on 100, or on a failed check if A<50 and D≥96+A/10.\n5: critical if D≤2 and D<A/10 (strictly less); fumble on 96–100 if A<50, otherwise 99–100.\n6 (DG): a successful 1 or double (11/22/…/99) is critical; a failed 100 or double is a fumble. All other results are regular success/failure; no hard/extreme grades. At A=100, D=100 is regular success.\n7: no critical/hard grades. Below 96, 1 or D≤A/5 is extreme; otherwise compare with A. On 96–99, fumble if (90−A)/20+D≥100, otherwise failure. 100 always fumbles. At A=50, 98–100 fumble.\nRemaining grades for 0–5: D≤A/5 extreme, D≤A/2 hard, D≤A regular, otherwise failure.\nAffects COC checks including bonus/penalty dice, not plain .r totals or other systems. coc7r stores its house rule separately.",
-      "name": "Names .name\n.name [cn|en|jp|enzh] [count] // random Chinese, English, Japanese or Chinese-transliterated English names\n.gn // alias of .name",
+      "name": "Names .name\n.name [cn|en|jp|enzh] [count] // random Chinese, English, Japanese or Chinese-transliterated English names\n.name <male|female> // choose a gender, e.g. .name cn female 3\n.gn // alias of .name",
       "sleep": "Rest .sleep\n.sleep // take a rest, returns a rest message",
       "mrrp": "Luck .mrrp\n.mrrp // peek at tomorrow's luck, deterministic per user per day",
       "zrrp": "Luck .zrrp\n.zrrp // look back at yesterday's luck, deterministic per user per day",
@@ -532,13 +578,25 @@
       "hiy": "Stats .hiy\n.hiy // overall check stats\n.hiy <skill> // that skill's rolls, successes, rate and level breakdown",
       "setsn": "Group card .setsn\n.setsn <attrs...> // choose which attributes the group .sn card shows; up to 5, default hp san dex, owner or admin only",
       "sn": "Status card .sn\n.sn // Use your saved format, or the group default if none is set\n.sn hp mp san // Show these attributes in order, omitting missing values\n.sn {nick} SAN{san} // Personal status content\n.sn auto [on|off] // Sync cards when attributes change; official QQ replies always use current values\n.sn off // Disable your status card\nOfficial QQ cannot edit real group cards, so status is shown above replies. Owners can choose colored text (with a selectable color), quote, plain text, custom format or hide it under Basic settings → Replies and display → Official QQ SN status line. Hiding it retains player settings.\nOther supported platforms update group cards; .setsn sets group attributes.\n[[bar:HP|{hp}|{hpmax}]] is a separate status-bar component for reply templates.\nOff by default. Enable to sync group cards after .st attribute changes for players without a personal preference. Personal .sn auto on/off takes priority.",
-      "ri": "Initiative .ri\n.ri [±mod] [name] // roll d20+mod and join the initiative list\n.init // show the initiative order\n.init clr // clear the list\n.init del <name> // remove an entry",
+      "ri": "Initiative .ri\n.ri [±mod] [name] // roll d20+mod and join the initiative list\n.ri dragon+8, wolf -1, 希亚 // add several units; the modifier may follow the name; put a space before a minus sign\n.init // show the initiative order\n.init end // end the current turn; the round number advances automatically\n.init set <name> <value or expression> // change an initiative\n.init reset // reroll everyone\n.init clr // clear the list\n.init del <name> // remove an entry",
       "welcome": "Welcome message .welcome\n.welcome <text> // set the join welcome; {at} is supported\n.welcome show // view the current welcome\n.welcome off // turn it off",
       "dismiss": "Leave .dismiss\n.dismiss // make the bot leave this group; requires group admin or master\n.dismiss <bot account or last four digits> // Choose which bot leaves when there are several\n.dismiss <group> // In private chat, make the bot leave that group",
       "rules": "Rules .rules\n.rules <term> // look the term up in the group's default rule book\n.rules <book>:<term> // look it up in a specific book, e.g. .rules coc:fumble\n.ruleset <book> // set the group's default rule book",
       "plugin": "Plugins .plugin\n.plugin list // list plugins and their per-group state\n.plugin on <name> // enable one plugin in this group\n.plugin off <name> // disable one plugin in this group\n.plugin all <on|off> // toggle them all\nGroup owners and admins only.",
-      "game": "Game table .game\n.game new <name> // create a table; the creator becomes GM\n.game open <16-char code> // attach this group to the same table, GM only\n.game join // take a seat\n.game exit // leave the table\n.game master // claim GM, or list current GMs\n.game state // show the table state\n.game set <var> <value> // set a table variable, GM only\n.game call // call all players, GM only\n.game kick <QQ> // remove someone from the table, GM only\n.game close // close this group's area\n.game over // end the game\n.game rou <faces>[*copies] // roulette dice, GM only\n.game rou <hist|reset|clr> // show, restore or clear the roulette record"
-    }
+      "game": "Game table .game\n.game new <name> // create a table; the creator becomes GM\n.game open <16-char code> // attach this group to the same table, GM only\n.game join // take a seat\n.game exit // leave the table\n.game master // claim GM, or list current GMs\n.game state // show the table state\n.game set <var> <value> // set a table variable, GM only\n.game call // call all players, GM only\n.game kick <QQ> // remove someone from the table, GM only\n.game close // close this group's area\n.game over // end the game\n.game rou <faces>[*copies] // roulette dice, GM only\n.game rou <hist|reset|clr> // show, restore or clear the roulette record",
+      "team": "Team .team\n.team new <name> @members // create a team, or add members to an existing one\n.team add @members / .team add me // join the active team\n.team rm @members / .team leave // remove members, or leave yourself\n.team // show the active team\n.team list / .team set <name> // list teams, switch the active one\n.team <attribute> // sort by an attribute, highest first, e.g. .team DEX\n.team call [text] // mention the whole team\n.team draw [count] // pick random members\n.team r 1d6 / .team ra 侦查 / .team sc 1/1d6 // roll or check for everyone in turn\n.team st hp-1d4 // edit every member's card; requires the GM, a group admin or the master\n.team rename <new name> / .team clear / .team del // rename, empty, delete",
+      "jsr": "Distinct rolls .jsr\n.jsr <count>#<sides> [reason] // roll several times without repeats, e.g. .jsr 3#10\nThe results also go into the group's pool and can be drawn one by one with .drl.",
+      "drl": "Draw lots .drl\n.drl new <sides> <draws># [name] // create the group's pool, e.g. .drl new 10 5#\n.drl // draw once, without repeats\n.drlh // draw once, result sent privately",
+      "who": "Shuffle .who\n.who <a> <b> <c> // random order, e.g. for deciding who goes first",
+      "rsr": "Shadowrun .rsr\n.rsr <dice> // roll a D6 pool, 5 and 6 are hits; more than half ones is a glitch, without hits a critical glitch",
+      "ek": "Emoklore .ek\n.ek <skill> // dice = skill level, target = skill + its ability\n.ek <skill>+<dice> [target] // add dice or set the target, e.g. .ek 检索+2 6\n.ek <skill> <ability+skill> // compute the target from the card, e.g. .ek 检索 知力+检索\n.ek <skill><level> / .ek <dice> <target> // without a card\n.ekgen [count] // generate character abilities",
+      "find": "Search help .find\n.find <word> [word] // search titles and contents of all help entries; every word must appear\n.find <word> --page=2 // next page",
+      "mh": "Mythos Hardening .mh\n.mh <on|off> // turn the optional CoC rule on or off for this group; requires group admin\n.mh // show the state of this group and your card\n.mh <add|del> // mark or unmark your card by hand\nWhen on, once Cthulhu Mythos exceeds current sanity, all later sanity losses are halved (rounded up).",
+      "setrav": "Opposed roll rule .setrav\n.setrav 1 // at equal success levels, the higher skill value wins\n.setrav 2 // at equal success levels, the lower roll wins (default)\n.setrav show // show; .setrav clr // restore the default\nRequires group admin.",
+      "setww": "Pool defaults .setww\n.setww a<explode>k<success>m<sides> // set the .ww defaults for this group, e.g. .setww a8k6m9; omitted parts keep the original default\n.setww show // show; .setww clr // restore a10k8m10\nRequires group admin."
+    },
+    "found": "{count} help entries found (page {page}/{pages}): {list}",
+    "found_more": "Use .find {topic} --page={next} to see the next page"
   },
   "ai": {
     "group_only": "This command can only be used in a group.",
@@ -808,7 +866,12 @@
       "enabled_set": "Session timer enabled for this group.",
       "state_on": "Session timer: ON (.log timer off to disable).",
       "state_off": "Session timer: OFF (.log timer on to enable)."
-    }
+    },
+    "switched": "Paused log \"{name}\" ({count} messages recorded).",
+    "info": "Log #{id}-{name} [{state}]\n{count} messages, {players} participants\nCreated {created}, last recorded {date}\nTotal time {total}",
+    "rename_usage": ".log rename <new name> // rename the current or latest log\n.log rename <old name> <new name> // rename a specific log",
+    "name_exists": "This group already has a log named \"{name}\".",
+    "renamed": "Log \"{old}\" renamed to \"{name}\"."
   },
   "reply": {
     "on": "Custom replies enabled.",
@@ -823,7 +886,11 @@
     "mode_keyword": "exact match",
     "mode_prefix": "prefix",
     "mode_search": "contains",
-    "mode_regex": "regular expression"
+    "mode_regex": "regular expression",
+    "mode_suffix": "suffix",
+    "mode_exclude": "does not contain",
+    "mode_similar": "similar",
+    "mode_length": "length"
   },
   "pc": {
     "usage": "Multi-card .pc\n.pc new <name> // create a character card\n.pc new <preset>:<name> // Create a card and fill it from presets, e.g. .pc new pc:bg:Shia\n.pc tag <name> // bind that card to the current group\n.pc untag // remove the current binding\n.pc rename <name> // rename the current card\n.pc list // list your character cards\n.pc del <name> // delete a character card\n.pc clr // Delete all of your cards after a confirmation\n.pc @someone // view the card they bound in this group\n.pc build // roll attributes from a template\n.pc temp [preset] // List the presets or show one\n.pc redo // roll attributes again\n.pc lock <w|r> // lock writing or reading\n.pc unlock <w|r> // remove the lock",
@@ -861,7 +928,8 @@
     "templates": "Available character-card build presets:\n{list}",
     "template_items": "Build preset {name}:\n{list}",
     "clear_confirm": "This deletes all {count} of your character cards and cannot be undone. Send .pc clr all to confirm.",
-    "cards_cleared": "{nick} deleted {count} character cards. Cards locked for writing were kept."
+    "cards_cleared": "{nick} deleted {count} character cards. Cards locked for writing were kept.",
+    "unbound_all": "Unbound {nick}'s cards in {count} chats."
   },
   "deck": {
     "usage": "Draw .draw\n.draw <deck> // draw one card from a deck\n.draw<N> <deck> // draw several, e.g. .draw3 <deck>",
@@ -894,7 +962,15 @@
     "session_generators": ".deck session range <name> <start> <end> [positive step] // Create from integers; one bound means 0 to that bound, at most 10000 cards\n.deck session members <name> // Snapshot this group's cached members for the current account; retry after the cache is ready",
     "session_created": "Created or replaced the deck \"{name}\". Use .draw {name} to draw; drawn cards are not put back.",
     "session_reset": "Reset the deck \"{name}\"; every card is available again.",
-    "all_drawn": "Deck \"{name}\" ran out after {count} cards."
+    "all_drawn": "Deck \"{name}\" ran out after {count} cards.",
+    "reloaded": "Reloaded decks: {count} in total.",
+    "desc": "Deck \"{name}\"\n{count} cards, from file {file}",
+    "desc_title": "Title: {text}",
+    "desc_author": "Author: {text}",
+    "desc_version": "Version: {text}",
+    "desc_brief": "Description: {text}",
+    "found": "Found {count} decks: {list}",
+    "page": "Page {page}/{pages}. Use .deck list <page> to turn pages"
   },
   "mod": {
     "info": "Mod {name} ({id})\nState: {state}\nVersion: {version}\nAuthor: {author}\nDescription: {brief}",
@@ -1161,7 +1237,11 @@
     "set": "COC7 check house rule set to rule {rule}.",
     "show": "Current COC7 house rule: rule {rule} (.setcoc 0-7 / .setcoc show / .setcoc clr).\nUse .setcoc help for all rule definitions.",
     "cleared": "House rule cleared, back to default (rule 0).",
-    "invalid": "Rule must be 0-7.\n.setcoc <0-7> // set this group's house rule\n.setcoc show // show the current house rule\n.setcoc clr // clear the house rule\nUse .setcoc help for all rule definitions."
+    "invalid": "Rule must be 0-7.\n.setcoc <0-7> // set this group's house rule\n.setcoc show // show the current house rule\n.setcoc clr // clear the house rule\nUse .setcoc help for all rule definitions.",
+    "rav_rule1": "at equal success levels, the higher skill value wins",
+    "rav_rule2": "at equal success levels, the lower roll wins",
+    "rav_show": "Opposed roll rule in this group: {rule}.",
+    "rav_set": "Opposed roll rule set: {rule}."
   },
   "dnd": {
     "ss": {
@@ -1194,8 +1274,10 @@
       "stat": "{nick}'s death saves: {s}/3 success, {f}/3 failure"
     },
     "rc": {
-      "usage": "DND check .rc\n.rc <ability>[+mod] [reason] // DND-mode check, e.g. .rc 力量+2\n.rc 优势/劣势 <ability>[+mod] [reason] // with advantage or disadvantage, e.g. .rc 优势 力量+2",
-      "result": "**{nick}**'s **{attr}** check: `{roll} {mod} = {total}`"
+      "usage": "DND check .rc\n.rc <ability>[+modifier] [reason] // DND mode check, e.g. .rc 力量+2\n.rc <ability> <优势|劣势> // advantage or disadvantage, before or after the ability\n.rc <ability> dc15 // compare with a target\n.rc 3#<ability> // repeated checks",
+      "result": "**{nick}**'s **{attr}** check: `{roll} {mod} = {total}`",
+      "pass": "DC {dc}: **success**",
+      "miss": "DC {dc}: **failure**"
     },
     "rdc": {
       "usage": "DND modifier check .rdc\n.rdc [rounds#] [B/P] [ability or skill] [±bonus] [reason] [DC] // e.g. .rdc 3# B strength+2 force door 15\nAbility modifiers use floor((score-10)/2); skills use their separate check modifier. B keeps high, P keeps low; maximum 9 rounds.",
@@ -1203,6 +1285,11 @@
       "turns": "Rounds must be between 1 and 9.",
       "no_value": "No DND ability score or skill modifier found for \"{attr}\".",
       "result": "**{nick}**'s **{attr}** ability-modifier check{reason}:\n{detail}"
+    },
+    "hp": {
+      "down": "{nick} drops to 0 HP and falls unconscious. Roll .ds on your turn for a death saving throw.",
+      "dead": "The remaining damage reaches the hit point maximum. {nick} dies instantly.",
+      "hurt": "{nick} takes damage while at 0 HP: one death save failure (successes {s}/3, failures {f}/3)."
     }
   },
   "setdnd": {
@@ -1233,7 +1320,15 @@
     "list": "Initiative order:\n{list}",
     "empty": "No initiative yet. Use .ri to join.",
     "cleared": "Initiative list cleared.",
-    "removed": "Removed {name} from initiative."
+    "removed": "Removed {name} from initiative.",
+    "rolled_batch": "Added {count} units: {detail}",
+    "turn": "Round {round}, now acting: {name}",
+    "ended": "{name}'s turn ends.",
+    "missing": "Not in the initiative list: {name}",
+    "del_usage": ".init del <name> [name] // remove from the initiative list",
+    "set": "{name}'s initiative is now {value}.",
+    "set_usage": ".init set <name> <value or expression> // set initiative, e.g. .init set 希亚 1d20+3",
+    "reset": "Rerolled initiative for everyone."
   },
   "sn": {
     "group_only": "Set-name only works in groups.",
@@ -1406,5 +1501,31 @@
     "update_installing_android": "Opening the system installer for {latest} on the phone. Tap Install there to finish the update. Dice!Next goes offline briefly during installation and comes back automatically.",
     "update_install_failed": "Could not start the installation: {error}",
     "update_timeout": "The update task has not finished. Check its progress on the About page in the web console."
+  },
+  "team": {
+    "group_only": "Team commands are only available in groups.",
+    "default_name": "Team",
+    "none": "This group has no team. Create one with .team new <name> @members.",
+    "not_found": "No team named \"{team}\".",
+    "show": "Team \"{team}\" ({count} members){list}",
+    "list": "Teams in this group ({count}, ★ = active){list}",
+    "name_long": "The team name is too long. Use at most 20 characters.",
+    "too_many": "A group can have at most {max} teams.",
+    "full": "A team can have at most {max} members.",
+    "active": "The active team is now \"{team}\".",
+    "rm_usage": ".team rm @member // remove a member from the active team",
+    "no_perm": "Only the team's creator, the GM, group admins or the master may do this. Editing cards for the whole team requires the GM, a group admin or the master.",
+    "rename_usage": ".team rename [old name] <new name> // rename a team",
+    "exists": "A team named \"{team}\" already exists.",
+    "renamed": "Team \"{team}\" renamed to \"{new}\".",
+    "deleted": "Deleted team \"{team}\".",
+    "cleared": "Removed all members from team \"{team}\".",
+    "empty": "Team \"{team}\" has no members. Add some with .team add @member.",
+    "call": "{list}\n{text}",
+    "draw": "Drawn from team \"{team}\": {list}",
+    "result": "Team \"{team}\": {list}",
+    "sorted": "Team \"{team}\" by {attr}, highest first: {list}",
+    "no_attr": "Nobody in team \"{team}\" has recorded \"{attr}\".",
+    "unset": "Not recorded: {list}"
   }
 }

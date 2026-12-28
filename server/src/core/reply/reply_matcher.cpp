@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <vector>
 
 namespace dice {
 
@@ -29,6 +30,45 @@ bool ReplyMatcher::icontains(const std::string& haystack, const std::string& nee
 // Unified entry
 // ═══════════════════════════════════════════════════════════════
 
+/// 按 UTF-8 字符拆开，英文字母转成小写。
+static std::vector<std::string> characters(const std::string& text) {
+    std::vector<std::string> out;
+    for (const unsigned char c : text) {
+        if ((c & 0xC0) != 0x80 || out.empty()) out.emplace_back();
+        out.back() += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
+    }
+    return out;
+}
+
+double ReplyMatcher::similarity(const std::string& a, const std::string& b) {
+    const auto left = characters(a), right = characters(b);
+    if (left.empty() || right.empty() || left.size() > right.size() * 2 || right.size() > left.size() * 2 || right.size() > 400) return 0;
+    std::vector<size_t> row(right.size() + 1);   // 最长公共子序列
+    for (const auto& character : left) {
+        size_t diagonal = 0;
+        for (size_t i = 1; i <= right.size(); ++i) {
+            const size_t above = row[i];
+            row[i] = character == right[i - 1] ? diagonal + 1 : (std::max)(row[i], row[i - 1]);
+            diagonal = above;
+        }
+    }
+    return 2.0 * static_cast<double>(row.back()) / static_cast<double>(left.size() + right.size());
+}
+
+std::optional<std::pair<size_t, size_t>> ReplyMatcher::lengthRange(const std::string& text) {
+    std::string spec;
+    for (const char c : text) if (c != ' ') spec += c;
+    const auto number = [](const std::string& digits) -> std::optional<size_t> {
+        if (digits.empty() || digits.size() > 6 || digits.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+        return std::stoul(digits);
+    };
+    const auto dash = spec.find('-');
+    auto low = number(spec.substr(0, dash)), high = dash == std::string::npos ? low : number(spec.substr(dash + 1));
+    if (spec.starts_with(">=")) { low = number(spec.substr(2)); high = 1000000; }
+    if (spec.starts_with("<=")) { low = 0; high = number(spec.substr(2)); }
+    return low && high && *low <= *high ? std::optional(std::pair{*low, *high}) : std::nullopt;
+}
+
 bool ReplyMatcher::match(const std::string& input,
                           const std::string& matchContent,
                           MatchType matchType) const {
@@ -46,6 +86,17 @@ bool ReplyMatcher::match(const std::string& input,
             return matchRegex(input, matchContent);
         case MatchType::kSearch:
             return matchSearch(input, matchContent);
+        case MatchType::kSuffix:
+            return input.size() >= matchContent.size() && matchKeyword(input.substr(input.size() - matchContent.size()), matchContent);
+        case MatchType::kExclude:
+            return !icontains(input, matchContent);
+        case MatchType::kSimilar:
+            return similarity(input, matchContent) >= 0.7;
+        case MatchType::kLength: {
+            const auto range = lengthRange(matchContent);
+            const auto length = characters(input).size();
+            return range && length >= range->first && length <= range->second;
+        }
     }
 
     DICE_LOG_WARN("ReplyMatcher: unknown match type, defaulting to keyword");

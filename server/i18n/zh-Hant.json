@@ -304,7 +304,10 @@
     },
     "pool": {
       "usage": "骰池 .ww\n.ww <骰數> [成功線] // WOD 加骰池\n.ww <骰數>a<加骰線>c<成功線>+<附加成功> // 擴充寫法，如 .ww 10a8c7+2\na 預設 10，c 預設 8。",
-      "result": "**{nick}** 擲骰：`{expr}`"
+      "result": "**{nick}** 擲骰：`{expr}`",
+      "rule_show": "本群骰池的預設值：{rule}（a 加骰線，k 成功線，m 面數）",
+      "rule_set": "已將本群骰池的預設值設為 {rule}。",
+      "rule_cleared": "已恢復骰池的預設值 a10k8m10。"
     },
     "dx": {
       "usage": "雙十字 .dx\n.dx <骰數>c<臨界值>[±最終修正] // 雙十字爆骰，如 .dx 5c10+3，修正只在全部爆骰彙總後套用一次\n.dx <骰數>a<目標值> // 數成功骰池，WoD 用法，如 .dx 5a7"
@@ -379,7 +382,8 @@
     },
     "dnd": {
       "build": "為 **{nick}** 的冒險者生成隨機六維（降序）：{res}",
-      "total": "總計"
+      "total": "總計",
+      "build_named": "為 **{nick}** 的冒險者生成六維：{res}"
     },
     "sc": {
       "result": "**理智檢定**\n{output}"
@@ -433,7 +437,10 @@
       "success": "{nick} 的 {attr} 成長檢定：{res}\n成功！{attr} 成長 {change} 點 → {final}",
       "fail": "{nick} 的 {attr} 成長檢定：{res}\n未達成長，{attr} 無變化",
       "fail_grow": "{nick} 的 {attr} 成長檢定：{res}\n雖未成功，按失敗成長 {change} → {final}",
-      "default_name": "技能"
+      "default_name": "技能",
+      "marks": "{nick} 待成長的技能：{list}\n發送 .en 逐項進行成長檢定。",
+      "marks_empty": "目前人物卡沒有待成長的技能。技能檢定成功後會自動記錄。",
+      "marks_cleared": "已清空 {nick} 待成長的技能。"
     },
     "insane": {
       "temp": "{nick} 的瘋狂發作-臨時症狀:\n{res}",
@@ -452,6 +459,17 @@
     },
     "db": {
       "auto": "（傷害加值按力量+體型自動計算：{db}）"
+    },
+    "mh": {
+      "on": "本群已啟用神話淬鍊（可選規則）。",
+      "off": "本群已停用神話淬鍊。",
+      "added": "{nick} 已標記為受過神話淬鍊，之後的理智損失減半。",
+      "removed": "{nick} 已取消神話淬鍊標記。",
+      "state_on": "本群的神話淬鍊：啟用。",
+      "state_off": "本群的神話淬鍊：停用。",
+      "hardened": "{nick} 目前的人物卡：已淬鍊。",
+      "normal": "{nick} 目前的人物卡：未淬鍊。",
+      "effect": "神話淬鍊：損失由 {full} 減為 {loss}。"
     }
   },
   "fun": {
@@ -487,10 +505,38 @@
     "sleep": "{nick}：骰子去休息啦，晚安 zzz",
     "mrrp": "{nick} 的明日人品是 {res}",
     "zrrp": "{nick} 的昨日人品是 {res}",
-    "summon_empty": "召喚{self}，{nick}有何事？"
+    "summon_empty": "召喚{self}，{nick}有何事？",
+    "jsr": {
+      "invalid": "無法從 {face} 面骰中取出 {count} 個不重複的結果。"
+    },
+    "drl": {
+      "created": "已建立骰池 {name}：{face} 面，可抽取 {count} 次。用 .drl 抽取。",
+      "none": "本群沒有骰池，用 .drl new <面數> <次數># 建立。",
+      "finished": "骰池已抽完，用 .drl new 重新建立。",
+      "drawn": "{nick} 從 {name} 中抽到 {res}（剩餘 {left} 次）"
+    },
+    "who": {
+      "result": "{nick} 隨機排列的結果：{list}"
+    },
+    "rsr": {
+      "result": "{nick} 的暗影狂奔骰池 {count}D6：{dice}\n成功 {hits}，擲出 1 的骰子 {ones}{note}",
+      "glitch": "**失誤**",
+      "critical": "**嚴重失誤**"
+    },
+    "ek": {
+      "result": "{nick} 的{skill}共鳴性怪異檢定：{dice}\n判定值 {target}，成功數 {successes}：**{grade}**",
+      "fumble": "大失敗",
+      "failure": "失敗",
+      "single": "通常成功",
+      "double": "有效成功",
+      "triple": "極限成功",
+      "miracle": "奇蹟成功",
+      "catastrophe": "災難成功",
+      "build": "{nick} 的共鳴性怪異人物：{res}"
+    }
   },
   "help": {
-    "main": "Dice!Next 指令幫助\n· 擲骰：.r .rh .rb/.rp .ww .dx\n· 檢定：.ra .rc .rav對抗 .sc理智 .en成長\n· 人物卡：.st 錄卡 .pc 多卡管理\n· 生成：.coc .dnd .name\n· 牌堆：.deck .draw .gacha\n· 娛樂：.jrrp .nn .set\n· 管理：.bot .group .log .ob .dismiss .send\n· 帳號：.bind 綁定身份 .info 查看識別 .cloud 雲服務與授權\n輸入 .help <指令> 看詳情（如 .help ra）；.helpdoc 看全部條目。\nDice!Next 測試群：933145116\n如有故障或建議歡迎加群回饋",
+    "main": "Dice!Next 指令幫助\n· 擲骰：.r .rh .rb/.rp .ww .dx\n· 檢定：.ra .rc .rav對抗 .sc理智 .en成長\n· 人物卡：.st 錄卡 .pc 多卡管理\n· 團務：.game 開團 .team 小隊 .ri/.init 先攻\n· 生成：.coc .dnd .name\n· 牌堆：.deck .draw .gacha\n· 娛樂：.jrrp .nn .set\n· 管理：.bot .group .log .ob .dismiss .send\n· 帳號：.bind 綁定身份 .info 查看識別 .cloud 雲服務與授權\n輸入 .help <指令> 看詳情（如 .help ra）；.helpdoc 看全部條目。\nDice!Next 測試群：933145116\n如有故障或建議歡迎加群回饋",
     "unknown": "沒有找到「{topic}」的幫助。試試 .helpdoc 查看可用條目。",
     "redirect": "未找到「{topic}」，為你顯示相近詞條「{match}」。",
     "suggestions": "未找到「{topic}」，你可能想查：\n{list}",
@@ -499,37 +545,37 @@
       "rdx": "雙十字 .rdx\n.rdx <骰數>c<臨界值>[±最終修正] // 舊版 Dice 相容別名，與 .dx 完全相同，如 .rdx 5c10+3",
       "r": "擲骰 .r\n.r [運算式] [原因] // 擲骰，如 .r3d6+2 攻擊\n.rh [運算式] [原因] // 暗骰，結果私聊發給你\n.r <武器名> // 擲該武器的傷害，如 .r 沙漠之鹰；人物卡上用 .st &名稱=算式 錄入的優先\nN#<運算式> // 連擲 N 次\n預設骰的理由可不加空格，如 .rd測試。",
       "rh": "暗骰 .rh\n.rh [運算式] [原因] // 暗骰，結果私聊發給你，群裡只提示「<名> 進行了暗骰」\n.rah <技能> [成功率] // 暗檢定，結果同樣私聊，如 .rah 偵查 60\n.rch <技能> [成功率] // 同上\n房規（.setcoc）與獎懲骰照常生效，他人看不到點數。",
-      "ra": "檢定 .ra\n.ra <技能|屬性> [成功率] [原因] // COC 檢定，省略成功率時讀人物卡\n.ra <简单|困难|极难><技能> // 指定難度，如 .ra 困难侦查；简单為成功率翻倍\n.ra 自动成功<技能> // 失敗按成功計，大失敗不變\n.ra <卡名>:<技能> // 使用自己的另一張人物卡檢定\n.ra_<技能> // 暗檢定，與 .rah 相同\n.ra(<出目>)<成功率> // 預覽指定出目的成功等級文案，如 .ra(1)1、.ra(100)1\n例 .ra 偵查 / .ra 力量60。\n.ra 偵查-20 / .ra 偵查+20 // 在目前人物卡數值上暫時加減，卡片不變；偵查50時分別按30、70檢定\n.ra 力量+20-30 / .ra (力量+敏捷)/2 / .ra 偵查+1d10 // 支援加減乘除、% 取餘、^ 乘方、括號、擲骰、屬性名及 sqrt、max 等函數，結果向下取整\n預設、CoC7 與 CoC7R 下 .rc 同 .ra 使用 D100；切到 DND 後 .rc 使用 D20，六維屬性先換算調整值再加減。\n使用 .pc type coc7 / .pc type coc7r 或 .setcoc 切回 CoC；.setdnd on 切到 DND。",
+      "ra": "檢定 .ra\n.ra <技能|屬性> [成功率] [原因] // COC 檢定，省略成功率時讀人物卡\n.ra <简单|困难|极难><技能> // 指定難度，如 .ra 困难侦查；简单為成功率翻倍\n.ra 自动成功<技能> // 失敗按成功計，大失敗不變\n.ra <卡名>:<技能> // 使用自己的另一張人物卡檢定\n.ra_<技能> // 暗檢定，與 .rah 相同\n.ra(<出目>)<成功率> // 預覽指定出目的成功等級文案，如 .ra(1)1、.ra(100)1\n.ra 2d50 偵查 // 使用其他骰子檢定\n例 .ra 偵查 / .ra 力量60。\n.ra 偵查-20 / .ra 偵查+20 // 在目前人物卡數值上暫時加減，卡片不變；偵查50時分別按30、70檢定\n.ra 力量+20-30 / .ra (力量+敏捷)/2 / .ra 偵查+1d10 // 支援加減乘除、% 取餘、^ 乘方、括號、擲骰、屬性名及 sqrt、max 等函數，結果向下取整\n預設、CoC7 與 CoC7R 下 .rc 同 .ra 使用 D100；切到 DND 後 .rc 使用 D20，六維屬性先換算調整值再加減。\n使用 .pc type coc7 / .pc type coc7r 或 .setcoc 切回 CoC；.setdnd on 切到 DND。",
       "rx": "心理學 .rx\n.rx @調查員 [成功率] // 心理學暗骰，守秘人用，含成功等級的詳細結果私聊發給你\n省略成功率時讀對方人物卡的「心理學」，預設 10。群裡只出一句不劇透的回執。",
       "rb": "獎懲骰 .rb\n.rb [N] [檢定] // 獎勵骰，取低十位，如 .rb 偵查\n.rp [N] [檢定] // 懲罰骰，取高十位，如 .rp2 60",
-      "sc": "理智 .sc\n.sc <成功>/<失敗> [理智] // 理智檢定，自動扣 San 並存回人物卡，如 .sc 1/1d6\nCoC7：單次損失至少 5 點時自動檢定卡上 INT，成功則臨時瘋狂 1D10 小時；缺少 INT 時提示手動檢定。SAN 歸零提示永久瘋狂。指定 SAN 僅計算，不寫卡、不代用卡上 INT。\n.sc day // 以目前 SAN 開始新遊戲日，累計本群本卡 .sc 損失；達到日初 SAN 的五分之一判定不定性瘋狂\n.sc show // 查看累計；.sc day off // 停止累計\n遊戲日不會按現實午夜重設；.st 手動改卡不計入累計，重設累計不解除瘋狂。coc7r 使用獨立修訂規則。",
-      "st": "錄卡 .st\n.st <屬性><值> // 錄入或修改屬性，如 .st 力量50 敏捷60\n.st <屬性>±<值> // 增減屬性，支援骰子，如 hp-2、理智+1d3\n.st show // 查看目前人物卡\n.st show <卡名>:<屬性> // 查看自己的另一張卡\n.st <卡名>::<屬性><值> // 錄入到指定的卡，沒有時新建\n.st clr // 清空人物卡\n.st del <屬性> // 刪除某項屬性\nDND 錢幣支援 pp/gp/ep/sp/cp，扣款自動換開。",
-      "pc": "多角色卡 .pc\n.pc new <名字> // 新建人物卡\n.pc new <模板>:<名字> // 新建並按模板產生，如 .pc new pc:bg:希亞\n.pc tag <名字> // 把該卡綁定到目前群\n.pc untag // 解除目前綁定\n.pc rename <名字> // 給目前卡更名\n.pc list // 查看人物卡列表\n.pc del <名字> // 刪除人物卡\n.pc clr // 刪除自己的全部人物卡，需再次確認\n.pc @某人 // 查看他人在本群綁定的卡\n.pc build // 按範本產生屬性\n.pc temp [模板] // 列出產生模板或查看其內容\n.pc redo // 重新產生屬性\n.pc lock <w|r> // 鎖定寫入或讀取\n.pc unlock <w|r> // 解除鎖定",
+      "sc": "理智 .sc\n.sc <成功>/<失敗> [理智] // 理智檢定，自動扣 San 並存回人物卡，如 .sc 1/1d6\n.sc --half 1/1d6 // 損失減半（向上取整）；--cap=5 限制單次損失；.sc(30) 1/1d6 指定出目\nCoC7：單次損失至少 5 點時自動檢定卡上 INT，成功則臨時瘋狂 1D10 小時；缺少 INT 時提示手動檢定。SAN 歸零提示永久瘋狂。指定 SAN 僅計算，不寫卡、不代用卡上 INT。\n.sc day // 以目前 SAN 開始新遊戲日，累計本群本卡 .sc 損失；達到日初 SAN 的五分之一判定不定性瘋狂\n.sc show // 查看累計；.sc day off // 停止累計\n遊戲日不會按現實午夜重設；.st 手動改卡不計入累計，重設累計不解除瘋狂。coc7r 使用獨立修訂規則。",
+      "st": "錄卡 .st\n.st <屬性><值> // 錄入或修改屬性，如 .st 力量50 敏捷60\n.st <屬性>±<值> // 增減屬性，支援骰子，如 hp-2、理智+1d3\n.st show // 查看目前人物卡\n.st show <卡名>:<屬性> // 查看自己的另一張卡\n.st <卡名>::<屬性><值> // 錄入到指定的卡，沒有時新建\n.st <卡名>-<屬性><值> // 同上，如 .st 希亞-力量50 敏捷60\n.st clr // 清空人物卡\n.st del <屬性> // 刪除某項屬性\n.st del <屬性> <屬性> // 一次刪除多項，也可寫作 .st rm\nDND 錢幣支援 pp/gp/ep/sp/cp，扣款自動換開。\nDND 熟練：.st 隱匿*:0 // 熟練；隱匿*0.5:0 // 半個熟練；力量*:16 // 錄入力量並標記力量豁免熟練",
+      "pc": "多角色卡 .pc\n.pc new <名字> // 新建人物卡\n.pc new <模板>:<名字> // 新建並按模板產生，如 .pc new pc:bg:希亞\n.pc tag <名字> // 把該卡綁定到目前群\n.pc untag // 解除目前綁定\n.pc untag all // 解除所有視窗的綁定\n.pc rename <名字> // 給目前卡更名\n.pc list // 查看人物卡列表\n.pc tag <序號> // 用列表中的序號代替名字，.pc del、.pc rename 同樣可用\n.pc del <名字> // 刪除人物卡\n.pc clr // 刪除自己的全部人物卡，需再次確認\n.pc @某人 // 查看他人在本群綁定的卡\n.pc build // 按範本產生屬性\n.pc temp [模板] // 列出產生模板或查看其內容\n.pc redo // 重新產生屬性\n.pc lock <w|r> // 鎖定寫入或讀取\n.pc unlock <w|r> // 解除鎖定",
       "bind": "跨平台身分綁定 .bind\n.bind qq <真實QQ號> // QQ 官方 / Discord / KOOK 私聊申請；有正式 key 優先 OAuth，否則自動郵件\n.bind confirm // OAuth：網頁同意授權後，在原私聊確認\n.bind confirm <8位驗證碼> // 郵件：在原私聊提交郵件驗證碼，無須重填 QQ\n.bind qq <真實QQ號> email // 主動選擇或切換至郵件，需骰主啟用 SMTP\n.bind qq QQ-Official-<機器人ID>:<OpenID> // OneBot / Milky 視窗反向綁定官方使用者\n.bind qqgroup QQ-Official-<機器人ID>:<群OpenID> // 目標 OneBot / Milky 群內，由群主或管理綁定\n.bind discord <使用者ID> / .bind kook <使用者ID> // OneBot / Milky 視窗反向綁定平台使用者\n.info [qq|qqgroup] // 查看目前身分及端點；對應平台須先傳過訊息\n舊 .bind email <QQ> 與 .bind qq <QQ> <驗證碼> 僅作相容。頭像驗證已停用。\n.cloud auth [write] / .cloud confirm // 另行申請雲端人物卡權限，綁定不必先做此步驟。",
       "info": "視窗資訊 .info\n.info // 顯示目前視窗的類型、識別碼、業務號碼與已綁定端點\n.info qq // 依私聊使用者查看\n.info qqgroup // 依群查看\n業務號碼顯示為虛擬號時，表示尚未關聯真實 QQ，可用 .bind 關聯。",
       "cloud": "雲端服務 .cloud（需私聊）\n.cloud auth [write] // 申請帳號中心授權，預設唯讀，加 write 同時申請寫入\n.cloud confirm // 在網頁輸入驗證碼同意後，回到私聊確認\n.cloud status // 查看目前授權狀態\n.cloud logout // 清除本機授權\n.cloud list // 查看雲端人物卡\n.cloud pull <雲卡ID> [本機卡名] // 拉取雲卡到本機\n.cloud push <本機卡名> // 首次上傳本機卡\n.cloud sync <本機卡名> // 依上次同步的版本提交\n授權一次即可：雲人物卡讀寫與真實 QQ 核驗共用同一份權杖，不會自動同步。",
       "npc": "NPC .npc\n.npc new <名字> // 新建群組共享角色卡\n.npc list // 查看 NPC 列表\n.npc <名字> st <屬性><值> // 給該 NPC 錄屬性，如 .npc 張三 st 力量50\n.npc <名字> ra <技能> // 以該 NPC 代骰\n.npc show <名字> // 查看該 NPC\n.npc del <名字> // 刪除該 NPC\n.npc clr <名字> // 清空該 NPC 的屬性",
       "coc": "製卡 .coc\n.coc [數量] // 生成 COC7 調查員屬性",
-      "dnd": "製卡 .dnd\n.dnd [數量] // 生成 DND 屬性，4d6 取高 3",
-      "deck": "牌堆 .deck\n.deck // 查看牌堆一覽\n.draw <牌堆> [數量] // 抽牌，一次抽出的牌互不重複\n.draw _<牌堆> // 暗抽，結果私聊發給你\n.deck new <名稱>=<甲>|<乙>|<丙> // 建立本群的不放回牌堆，可寫 ::份數::牌面\n.deck set <名稱>=<牌堆|群成员|range 1 10> // 由現有牌堆、群成員或數字範圍建立\n.deck show <名稱> // 查看剩餘的牌\n.deck reset <名稱> // 恢復全部牌\n.deck del <名稱> // 刪除\n.deck session help // 管理團務私有牌堆（不放回）\n.gacha // 抽卡",
+      "dnd": "製卡 .dnd\n.dnd [數量] // 生成 DND 屬性，4d6 取高 3\n.dndx [數量] // 六個數值依次對應力量、體質、敏捷、智力、感知、魅力",
+      "deck": "牌堆 .deck\n.deck // 查看牌堆一覽\n.deck list <頁碼> // 翻頁；.draw search <詞> // 按名稱查找\n.draw keys <檔名> // 列出同一檔案裡的牌堆；.draw desc <牌堆> // 查看來源與作者\n.draw <牌堆> [數量] // 抽牌，一次抽出的牌互不重複\n.draw _<牌堆> // 暗抽，結果私聊發給你\n.deck new <名稱>=<甲>|<乙>|<丙> // 建立本群的不放回牌堆，可寫 ::份數::牌面\n.deck set <名稱>=<牌堆|群成员|range 1 10> // 由現有牌堆、群成員或數字範圍建立\n.deck show <名稱> // 查看剩餘的牌\n.deck reset <名稱> // 恢復全部牌\n.deck del <名稱> // 刪除\n.deck session help // 管理團務私有牌堆（不放回）\n.gacha // 抽卡",
       "jrrp": "人品 .jrrp\n.jrrp // 查看今日人品，每人每天固定",
       "bot": "骰娘 .bot\n.bot // 查看版本、表達式模式與骰主補充資訊\n.bot on / off // 開啟/關閉本群普通回應；需群管理權限\n.bot log|reply|roll|plugin on|off // 分別控制日誌、自訂回覆、擲骰、插件\n.bot text plain|markdown|default // 本群或私聊的回覆格式；default 清除會話覆蓋\n普通 off 不關閉獨立的 .log 記錄與控制；.bot、.dismiss 及獲授權的 .master 維運入口仍可用。是否允許 @ 骰娘臨時喚醒由骰主設定。\n徹底停用、黑名單和各操作權限另行生效。",
       "group": "群設定 .group\n.group [群號] state/info // 查看群狀態或資訊\n.group [群號] +<詞條> -<詞條> // 增刪群設定，如 +禁用回复 -禁用help\n.group [群號] clr // 清除本群設定\n.group [群號] ban <@成員> <分鐘|骰式> // 禁言，0 為解除\n.group [群號] kick <@成員> [更多成員] // 移出群聊\n.group [群號] card <@成員> [名片] // 修改群名片，省略名片為清除\n.group [群號] title <@成員> [頭銜] // 修改頭銜，需要骰娘是群主\n.group [群號] pause // 全體禁言\n.group [群號] restart // 解除全體禁言\n.group all +<詞條> -<詞條> // 對全部群批次設定，需要骰主或信任≥5\n成員管理需要群主、群管理員或信任≥4，且骰娘是群管理員。",
       "ob": "旁觀 .ob\n.ob // 查看說明\n.ob join // 加入旁觀\n.ob list // 查看旁觀名單\n.ob exit // 退出旁觀\n.ob on // 允許本群旁觀，需要群管理權限\n.ob off // 禁止本群旁觀，需要群管理權限\n.ob clr // 清空旁觀名單，需要群管理或本團 GM",
       "feedback": ".fb 內容　給骰主留言\n.fb dev 內容　向開發團隊回饋，確認後傳送\n私訊 .fb list 查看記錄，.fb 編號 查看詳情\n.fb reply 編號 內容　回覆\n.fb close 編號　關閉回饋\n完整指令為 .feedback。請勿填寫隱私或金鑰。",
       "send": "留言 .send\n.send <留言> // 把留言轉交給骰主\n.send group <群號> <訊息> // 骰主主動發送到群\n.send user <QQ號> <訊息> // 骰主主動發送給使用者\n.send <me|this> <訊息> // 傳送給自己或目前視窗",
-      "log": "跑團記錄 .log\n.log live [團名] // 開啟即時雲日誌並取得觀看網址（需 BDC 金鑰）\n.log fork <原觀看連結> [新名稱] // 複製歷史到新連結，也可用「編碼#檢視密碼」或「編碼 檢視密碼」續寫\n.log new [名稱] // 新建並開始記錄\n.log on // 繼續記錄\n.log off // 暫停記錄\n.log end // 結束並上傳，傳送連結與群檔案\n.log halt // 強行結束，不上傳\n.log list // 查看日誌列表\n.log get [名稱] // 重新上傳並取連結\n.log del <名稱> // 刪除日誌\n.log stat [名稱] [--all] // 查看檢定統計，--all 查看全團\n.log export [名稱] // 只傳群檔案，不上傳\n.log type <txt|html> // 設定群檔案格式，需要群管理權限\n.log <time|timer> // 計時\n.log masterget <群號> [名稱] // 骰主跨群取連結",
+      "log": "跑團記錄 .log\n.log live [團名] // 開啟即時雲日誌並取得觀看網址（需 BDC 金鑰）\n.log fork <原觀看連結> [新名稱] // 複製歷史到新連結，也可用「編碼#檢視密碼」或「編碼 檢視密碼」續寫\n.log new [名稱] // 新建並開始記錄\n.log on // 繼續記錄\n.log off // 暫停記錄\n.log set <名稱> // 換成另一份日誌繼續記錄\n.log end // 結束並上傳，傳送連結與群檔案\n.log halt // 強行結束，不上傳\n.log list // 查看日誌列表\n.log info [名稱] // 查看日誌的狀態、條數與時長\n.log rename [舊名稱] <新名稱> // 給日誌更名\n.log get [名稱] // 重新上傳並取連結\n.log temp // 上傳到目前為止的內容，記錄不中斷\n.log del <名稱> // 刪除日誌\n.log stat [名稱] [--all] // 查看檢定統計，--all 查看全團\n.log export [名稱] // 只傳群檔案，不上傳\n.log type <txt|html> // 設定群檔案格式，需要群管理權限\n.log <time|timer> // 計時\n.log masterget <群號> [名稱] // 骰主跨群取連結",
       "nn": "暱稱 .nn\n.nn <新名> // 設定你在骰娘處顯示的名字\n.nn // 清除暱稱\n.nn clr // 清除所有群和私聊的暱稱",
-      "set": "預設骰與規則系統 .set\n.set <1-9999> // 設定自己的預設骰面數，.r 不帶表達式時使用\n.set // 清除個人預設骰覆蓋（通常回到 D100；群規則包可設定群預設骰）\n.set list / show // 列出已啟用規則包及目前群規則\n.set <規則鍵> // 群管理切換本群規則包，如 coc7、coc7r；可用鍵以 list 為準\n切換規則包會更新群預設骰；已有個人預設骰仍優先。不會自動改寫舊人物卡。\nCOC 大成功/大失敗房規另用 .setcoc，詳見 .help setcoc。",
-      "ww": "骰池 .ww\n.ww <N> [成功線] // WOD 加骰池，舊寫法，如 .ww 5 或 .ww 5 7\n.ww <N>a<加骰線>c<成功線>[+附加成功] // 擴充寫法，如 .ww 10a8c7+2\n.ww <屬性>[+屬性][a<加骰線>] // 以人物卡屬性作骰數，如 .ww 力量+格斗a9\n加骰線預設 10，成功線預設 8。成功骰以⑦⑧⑨⑩標註，逐輪列出骰池和成功數。",
+      "set": "預設骰與規則系統 .set\n.set <1-9999> // 設定自己的預設骰面數，.r 不帶表達式時使用\n.set // 清除個人預設骰覆蓋（通常回到 D100；群規則包可設定群預設骰）\n.set list / show // 列出已啟用規則包及目前群規則\n.set coc / .set dnd // 切換到 COC7 或 DND5E\n.set <規則鍵> // 群管理切換本群規則包，如 coc7、coc7r；可用鍵以 list 為準\n切換規則包會更新群預設骰；已有個人預設骰仍優先。不會自動改寫舊人物卡。\nCOC 大成功/大失敗房規另用 .setcoc，詳見 .help setcoc。",
+      "ww": "骰池 .ww\n.ww <N> [成功線] // WOD 加骰池，舊寫法，如 .ww 5 或 .ww 5 7\n.ww <N>a<加骰線>c<成功線>[+附加成功] // 擴充寫法，如 .ww 10a8c7+2\n.ww <N>a<加骰線>k<成功線>m<面數> // 使用其他面數的骰子，如 .ww 10a6k5m6\n.setww a8k6m9 // 設定本群的預設值，需要群管理權限\n.ww <屬性>[+屬性][a<加骰線>] // 以人物卡屬性作骰數，如 .ww 力量+格斗a9\n加骰線預設 10，成功線預設 8。成功骰以⑦⑧⑨⑩標註，逐輪列出骰池和成功數。",
       "dx": "雙十字 .dx\n.dx <骰數>c<臨界值>[±最終修正] // 擲 d10，達到臨界值即爆骰加骰，如 .dx 5c10+3\n.dx <骰數> <臨界值> // 同上的分寫形式\n.rdx // 舊版相容別名，與 .dx 完全相同\n最終修正只在全部輪次彙總後套用一次。這是雙十字專用判定，與普通擲骰不同。",
-      "rav": "對抗 .rav\n.rav <甲> <乙> // 對抗檢定，雙方各擲 d100，先比成功等級，等級相同再比骰點\n.rav <技能> @某人 // 與被 @ 的人對抗\n例 .rav 鬥毆 60 / .rav 偵查 @某人。",
+      "rav": "對抗 .rav\n.rav <甲> <乙> // 對抗檢定，雙方各擲 d100，先比成功等級，等級相同再比骰點\n.rav 鬥毆70 閃避40 / .rav 困難鬥毆 @某人 // 指定數值或難度\n.rav(<甲出目>,<乙出目>) <甲> <乙> // 指定出目，省略的一方照常投擲\n.rav <技能> @某人 // 與被 @ 的人對抗\n例 .rav 鬥毆 60 / .rav 偵查 @某人。",
       "ba": "BRP檢定 .ba\n.ba <技能|屬性> [成功率] [原因] // d100 低骰檢定，省略成功率時讀人物卡\n.ba <技能> @某人 // 代被 @ 的人擲骰\n成功等級：大成功 ≤ 技能/20，特殊成功 ≤ 技能/5，成功 ≤ 技能，失敗 > 技能，大失敗為 100 或失敗且出目 99。\n支援 N# 連擲。例 .ba 偵查 / .ba 鬥毆60。",
       "bav": "BRP對抗 .bav\n.bav <主動> <被動> // BRP 抵抗表對抗，兩側可填屬性名（讀卡）或數值\n目標% = 50 +（主動 − 被動）×5，擲 1d100 ≤ 目標則主動方勝。例 .bav 力量 體型。",
-      "en": "成長 .en\n.en <技能> [技能值] [([失敗成長]/)成功成長] // COC 技能成長檢定，d100 大於當前值或大於 95 則成長並寫回卡\n.en <技能> <技能> // 批量成長，也可寫作 .en 偵查|聆聽\n成長值以 +/- 開頭，省略時預設 +1d10。",
+      "en": "成長 .en\n.en <技能> [技能值] [([失敗成長]/)成功成長] // COC 技能成長檢定，d100 大於當前值或大於 95 則成長並寫回卡\n.en <技能> <技能> // 批量成長，也可寫作 .en 偵查|聆聽\n.en // 檢定成功過的技能逐項成長；.en list 查看，.en clr 清空\n.en(<出目>) <技能> // 指定出目\n成長值以 +/- 開頭，省略時預設 +1d10。",
       "ti": "瘋狂症狀 .ti\n.ti // 抽取 COC7 臨時瘋狂症狀\n.li // 抽取 COC7 總結瘋狂症狀\n包含恐懼與躁狂子表，用於角色失去理智後的表現。",
       "setcoc": "COC 房規 .setcoc\n.setcoc <0-7> // 修改目前群、目前骰娘帳號的房規，需群管理權限\n.setcoc show // 查看；.setcoc help / list // 查看全部規則\n.setcoc clr // 恢復規則 0；.setcoc dg // 規則 6\n以下 A 為技能值，D 為 D100 點數；整數除法向零取整。先判大成功/大失敗，再判普通成功等級。\n0（預設）：D=1 大成功；A<50 時 D≥96 大失敗，A≥50 時 D=100 大失敗。\n1：A<50 時 D=1 大成功，A≥50 時 D≤5 大成功；大失敗同 0。\n2：D≤5 且 D≤A 大成功；D=100 或 D≥96 且檢定失敗時大失敗。\n3：D≤5 大成功；D≥96 大失敗。\n4：D≤5 且 D≤A/10 大成功；D=100 大失敗，或 A<50 且檢定失敗、D≥96+A/10 時大失敗。\n5：D≤2 且 D<A/10 大成功（嚴格小於）；A<50 時 D≥96 大失敗，A≥50 時 D≥99 大失敗。\n6（DG）：成功且 D=1 或雙數 11/22/…/99 時大成功；失敗且 D=100 或雙數時大失敗；其餘只分成功/失敗，無困難/極難。A=100、D=100 為普通成功。\n7：無大成功/困難成功；D<96 時，D=1 或 D≤A/5 為極難，其餘按 A 判定；D=96–99 時，(90−A)/20+D≥100 為大失敗，否則失敗；D=100 大失敗。例如 A=50 時 98–100 大失敗。\n規則 0–5 的其餘成功：D≤A/5 極難，D≤A/2 困難，D≤A 普通成功，否則失敗。\n影響 COC 檢定（含獎勵/懲罰骰）；不改變普通 .r 點數或其他規則系統。coc7r 獨立儲存房規。",
-      "name": "起名 .name\n.name [cn|en|jp|enzh] [數量] // 隨機生成中文、英文、日文或英文中譯姓名\n.gn // .name 的別名",
+      "name": "起名 .name\n.name [cn|en|jp|enzh] [數量] // 隨機生成中文、英文、日文或英文中譯姓名\n.name <男|女> // 指定性別，如 .name cn 女 3\n.gn // .name 的別名",
       "sleep": "休息 .sleep\n.sleep // 休息一下，返回一句休息提示語",
       "mrrp": "人品 .mrrp\n.mrrp // 提前查看明天的運氣，按使用者與日期確定性生成",
       "zrrp": "人品 .zrrp\n.zrrp // 回顧昨天的運氣，按使用者與日期確定性生成",
@@ -538,13 +584,25 @@
       "hiy": "統計 .hiy\n.hiy // 查看全部檢定合計\n.hiy <技能> // 查看該技能的出目次數、成功次數、成功率與各等級分佈",
       "setsn": "名片設定 .setsn\n.setsn <屬性...> // 設定本群 .sn 名片顯示哪些屬性，最多 5 條，預設 hp san dex，需要群主或管理員權限",
       "sn": "狀態名片 .sn\n.sn // 沿用個人設定，未設定時使用群預設屬性\n.sn hp mp san // 按輸入順序顯示，未錄入的屬性略過\n.sn {nick} SAN{san} // 自訂狀態內容\n.sn auto [on|off] // 屬性變化時同步名片；QQ 官方回覆始終讀取目前值\n.sn off // 停用自己的狀態名片\nQQ 官方不支援修改真實群名片，改為回覆頂部顯示；骰主可在 基礎設定 → 回覆與顯示 → QQ 官方 SN 狀態行 選擇彩色文字（可選顏色）、引用、普通文字、自訂格式或關閉。關閉後玩家設定仍保留。\n其他支援的平台會實際修改名片；.setsn 設定群預設屬性。\n[[bar:HP|{hp}|{hpmax}]] 是在擲骰文案中插入狀態條的獨立功能。\n預設關閉。開啟後，未單獨設定的玩家在 .st 修改屬性時自動同步群名片；個人 .sn auto on/off 的選擇優先。",
-      "ri": "先攻 .ri\n.ri [±調整] [名字] // 投 d20+調整並加入先攻列表\n.init // 查看先攻排序\n.init clr // 清空先攻列表\n.init del <名字> // 從列表中刪除",
+      "ri": "先攻 .ri\n.ri [±調整] [名字] // 投 d20+調整並加入先攻列表\n.ri 龍+8，狼 -1，希亞 // 一次加入多個單位，調整可寫在名字後；減值前留空格\n.init // 查看先攻排序\n.init end // 結束目前回合，輪到下一位；一輪走完自動進入下一輪\n.init set <名字> <數值或算式> // 修改先攻\n.init reset // 全部重新投擲\n.init clr // 清空先攻列表\n.init del <名字> // 從列表中刪除",
       "welcome": "入群歡迎 .welcome\n.welcome <文字> // 設定入群歡迎詞，支援 {at}\n.welcome show // 查看目前歡迎詞\n.welcome off // 關閉歡迎詞",
       "dismiss": "退群 .dismiss\n.dismiss // 讓骰娘退出本群，需要群管理或骰主權限\n.dismiss <骰娘帳號或後四位> // 群裡有多個骰娘時指定退群的一個\n.dismiss <群號> // 私聊使用，讓骰娘退出該群",
       "rules": "規則 .rules\n.rules <詞條> // 按本群預設規則書速查詞條\n.rules <規則書>:<詞條> // 指定規則書，如 .rules coc:大失敗、.rules dnd:借機攻擊\n.ruleset <規則書> // 設定本群預設規則書",
       "plugin": "外掛 .plugin\n.plugin list // 列出外掛與本群啟停狀態\n.plugin on <名稱> // 在本群啟用某外掛\n.plugin off <名稱> // 在本群停用某外掛\n.plugin all <on|off> // 批次啟停\n僅群主或管理員可操作。",
-      "game": "團務 .game\n.game new <團名> // 開團，開團者成為 GM\n.game open <16位團號> // 在其他群接入同一團，需要 GM\n.game join // 上桌\n.game exit // 退出\n.game master // 自任 GM，或列出目前 GM\n.game state // 查看團狀態\n.game set <變數> <值> // 設定團變數，需要 GM\n.game call // 點名全體玩家，需要 GM\n.game kick <QQ> // 把人踢下桌，需要 GM\n.game close // 關閉目前群的領域\n.game over // 結團\n.game rou <面數>[*<份數>] // 輪盤骰，需要 GM\n.game rou <hist|reset|clr> // 查看記錄、復原、清空"
-    }
+      "game": "團務 .game\n.game new <團名> // 開團，開團者成為 GM\n.game open <16位團號> // 在其他群接入同一團，需要 GM\n.game join // 上桌\n.game exit // 退出\n.game master // 自任 GM，或列出目前 GM\n.game state // 查看團狀態\n.game set <變數> <值> // 設定團變數，需要 GM\n.game call // 點名全體玩家，需要 GM\n.game kick <QQ> // 把人踢下桌，需要 GM\n.game close // 關閉目前群的領域\n.game over // 結團\n.game rou <面數>[*<份數>] // 輪盤骰，需要 GM\n.game rou <hist|reset|clr> // 查看記錄、復原、清空",
+      "team": "小隊 .team\n.team new <隊名> @成員 // 建立小隊，或把成員加入已有的小隊\n.team add @成員 / .team add me // 加入目前小隊\n.team rm @成員 / .team leave // 移出成員，或自己退出\n.team // 查看目前小隊\n.team list / .team set <隊名> // 列出小隊，切換目前小隊\n.team <屬性> // 按屬性從高到低排列，如 .team 敏捷\n.team call [內容] // @ 全隊\n.team draw [人數] // 隨機抽取成員\n.team r 1d6 / .team ra 偵查 / .team sc 1/1d6 // 全隊依次擲骰、檢定\n.team st hp-1d4 // 全隊錄卡，需要 GM、群管理員或骰主\n.team rename <新隊名> / .team clear / .team del // 更名、清空、刪除",
+      "jsr": "不重複骰 .jsr\n.jsr <次數>#<面數> [原因] // 投擲多次，結果互不重複，如 .jsr 3#10\n結果同時存入本群骰池，可用 .drl 逐個抽取。",
+      "drl": "抽籤 .drl\n.drl new <面數> <次數># [名稱] // 建立本群的骰池，如 .drl new 10 5#\n.drl // 抽取一次，結果不重複\n.drlh // 抽取一次，結果私聊告知",
+      "who": "打亂順序 .who\n.who <甲> <乙> <丙> // 隨機排列，可用於決定行動或發言順序",
+      "rsr": "暗影狂奔 .rsr\n.rsr <骰數> // 投擲 D6 骰池，5 和 6 為成功；過半數為 1 時失誤，沒有成功則為嚴重失誤",
+      "ek": "共鳴性怪異 .ek\n.ek <技能> // 骰數為技能等級，判定值為技能加對應屬性\n.ek <技能>+<骰數> [判定值] // 增加骰數，或指定判定值，如 .ek 檢索+2 6\n.ek <技能> <屬性+技能> // 用人物卡的數值計算判定值，如 .ek 檢索 知力+檢索\n.ek <技能><等級> / .ek <骰數> <判定值> // 不使用人物卡\n.ekgen [數量] // 生成人物屬性",
+      "find": "查找幫助 .find\n.find <詞> [詞] // 在全部幫助條目的標題與正文中查找，多個詞須同時出現\n.find <詞> --page=2 // 查看下一頁",
+      "mh": "神話淬鍊 .mh\n.mh <on|off> // 啟用或停用本群的神話淬鍊（COC 可選規則），需要群管理權限\n.mh // 查看本群與目前人物卡的狀態\n.mh <add|del> // 手動標記或取消標記目前人物卡\n啟用後，克蘇魯神話高於理智的調查員，此後的理智損失減半（向上取整）。",
+      "setrav": "對抗規則 .setrav\n.setrav 1 // 雙方成功等級相同時，技能值高的一方獲勝\n.setrav 2 // 雙方成功等級相同時，出目小的一方獲勝（預設）\n.setrav show // 查看；.setrav clr // 恢復預設\n需要群管理權限。",
+      "setww": "骰池預設值 .setww\n.setww a<加骰線>k<成功線>m<面數> // 設定本群 .ww 的預設值，如 .setww a8k6m9，未寫的項使用原本的預設值\n.setww show // 查看；.setww clr // 恢復為 a10k8m10\n需要群管理權限。"
+    },
+    "found": "找到 {count} 條幫助（第 {page}/{pages} 頁）：{list}",
+    "found_more": "用 .find {topic} --page={next} 查看下一頁"
   },
   "ai": {
     "group_only": "該指令只能在群裡使用。",
@@ -814,7 +872,12 @@
       "enabled_set": "已開啟本群跑團計時。",
       "state_on": "本群跑團計時：已開啟（.log timer off 關閉）。",
       "state_off": "本群跑團計時：已關閉（.log timer on 開啟）。"
-    }
+    },
+    "switched": "已暫停日誌「{name}」（已記錄 {count} 條）。",
+    "info": "日誌 #{id}-{name}【{state}】\n訊息 {count} 條，參與者 {players} 位\n建立於 {created}，最後記錄 {date}\n累計時長 {total}",
+    "rename_usage": ".log rename <新名稱> // 給目前或最近的日誌更名\n.log rename <舊名稱> <新名稱> // 給指定的日誌更名",
+    "name_exists": "本群已有名為「{name}」的日誌。",
+    "renamed": "日誌「{old}」已更名為「{name}」。"
   },
   "reply": {
     "on": "自訂回覆已開啟。",
@@ -829,7 +892,11 @@
     "mode_keyword": "完全匹配",
     "mode_prefix": "前綴匹配",
     "mode_search": "包含",
-    "mode_regex": "正則表達式"
+    "mode_regex": "正則表達式",
+    "mode_suffix": "後綴匹配",
+    "mode_exclude": "不包含",
+    "mode_similar": "相似匹配",
+    "mode_length": "字數"
   },
   "pc": {
     "usage": "多角色卡 .pc\n.pc new <名字> // 新建人物卡\n.pc new <模板>:<名字> // 新建並按模板產生，如 .pc new pc:bg:希亞\n.pc tag <名字> // 把該卡綁定到目前群\n.pc untag // 解除目前綁定\n.pc rename <名字> // 給目前卡更名\n.pc list // 查看人物卡列表\n.pc del <名字> // 刪除人物卡\n.pc clr // 刪除自己的全部人物卡，需再次確認\n.pc @某人 // 查看他人在本群綁定的卡\n.pc build // 按範本產生屬性\n.pc temp [模板] // 列出產生模板或查看其內容\n.pc redo // 重新產生屬性\n.pc lock <w|r> // 鎖定寫入或讀取\n.pc unlock <w|r> // 解除鎖定",
@@ -867,7 +934,8 @@
     "templates": "可用人物卡生成模板：\n{list}",
     "template_items": "生成模板 {name}：\n{list}",
     "clear_confirm": "此操作會刪除你的全部 {count} 張人物卡，且無法復原。確認刪除請發送 .pc clr all。",
-    "cards_cleared": "{nick} 已刪除 {count} 張人物卡。鎖定寫入的卡已保留。"
+    "cards_cleared": "{nick} 已刪除 {count} 張人物卡。鎖定寫入的卡已保留。",
+    "unbound_all": "已解除 {nick} 在 {count} 個視窗的人物卡綁定。"
   },
   "deck": {
     "usage": "抽牌 .draw\n.draw <牌堆名> // 從牌堆抽一張\n.draw<N> <牌堆名> // 抽多張，如 .draw3 牌堆名",
@@ -900,7 +968,15 @@
     "session_generators": ".deck session range <名稱> <起點> <終點> [正步長] // 從整數範圍建立；單個數字表示 0 至該數，最多 10000 張\n.deck session members <名稱> // 從目前帳號快取的本群成員建立，保留暱稱快照；快取未就緒時請稍後重試",
     "session_created": "已建立或替換不放回牌堆「{name}」，使用 .draw {name} 抽取。",
     "session_reset": "已重設牌堆「{name}」，全部牌恢復可抽。",
-    "all_drawn": "牌堆「{name}」已抽完，共抽出 {count} 張。"
+    "all_drawn": "牌堆「{name}」已抽完，共抽出 {count} 張。",
+    "reloaded": "已重新讀取牌堆，共 {count} 個。",
+    "desc": "牌堆「{name}」\n牌面 {count} 條，來自檔案 {file}",
+    "desc_title": "標題：{text}",
+    "desc_author": "作者：{text}",
+    "desc_version": "版本：{text}",
+    "desc_brief": "簡介：{text}",
+    "found": "找到 {count} 個牌堆：{list}",
+    "page": "第 {page}/{pages} 頁，用 .deck list <頁碼> 翻頁"
   },
   "mod": {
     "info": "模組 {name}（{id}）\n狀態：{state}\n版本：{version}\n作者：{author}\n簡介：{brief}",
@@ -1167,7 +1243,11 @@
     "set": "已設定本群 COC7 檢定房規為 規則{rule}。",
     "show": "目前 COC7 檢定房規：規則{rule}（.setcoc 0-7 設定、.setcoc clr 清除）。\n使用 .setcoc help 查看 0–7 各規則的含義。",
     "cleared": "已清除房規，恢復預設（規則0）。",
-    "invalid": "房規參數應為 0-7。\n.setcoc <0-7> // 設定本群房規\n.setcoc show // 查看目前房規\n.setcoc clr // 清除房規\n使用 .setcoc help 查看 0–7 各規則的含義。"
+    "invalid": "房規參數應為 0-7。\n.setcoc <0-7> // 設定本群房規\n.setcoc show // 查看目前房規\n.setcoc clr // 清除房規\n使用 .setcoc help 查看 0–7 各規則的含義。",
+    "rav_rule1": "等級相同時技能值高的一方獲勝",
+    "rav_rule2": "等級相同時出目小的一方獲勝",
+    "rav_show": "本群的對抗規則：{rule}。",
+    "rav_set": "已設定本群的對抗規則：{rule}。"
   },
   "dnd": {
     "ss": {
@@ -1200,8 +1280,10 @@
       "stat": "{nick} 的死亡豁免：成功 {s}/3，失敗 {f}/3"
     },
     "rc": {
-      "usage": "DND檢定 .rc\n.rc <屬性>[+調整] [原因] // DND 模式檢定，如 .rc 力量+2\n.rc 優勢/劣勢 <屬性>[+調整] [原因] // 帶優勢或劣勢，如 .rc 優勢 力量+2",
-      "result": "**{nick}** 的 **{attr}** 檢定：`{roll} {mod} = {total}`"
+      "usage": "DND檢定 .rc\n.rc <屬性>[+調整] [原因] // DND 模式檢定，如 .rc 力量+2\n.rc <屬性> <優勢|劣勢> // 優勢、劣勢寫在前面或後面都可以\n.rc <屬性> dc15 // 判斷是否達到目標值\n.rc 3#<屬性> // 連續檢定",
+      "result": "**{nick}** 的 **{attr}** 檢定：`{roll} {mod} = {total}`",
+      "pass": "目標 DC {dc}：**成功**",
+      "miss": "目標 DC {dc}：**失敗**"
     },
     "rdc": {
       "usage": "DND調整值檢定 .rdc\n.rdc [輪數#] [B/P] [屬性或技能] [±加值或骰式] [理由] [成功閾值] // 如 .rdc 3# B 力量+2 破門 15\n屬性按（屬性值-10)/2 向下取整，技能讀取獨立檢定加值。B 取高、P 取低，輪數最多 9。\n加值可寫 +2 或 +1d4，支援緊湊寫法 .rdc3#+1d4力量 15。",
@@ -1209,6 +1291,11 @@
       "turns": "輪數必須為 1 至 9。",
       "no_value": "找不到 DND 屬性或技能「{attr}」。",
       "result": "**{nick}** 的 **{attr}** 調整值檢定{reason}：\n{detail}"
+    },
+    "hp": {
+      "down": "{nick} 的生命值歸零，陷入昏迷。輪到自己時用 .ds 進行死亡豁免。",
+      "dead": "溢出的傷害達到生命值上限，{nick} 當場死亡。",
+      "hurt": "{nick} 在昏迷中受到傷害，死亡豁免失敗 +1（成功 {s}/3，失敗 {f}/3）。"
     }
   },
   "setdnd": {
@@ -1239,7 +1326,15 @@
     "list": "先攻順序：\n{list}",
     "empty": "目前沒有先攻記錄，用 .ri 加入。",
     "cleared": "先攻列表已清空。",
-    "removed": "已移除 {name} 的先攻。"
+    "removed": "已移除 {name} 的先攻。",
+    "rolled_batch": "已加入 {count} 個先攻單位：{detail}",
+    "turn": "第 {round} 輪，目前行動：{name}",
+    "ended": "{name} 的回合結束。",
+    "missing": "先攻列表裡沒有：{name}",
+    "del_usage": ".init del <名字> [名字] // 從先攻列表中刪除",
+    "set": "已將 {name} 的先攻設為 {value}。",
+    "set_usage": ".init set <名字> <數值或算式> // 設定先攻，如 .init set 希亞 1d20+3",
+    "reset": "已重新投擲全部先攻。"
   },
   "sn": {
     "group_only": "設定名片只能在群裡使用哦。",
@@ -1412,5 +1507,31 @@
     "update_installing_android": "即將在手機上開啟 {latest} 的系統安裝介面，請在手機上點「安裝」完成更新。安裝時 Dice!Next 會短暫離線，完成後自動恢復。",
     "update_install_failed": "無法開始安裝更新：{error}",
     "update_timeout": "更新工作長時間未完成，請在網頁「關於專案」頁面查看進度。"
+  },
+  "team": {
+    "group_only": "小隊指令僅在群聊中可用。",
+    "default_name": "小隊",
+    "none": "本群還沒有小隊，用 .team new <隊名> @成員 建立。",
+    "not_found": "沒有名為「{team}」的小隊。",
+    "show": "小隊「{team}」（{count} 人）{list}",
+    "list": "本群的小隊（{count} 支，★ 為目前小隊）{list}",
+    "name_long": "隊名過長，請控制在 20 個字以內。",
+    "too_many": "每個群最多 {max} 支小隊。",
+    "full": "每支小隊最多 {max} 人。",
+    "active": "目前小隊已設為「{team}」。",
+    "rm_usage": ".team rm @成員 // 將成員移出目前小隊",
+    "no_perm": "只有小隊的建立者、GM、群管理員或骰主可以這樣做；全隊錄卡需要 GM、群管理員或骰主。",
+    "rename_usage": ".team rename [原隊名] <新隊名> // 給小隊更名",
+    "exists": "已有名為「{team}」的小隊。",
+    "renamed": "小隊「{team}」已更名為「{new}」。",
+    "deleted": "已刪除小隊「{team}」。",
+    "cleared": "已清空小隊「{team}」的成員。",
+    "empty": "小隊「{team}」還沒有成員，用 .team add @成員 加入。",
+    "call": "{list}\n{text}",
+    "draw": "從小隊「{team}」中抽到：{list}",
+    "result": "小隊「{team}」：{list}",
+    "sorted": "小隊「{team}」的{attr}，從高到低：{list}",
+    "no_attr": "小隊「{team}」沒有人錄入「{attr}」。",
+    "unset": "未錄入：{list}"
   }
 }

@@ -94,7 +94,7 @@ TEST(NicknameCommand, DefaultPlaceholderDoesNotHideNnOrReappearAfterUntag) {
     ASSERT_EQ(f.cards.boundCard("1000", "2000"), "");
     ASSERT_TRUE(f.cards.cardExists("1000", "随春生"));
     const auto list = f.run(".pc list");
-    ASSERT_TRUE(list.find("★默认卡(0)") != std::string::npos);
+    ASSERT_TRUE(list.find("★1. 默认卡(0)") != std::string::npos);
     const auto unboundRoll = f.run("。r");
     ASSERT_TRUE(unboundRoll.rfind("<随春生>|", 0) == 0);
     // Fix name resolution, not the default card's key or global metadata.

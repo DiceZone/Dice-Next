@@ -130,6 +130,7 @@ add_library(dice-image-resources STATIC
     src/service/image_resource_api.cpp
     src/service/image_archive.cpp
     src/service/deck_package.cpp
+    src/core/deck/deck_document.cpp
     src/service/image_transcode.cpp
     src/storage/gb18030_decode.cpp
 )

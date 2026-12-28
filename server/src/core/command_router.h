@@ -46,6 +46,7 @@
 #include "../storage/database.h"
 #include "rules_lock.h"
 #include "check_roll_override.h"
+#include "card_text.h"
 #include "master_delivery.h"
 #include "command_prefix_policy.h"
 #include "legacy_clock_command.h"
@@ -564,30 +565,17 @@ private:
         auto CAT = [](const char* c, std::optional<std::string> r) { if (r) s_replyCat = c; return r; };
         auto RM = [&CAT](std::optional<std::string> r) { return CAT("roll", std::move(r)); };
 
+        if (auto r = CAT("fun", tryHandleTableDice(loc, msg, cmd))) return *r;  // .jsr/.drl/.who/.rsr/.ek/.find（须在 .r 前）
         // Opposed rolls have two sides. Their main template describes the initiator.
         if (auto r = RM(tryHandleRAV(loc, msg, cmd, pmsg))) return *r;
         if (auto r = RM(tryHandleBrpResist(loc, msg, cmd, pmsg))) return *r;
 
         // All single-character rolls share one subject for checks, template reads, bars
         // and hidden results. Select it before the handler renders even nested templates.
-        auto singleRoll = [&]() -> std::optional<std::string> {
-            if (auto r = tryHandleHiddenPool(loc, pmsg, cmd, context.actor)) return r;
-            if (auto r = tryHandleRdc(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleRdx(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleRoll(loc, pmsg, cmd, context.actor)) return r;
-            if (auto r = tryHandleRx(loc, msg, cmd, pmsg, context.actor)) return r;
-            if (auto r = tryHandleBrpCheck(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleCheck(loc, pmsg, cmd, context.actor)) return r;
-            if (auto r = tryHandleBP(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleSC(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleWW(loc, pmsg, cmd)) return r;
-            if (auto r = tryHandleDX(loc, pmsg, cmd)) return r;
-            return tryHandleEn(loc, pmsg, cmd);
-        };
         const auto proxyNote = proxied && !isRxCommand(cmd)
             ? i18n_.tr(loc, "dice.proxy_note", {{"agent", displayName(msg)}}) : std::string();
         if (proxied) context.select(pmsg);
-        if (auto r = RM(singleRoll())) {
+        if (auto r = RM(playerRoll(loc, msg, pmsg, cmd, context.actor))) {
             if (!proxyNote.empty() && !r->empty()) *r = proxyNote + *r;
             return *r;
         }
@@ -611,6 +599,9 @@ private:
         if (auto r = CAT("fun", tryHandleNNN(loc, msg, cmd))) return *r; // .nnn 随机改名 (须在 .nn 前)
         if (auto r = tryHandleNN(loc, msg, cmd))    return *r;  // .nn 改名
         if (auto r = tryHandleSetcoc(loc, msg, cmd))return *r;  // .setcoc 房规 (须在 .set 前)
+        if (auto r = tryHandleSetrav(loc, msg, cmd)) return *r;  // .setrav 对抗规则 (须在 .set 前)
+        if (auto r = tryHandleSetww(loc, msg, cmd)) return *r;   // .setww 骰池默认值 (须在 .set 前)
+        if (auto r = tryHandleMh(loc, msg, cmd)) return *r;      // .mh 神话淬炼
         if (auto r = tryHandlePlugin(loc, msg, cmd)) return *r;  // .plugin 分群插件启停
         if (auto r = tryHandleSystem(loc, msg, cmd)) return *r;  // .system info/stats (骰主)
         if (auto r = tryHandleSetsn(loc, msg, cmd)) return *r;  // .setsn 群名片模板 (须在 .set 前)
@@ -674,6 +665,7 @@ private:
         if (cmdLower == "send")    return handleSend(loc, args, msg);
         if (cmdLower == "dismiss") return handleDismiss(loc, args, msg, false);
         if (cmdLower == "game")    return handleGame(loc, args, msg);
+        if (cmdLower == "team")    return handleTeam(loc, args, msg, context);
         if (cmdLower == "log")     return handleLog(loc, args, msg);
         if (cmdLower == "group")   return handleGroup(loc, args, msg);
         if (cmdLower == "rules" || cmdLower == "rule") return handleRules(loc, args, msg);
@@ -1901,6 +1893,7 @@ private:
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.substr(full ? 2 : 1));
         if (!full && command_spacing::nonAscii(rest, 0) && !aiGetAttr(msg, rest.substr(0, rest.find_first_of("+-*/aAcCkK ")))) return std::nullopt;
+        if (const auto [verb, value] = splitCommand(rest); full && toLower(verb) == "set") return setPoolRule(loc, msg, value);   // 海豹的写法，同 .setww
         const std::string source = poolFromCard(msg, rest);
         if (auto reply = rollPoolByLeadEngine(loc, msg, rest, 'a', full ? RollView::kRounds : RollView::kShort)) return *reply;
         // `.ww 3#5`：同一骰池连掷。
@@ -1919,9 +1912,10 @@ private:
         // .ww NaAcS+X — a=add/explosion line (default 10), c=success line
         // (default 8), +X=extra successes.  Whitespace is optional in the
         // extended form, so `.ww 10 a8 c7 +2` equals `.ww 10a8c7+2`.
-        int n = 0, addLine = 10, successLine = poolTarget(msg), bonus = 0;
+        const auto rule = groupPoolRule(msg);
+        int n = 0, addLine = rule ? rule->add : 10, successLine = rule ? rule->line : poolTarget(msg), sides = rule ? rule->sides : 10, bonus = 0;
         bool explicitAdd = false, explicitSuccess = false, explicitBonus = false;
-        const bool extended = poolSpec.find_first_of("aAcCkK+") != std::string::npos;
+        const bool extended = poolSpec.find_first_of("aAcCkKmM+") != std::string::npos;
         if (!extended) {
             std::istringstream iss(poolSpec);
             iss >> n;
@@ -1950,6 +1944,9 @@ private:
                     addLine = value; explicitAdd = true;
                 } else if ((part == 'c' || part == 'k') && !explicitSuccess && readNumber(value)) {
                     successLine = value; explicitSuccess = true;
+                } else if (part == 'm' && readNumber(value)) {
+                    sides = value;
+                    if (!explicitAdd) addLine = sides;
                 } else if (part == '+' && !explicitBonus && readNumber(value)) {
                     bonus = value; explicitBonus = true;
                 } else {
@@ -1957,7 +1954,7 @@ private:
                 }
             }
         }
-        if (n < 1 || addLine < 2 || addLine > 10 || successLine < 1 || successLine > 10 || bonus < 0)
+        if (n < 1 || sides < 2 || sides > 1000 || addLine < 2 || addLine > sides || successLine < 1 || successLine > sides || bonus < 0)
             return i18n_.tr(loc, "dice.pool.usage");
         if (n > 100) n = 100;
 
@@ -1968,6 +1965,7 @@ private:
         notation << n;
         if (explicitAdd || addLine != 10) notation << "a" << addLine;
         if (explicitSuccess || successLine != 8) notation << "c" << successLine;
+        if (sides != 10) notation << "m" << sides;
         if (bonus) notation << "+" << bonus;
 
         static constexpr const char* kCircled[] = {
@@ -1982,7 +1980,7 @@ private:
                 std::vector<int> dice;
                 int explode = 0, thisRound = 0;
                 for (int i = 0; i < pool && rolled < 100000; ++i, ++rolled) {
-                    int v = engine_.roll("1d10").modifiedTotal;  // 1..10
+                    int v = die(sides);
                     dice.push_back(v);
                     if (v >= successLine) { ++thisRound; ++successes; }
                     if (v >= addLine) ++explode;
@@ -2000,7 +1998,7 @@ private:
                 for (size_t i = 0; i < rounds[r].size(); ++i) {
                     if (i) expr << ",";
                     const int v = rounds[r][i];
-                    expr << (v >= successLine ? kCircled[v] : std::to_string(v));
+                    expr << (v < successLine ? std::to_string(v) : v <= 10 ? kCircled[v] : "<" + std::to_string(v) + ">");
                 }
                 expr << "}";
             }
@@ -2025,7 +2023,8 @@ private:
         const std::string lead = expressionOrder(msg).front();
         if (lead == "dicenext") return std::nullopt;
         const bool script = lead == "dicescript";
-        const std::string line = kind == 'c' ? "c10" : script ? "a10k8m10" : "a10";
+        const auto rule = kind == 'c' ? std::nullopt : groupPoolRule(msg);
+        const std::string line = rule ? poolRuleText(*rule) : kind == 'c' ? "c10" : script ? "a10k8m10" : "a10";
         size_t begin = 0;
         const auto digits = [&](size_t i) { while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i]))) ++i; return i; };
         if (const size_t hash = digits(0); hash > 0 && hash < text.size() && text[hash] == '#') begin = text.find_first_not_of(' ', hash + 1);
@@ -2150,9 +2149,17 @@ private:
             }
             rate = (std::max)(*outcome->value, 1); label = tok + checkDiceNote(*outcome); return true;
         }
-        auto v = coc7rRule(msg, "skills") ? coc7rAttr(msg, tok) : cards_.getAttr(msg.senderId, cardScope(msg), tok);
+        std::string name = tok;
+        const auto difficulty = legacy_args::takeDifficulty(name);   // 困难侦查
+        auto v = checkAttribute(msg, name);
+        // 「斗殴70」：写在技能名后面的数值代替人物卡上的。
+        if (const size_t digit = name.find_first_of("0123456789"); !v && digit != std::string::npos && digit > 0
+                && isAllDigits(name.substr(digit))) {
+            v = parseIntOr(name.substr(digit), 0);
+            name.resize(digit);
+        }
         if (!v) { err = i18n_.tr(loc, "dice.check.no_card", {{"attr", tok}}); return false; }
-        rate = *v; label = tok; return true;
+        rate = difficulty.apply(*v); label = difficulty.label + name; return true;
     }
 
     std::optional<std::string> tryHandleRAV(Locale loc, const Message& msg, const std::string& cmd, const Message& opponent) {
@@ -2160,25 +2167,28 @@ private:
         if (lc.rfind("rav", 0) != 0 && lc.rfind("rcv", 0) != 0) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.substr(3));
+        const auto fixed = takeOpposedRolls(rest).value_or(std::pair{0, 0});
+        if (fixed.first > 100 || fixed.second > 100) return i18n_.tr(loc, "dice.check.preview_range");
 
         std::vector<std::string> toks;
         std::istringstream iss(rest);
         std::string t;
         while (iss >> t) { std::string tl = toLower(t); if (tl == "vs") continue; toks.push_back(t); }
         const bool versus = msg.senderId != opponent.senderId;
-        if (versus && toks.size() == 1) toks.push_back(toks.front());
+        toks = opposedSides(toks, versus);
         if (toks.size() < 2) return i18n_.tr(loc, "dice.rav.usage");
 
         int rateA = 0, rateB = 0; std::string la, lb, err;
         if (!resolveSide(loc, msg, toks[0], rateA, la, err)) return err;
         if (!resolveSide(loc, opponent, toks[1], rateB, lb, err)) return err;
+        const std::string skillA = la;
         if (versus) {
             la = displayName(msg) + " " + la;
             lb = displayName(opponent) + " " + lb;
         }
 
-        auto rA = engine_.roll("1d100");
-        auto rB = engine_.roll("1d100");
+        auto rA = engine_.roll(fixed.first ? std::to_string(fixed.first) : "1d100");
+        auto rB = engine_.roll(fixed.second ? std::to_string(fixed.second) : "1d100");
         int crule = getCocRule(msg);
         SuccessLevel lvA = rollSuccessLevel(rA.modifiedTotal, rateA, crule);
         SuccessLevel lvB = rollSuccessLevel(rB.modifiedTotal, rateB, crule);
@@ -2187,9 +2197,12 @@ private:
         std::string outcomeKey;
         if (rankA > rankB) outcomeKey = "dice.rav.a_wins";
         else if (rankB > rankA) outcomeKey = "dice.rav.b_wins";
-        else if (rankA >= 2 && rA.modifiedTotal != rB.modifiedTotal)
+        else if (rankA >= 2 && opposedRule(msg) == 1 && rateA != rateB)
+            outcomeKey = rateA > rateB ? "dice.rav.a_wins" : "dice.rav.b_wins";
+        else if (rankA >= 2 && opposedRule(msg) == 2 && rA.modifiedTotal != rB.modifiedTotal)
             outcomeKey = (rA.modifiedTotal < rB.modifiedTotal) ? "dice.rav.a_wins" : "dice.rav.b_wins";
         else outcomeKey = "dice.rav.tie";
+        if (!fixed.first && rankA >= 2 && outcomeKey == "dice.rav.a_wins") markGrowth(msg, skillA);
 
         const std::string nick = displayName(msg);
         const std::string grade = outcomeKey == "dice.rav.a_wins" ? "regular" :
@@ -2517,13 +2530,14 @@ private:
                             const std::string& rollDetail, int rollValue,
                             bool recordStats = true, const std::string& family = "standard",
                             int rounds = 1, bool* compatibilityPrefix = nullptr,
-                            const legacy_args::Difficulty& difficulty = {}) {
+                            const legacy_args::Difficulty& difficulty = {}, const std::string& skill = "") {
         SuccessLevel lv = rollSuccessLevel(rollValue, rate, getCocRule(msg));
         // 简单难度的成功率已经加倍，原成功率以内只算成功。
         if (difficulty.multiply > 1 && lv == SuccessLevel::kHard) lv = SuccessLevel::kRegular;
         if (difficulty.automatic && lv == SuccessLevel::kFailure) lv = SuccessLevel::kRegular;
         if (recordStats) {
-            recordRollStat(msg, attr, lv);   // accumulate per-skill for .hiy 统计
+            recordRollStat(msg, skill.empty() ? attr : skill, lv);   // accumulate per-skill for .hiy 统计
+            if (levelRank(lv) >= 2 && family != "bonus") markGrowth(msg, skill.empty() ? attr : skill);
             recordDiceSamples(msg, 100, {rollValue});
             // 海豹 cmd=ra 项。version=101 让染色器按「检定值,出目」输出，而不是旧版的
             // 「属性值,检定值」；rank 用海豹的 -2..4 编码。
@@ -2986,6 +3000,15 @@ private:
         std::string target = atTarget(msg);
         std::string attr, reason, err;
         int rate = 0;
+        // 「.ra d50 侦查」「.ra 2d50 60」：用指定的骰子代替 D100 检定。
+        std::string checkDice = "1d100";
+        if (static const std::regex shape("^\\d{0,3}[dD]\\d{1,5}$"); !bpType && !fixedRoll) {
+            auto [first, after] = splitCommand(s);
+            if (std::regex_match(first, shape) && (looksLikeSkillSpec(msg, after, target) || isAllDigits(splitCommand(after).first))) {
+                checkDice = first;
+                s = after;
+            }
+        }
         // .rad（海豹隐藏功能）: 先 d 一个 d100 当作成功率，再对它做检定。
         // 技能名就是字面 "d"，回复形如 `{nick}的d检定: D100=61/62 成功`。
         if (toLower(splitCommand(s).first) == "d") {
@@ -3003,7 +3026,7 @@ private:
                     std::string out2 = i18n_.tr(loc, "dice.roll.result",
                         {{"nick", displayName(msg)}, {"res", rr.formattedOutput}});
                     out2 += "\n" + formatCheck(loc, msg, lbl, eff2, reason2, rr.formattedOutput, rr.modifiedTotal,
-                        true, "standard", 1, nullptr, difficulty);
+                        true, "standard", 1, nullptr, difficulty, attr2);
                     if (hidden) { sendPrivate(origin, out2, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", lbl}}); }
                     return out2;
                 }
@@ -3029,12 +3052,12 @@ private:
                                        fixedRoll ? fixedRoll->modifiedTotal : 0);
             }
             else if (fixedRoll) { val = fixedRoll->modifiedTotal; detail = fixedRoll->formattedOutput; }
-            else { auto r = engine_.roll("1d100");
+            else { auto r = engine_.roll(checkDice);
                    if (!r.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", r.error}});
                    val = r.modifiedTotal; detail = r.formattedOutput; }
             if (i) out += "\n";
             out += formatCheck(loc, msg, label, effRate, reason, detail, val, !fixedRoll.has_value(),
-                bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix, difficulty);
+                bpType == 'b' ? "bonus" : bpType == 'p' ? "penalty" : "standard", multi, &compatibilityPrefix, difficulty, attr);
         }
         if (hidden) { sendPrivate(origin, out, msg); return i18n_.tr(loc, "dice.check.hidden", {{"nick", displayName(msg)}, {"attr", label}}); }
         return out;
@@ -3426,7 +3449,10 @@ private:
         }
         if (lc.rfind("dnd", 0) == 0) {
             if (!groupFeatureEnabled(msg, "roll")) return std::string();
-            return handleDND(loc, msg, clampCount(parseIntOr(trim(cmd.substr(3)), 1)));
+            std::string rest = trim(cmd.substr(3));
+            const bool named = !rest.empty() && (rest[0] == 'x' || rest[0] == 'X');   // .dndx：依次对应六项属性
+            if (named) rest = trim(rest.substr(1));
+            return handleDND(loc, msg, clampCount(parseIntOr(rest, 1)), named);
         }
         return std::nullopt;
     }
@@ -3572,7 +3598,7 @@ private:
                         {{"nick", displayName(msg)}, {"res", res.str()}});
     }
 
-    std::string handleDND(Locale loc, const Message& msg, int count) {
+    std::string handleDND(Locale loc, const Message& msg, int count, bool named = false) {
         std::vector<std::string> blocks;
         for (int c = 0; c < count; ++c) {
             std::ostringstream b;
@@ -3588,10 +3614,11 @@ private:
                 scores.push_back(s);
                 allTotal += s;
             }
-            std::sort(scores.begin(), scores.end(), std::greater<int>());
+            static const char* const abilities[] = {"力量:", "体质:", "敏捷:", "智力:", "感知:", "魅力:"};
+            if (!named) std::sort(scores.begin(), scores.end(), std::greater<int>());
             for (size_t i = 0; i < scores.size(); ++i) {
-                if (i > 0) b << " /";
-                b << scores[i];
+                if (i > 0) b << (named ? " " : " /");
+                b << (named ? abilities[i] : "") << scores[i];
             }
             b << " " << i18n_.tr(loc, "dice.dnd.total") << allTotal;
             blocks.push_back(b.str());
@@ -3600,7 +3627,7 @@ private:
         std::ostringstream res;
         for (auto& b : blocks) res << "\n" << b;
         const std::string nick = displayName(msg);
-        return i18n_.tr(loc, "dice.dnd.build", {{"nick", nick}, {"res", res.str()}});
+        return i18n_.tr(loc, named ? "dice.dnd.build_named" : "dice.dnd.build", {{"nick", nick}, {"res", res.str()}});
     }
 
     // #6：若开了合并转发开关、且这是群消息且结果不止一条，把每条结果登记为一个
@@ -3930,17 +3957,41 @@ private:
         int delta = score - 10;
         return delta >= 0 ? delta / 2 : -(((-delta) + 1) / 2);  // floor((score - 10) / 2)
     }
+    /// 同一项 DND 技能的各种叫法，第一个是通用名称。
+    static const std::vector<std::string>& dndSkillNames(const std::string& name) {
+        static const std::vector<std::vector<std::string>> skills{
+            {"运动", "運動", "athletics"}, {"体操", "體操", "特技", "杂技", "雜技", "acrobatics"}, {"巧手", "妙手", "sleight"},
+            {"隐匿", "隱匿", "潜行", "潛行", "stealth"}, {"调查", "調查", "investigation"}, {"奥秘", "奧秘", "arcana"},
+            {"历史", "歷史", "history"}, {"自然", "nature"}, {"宗教", "religion"},
+            {"察觉", "察覺", "觉察", "覺察", "perception"}, {"洞悉", "洞察", "insight"}, {"驯兽", "馴獸", "驯养", "馴養"},
+            {"医药", "醫藥", "医疗", "醫療", "medicine"}, {"求生", "生存", "survival"}, {"游说", "遊說", "说服", "說服", "persuasion"},
+            {"欺瞒", "欺瞞", "欺骗", "欺騙", "欺诈", "欺詐", "deception"}, {"威吓", "威嚇", "恐吓", "恐嚇", "intimidation"}, {"表演", "performance"}};
+        static const auto index = [] {
+            std::map<std::string, const std::vector<std::string>*> out;
+            for (const auto& names : skills) for (const auto& each : names) out[each] = &names;
+            return out;
+        }();
+        static const std::vector<std::string> none;
+        const auto found = index.find(toLower(name));
+        return found == index.end() ? none : *found->second;
+    }
     std::optional<int> dndSkillValue(const Message& msg, const std::string& attr) const {
-        std::string canonical = CharacterCardStore::canonical(attr);
-        std::string saved = getUserSetting(msg, "dndskill:" + canonical);
-        if (!saved.empty()) return parseIntOr(saved, 0);
-        // Compatibility for cards recorded before DND skills were split out.
-        return cards_.getAttr(msg.senderId, cardScope(msg), canonical);
+        const auto recorded = [&](const std::string& name) -> std::optional<int> {
+            const std::string saved = getUserSetting(msg, "dndskill:" + name);
+            if (!saved.empty()) return parseIntOr(saved, 0);
+            // Compatibility for cards recorded before DND skills were split out.
+            return cards_.getAttr(msg.senderId, cardScope(msg), name);
+        };
+        if (const auto value = recorded(CharacterCardStore::canonical(attr))) return value;
+        const auto star = (std::min)(attr.find('*'), attr.size());
+        for (const auto& name : dndSkillNames(attr.substr(0, star)))
+            if (const auto value = recorded(name + attr.substr(star))) return value;
+        return std::nullopt;
     }
     /// 卡上没有直接录入时由属性推算：`力量调整值`、`力量豁免`、`运动`；
     /// 录入过 `运动*`、`力量豁免*` 的加上熟练加值。
     std::optional<int> dndDerivedValue(const Message& msg, const std::string& name) const {
-        static const std::map<std::string, const char*> skills{
+        static const std::map<std::string, const char*> abilities{
             {"运动", "力量"}, {"体操", "敏捷"}, {"巧手", "敏捷"}, {"隐匿", "敏捷"}, {"调查", "智力"}, {"奥秘", "智力"},
             {"历史", "智力"}, {"自然", "智力"}, {"宗教", "智力"}, {"察觉", "感知"}, {"洞悉", "感知"}, {"驯兽", "感知"},
             {"医药", "感知"}, {"求生", "感知"}, {"游说", "魅力"}, {"欺瞒", "魅力"}, {"威吓", "魅力"}, {"表演", "魅力"}};
@@ -3948,7 +3999,8 @@ private:
         if (stored) return stored;
         std::string ability;
         bool proficient = true;
-        if (const auto skill = skills.find(name); skill != skills.end()) ability = skill->second;
+        const auto& names = dndSkillNames(name);
+        if (const auto skill = abilities.find(names.empty() ? name : names.front()); skill != abilities.end()) ability = skill->second;
         else if (name.ends_with("豁免")) ability = name.substr(0, name.size() - std::string("豁免").size());
         else if (name.ends_with("调整值")) {
             ability = name.substr(0, name.size() - std::string("调整值").size());
@@ -3958,7 +4010,17 @@ private:
         const auto score = effectiveAttr(msg, ability);
         if (!score) return std::nullopt;
         int value = dndAbilityModifier(*score);
-        if (proficient) if (const auto extra = dndSkillValue(msg, name + "*")) value += *extra + dndSkillValue(msg, "熟练").value_or(2);
+        if (!proficient) return value;
+        const int proficiency = dndSkillValue(msg, "熟练").value_or(2);
+        if (const auto extra = dndSkillValue(msg, name + "*")) return value + *extra + proficiency;
+        for (const auto& [key, extra] : listDndSkills(msg)) {   // 隐匿*0.5、隐匿*2
+            const auto star = key.find('*');
+            if (star == std::string::npos) continue;
+            const auto skill = key.substr(0, star);
+            if (skill != name && std::find(names.begin(), names.end(), toLower(skill)) == names.end()) continue;
+            const double factor = std::strtod(key.c_str() + star + 1, nullptr);
+            return value + extra + static_cast<int>(std::floor((std::clamp)(factor, 0.0, 100.0) * proficiency));
+        }
         return value;
     }
     std::map<std::string, int> listDndSkills(const Message& msg) const {
@@ -4009,6 +4071,11 @@ private:
     /// Card attribute + any active buff (the value DND checks/show should use).
     /// model.xml 衍生属性值（未显式设置时按公式算，如 闪避=敏捷/2、生命=&max_hp=(体质+体型)/10）。
     /// 公式里引用的属性：先取卡值，没有则递归取其衍生值（如 生命→max_hp→公式）。无则 nullopt。
+    /// 规则包是否声明了这项属性的公式。
+    static bool rulePackDerives(const std::string& canonical) {
+        std::shared_lock<std::shared_mutex> lk(rulesLock());
+        return rulePackDerivedRegistry().count(canonical) > 0;
+    }
     std::optional<int> derivedAttr(const Message& msg, const std::string& attr, int depth = 0) const {
         if (coc7rRule(msg, "skills") || (coc7rRule(msg, "movement") && coc7r::canonical(attr) == "移动"))
             return coc7rAttr(msg, attr);
@@ -4250,9 +4317,28 @@ private:
     /// DND5e d20 check (.rc when DND mode is on): d20 + 属性调整(含 buff) [优势/劣势].
     std::string handleDndCheck(Locale loc, const Message& msg, const std::string& rest) {
         std::string s = trim(rest);
-        int adv = 0;
-        if (s.rfind("\xe4\xbc\x98\xe5\x8a\xbf", 0) == 0)      { adv = 1;  s = trim(s.substr(6)); }  // 优势
-        else if (s.rfind("\xe5\x8a\xa3\xe5\x8a\xbf", 0) == 0) { adv = -1; s = trim(s.substr(6)); }  // 劣势
+        if (const auto mark = s.find('#'); mark != std::string::npos && isAllDigits(s.substr(0, mark))) {   // 3#力量
+            const int turns = (std::clamp)(parseIntOr(s.substr(0, mark), 1), 1, 10);
+            std::string out;
+            for (int i = 0; i < turns; ++i) out += (i ? "\n" : "") + handleDndCheck(loc, msg, s.substr(mark + 1));
+            return out;
+        }
+        // 优势、劣势写在前面或后面都可以；`dc15` 给出目标值。
+        int adv = 0, dc = -1;
+        for (const auto& [word, side] : {std::pair{"优势", 1}, {"優勢", 1}, {"劣势", -1}, {"劣勢", -1}})
+            if (s.starts_with(word)) { adv = side; s = trim(s.substr(6)); break; }
+        {
+            std::istringstream words(s);
+            std::string kept;
+            for (std::string word; words >> word;) {
+                const auto lower = toLower(word);
+                if (lower.size() > 2 && lower.starts_with("dc") && isAllDigits(lower.substr(2))) dc = parseIntOr(lower.substr(2), -1);
+                else if (!kept.empty() && (word == "优势" || word == "優勢")) adv = 1;
+                else if (!kept.empty() && (word == "劣势" || word == "劣勢")) adv = -1;
+                else kept += (kept.empty() ? "" : " ") + word;
+            }
+            s = kept;
+        }
         if (s.empty()) return i18n_.tr(loc, "dnd.rc.usage");
 
         auto [first, remainder] = splitCommand(s);
@@ -4270,9 +4356,17 @@ private:
             remainder = trim(after);
         }
         const auto modifierOf = [&](const std::string& name) -> std::optional<int> {
-            const auto v = effectiveAttr(msg, name);
-            if (!v) return dndDerivedValue(msg, name);
-            return isDndAbility(name) ? dndAbilityModifier(*v) : dndSkillValue(msg, name).value_or(*v);
+            if (isDndAbility(name)) {
+                const auto score = effectiveAttr(msg, name);
+                return score ? std::optional(dndAbilityModifier(*score)) : std::nullopt;
+            }
+            // 不取 COC 的技能初始值：`.rc 潜行` 是敏捷调整值，不是 +20。
+            const auto key = CharacterCardStore::canonical(name);
+            auto value = dndDerivedValue(msg, name);
+            if (!value) value = evalStrAttr(msg, key);
+            if (!value && rulePackDerives(key)) value = derivedAttr(msg, name);
+            const int buff = getBuff(msg, key);
+            return value || buff ? std::optional(value.value_or(0) + buff) : std::nullopt;
         };
         int mod = 0;
         const bool startsWithDice = std::isdigit(static_cast<unsigned char>(namePart[0])) || namePart[0] == '(';
@@ -4306,7 +4400,8 @@ private:
             {{"expr", "D20" + modStr}, {"reason", first}, {"result", total}});
         return i18n_.tr(loc, "dnd.rc.result",
             {{"nick", displayName(msg)}, {"attr", label}, {"roll", rollStr},
-             {"mod", modStr}, {"total", std::to_string(total)}, {"command", trim(msg.content)}});
+             {"mod", modStr}, {"total", std::to_string(total)}, {"command", trim(msg.content)}})
+            + (dc < 0 ? "" : "\n" + i18n_.tr(loc, total >= dc ? "dnd.rc.pass" : "dnd.rc.miss", {{"dc", std::to_string(dc)}}));
     }
 
     // DND ability-modifier check. Ability scores are converted with
@@ -4417,7 +4512,7 @@ private:
                 // not add getBuff again here.
                 abilityModifier = dndAbilityModifier(*score);
             } else {
-                auto skill = dndSkillValue(msg, canonical);
+                auto skill = dndDerivedValue(msg, attr);
                 if (!skill) return i18n_.tr(loc, "dnd.rdc.no_value", {{"attr", attr}});
                 abilityModifier = *skill + getBuff(msg, canonical);
             }
@@ -4562,6 +4657,37 @@ private:
         return removed;
     }
 
+    /// 「希亚-力量50 敏捷60」：改写成 `希亚::力量50 敏捷60`。左边是已知属性时仍是增减（hp-力量）。
+    static std::string namedCardForm(const std::string& text) {
+        const size_t dash = text.find('-');
+        if (dash == std::string::npos || dash == 0) return text;
+        const std::string name = trim(text.substr(0, dash));
+        const std::string content = trim(text.substr(text.find_first_not_of('-', dash) == std::string::npos ? text.size() : text.find_first_not_of('-', dash)));
+        if (name.empty() || name.find_first_of("0123456789 +-*/=:&|'\"(") != std::string::npos || knownCardField(name)) return text;
+        const size_t end = content.find_first_of("0123456789 +-*/=:&|'\"(");
+        return end != std::string::npos && end > 0 && knownCardField(content.substr(0, end)) ? name + "::" + content : text;
+    }
+    static bool knownCardField(const std::string& name) {
+        const auto key = CharacterCardStore::canonical(name);
+        return card_sheet::classify(key) != card_sheet::Kind::kSkill || defaultAttr(key).has_value() || isDndAbility(name);
+    }
+
+    /// DND：生命值被扣到 0 时昏迷；溢出的伤害达到生命上限时直接死亡；昏迷中受伤记一次死亡豁免失败。
+    std::string dndDamageNote(Locale loc, const Message& msg, int hp, int damage, std::optional<int> maximum) {
+        if (damage <= 0 || damage < hp) return {};
+        const std::string user = msg.senderId, group = cardScope(msg);
+        const bool overwhelmed = maximum && *maximum > 0 && damage - hp >= *maximum;
+        if (!overwhelmed && hp > 0) return i18n_.tr(loc, "dnd.hp.down", {{"nick", displayName(msg)}});
+        const int failures = cards_.getAttr(user, group, "dsfail").value_or(0) + 1;
+        if (overwhelmed || failures >= 3) {
+            for (const char* counter : {"dssuccess", "dsfail"}) cards_.eraseAttr(user, group, counter);
+            return i18n_.tr(loc, overwhelmed ? "dnd.hp.dead" : "dnd.ds.dead", {{"nick", displayName(msg)}});
+        }
+        cards_.setAttr(user, group, "dsfail", failures);
+        return i18n_.tr(loc, "dnd.hp.hurt", {{"nick", displayName(msg)},
+            {"s", std::to_string(cards_.getAttr(user, group, "dssuccess").value_or(0))}, {"f", std::to_string(failures)}});
+    }
+
     std::optional<std::string> tryHandleST(Locale loc, const Message& msg,
                                            const std::string& cmd) {
         if (toLower(cmd).rfind("st", 0) != 0) return std::nullopt;
@@ -4569,10 +4695,12 @@ private:
         const std::string nick = displayName(msg);
         const std::string user = msg.senderId;
         const std::string group = cardScope(msg);
-        rest = command_spacing::subcommand(rest, {"del", "show"});
+        rest = command_spacing::subcommand(toLower(rest).starts_with("json ") ? rest : card_text::halfWidth(rest), {"del", "show", "rm"});
         std::string lrest = toLower(rest);
 
         if (rest.empty()) return i18n_.tr(loc, "card.st.usage");
+        if (lrest == "rm" || lrest.starts_with("rm ")) { rest = "del" + rest.substr(2); lrest = toLower(rest); }
+        rest = namedCardForm(rest);
 
         // `.st 卡名::力量50 …`：录入到自己的另一张卡，没有时新建。
         if (const size_t mark = rest.find("::"); mark != std::string::npos && lrest.rfind("json ", 0) != 0
@@ -4638,7 +4766,9 @@ private:
                     items.push_back(std::move(item));
                 }
                 if (items.empty()) return i18n_.tr(loc, "card.empty", {{"nick", nick}});
-                return withOfficialCard(loc, msg, showStSheet(loc, nick, std::move(items)));
+                const auto buffs = listBuffs(msg);
+                return withOfficialCard(loc, msg, showStSheet(loc, nick, std::move(items))
+                    + (buffs.empty() ? "" : "\n" + i18n_.tr(loc, "buff.show", {{"nick", nick}, {"detail", joinAttrs(buffs)}})));
             }
             // SealDice compat: ".st show <数字>" → attributes ≥ N.
             if (isAllDigits(attr)) {
@@ -4678,6 +4808,9 @@ private:
             std::string canonical = CharacterCardStore::canonical(attr);
             auto v = coc7rRule(msg, "skills") ? coc7rAttr(msg, attr) : cards_.getAttr(user, group, attr);
             if (!v && dndModeOn(msg) && !isDndCardSpecialInput(attr)) v = dndSkillValue(msg, canonical);
+            if (const int buff = v ? getBuff(msg, attr) : 0)
+                return i18n_.tr(loc, "card.show_one", {{"nick", nick}, {"attr", attr},
+                    {"val", std::to_string(*v + buff) + "[" + std::to_string(*v) + "]"}});
             if (v) return i18n_.tr(loc, "card.show_one",
                 {{"nick", nick}, {"attr", attr}, {"val", std::to_string(*v)}});
             if (auto typed = cards_.getValueByName(user, cards_.boundCard(user, group), attr))
@@ -4690,19 +4823,32 @@ private:
         }
         if (lrest.rfind("del ", 0) == 0 || lrest == "del") {
             if (lockedW) return i18n_.tr(loc, "card.locked_w");
-            std::string attr = profileAttribute(msg, trim(rest.substr(3)));
-            if (attr.empty()) return i18n_.tr(loc, "card.st.usage");
-            std::string canonical = CharacterCardStore::canonical(attr);
-            bool ok = false;
-            if (dndModeOn(msg) && !isDndCardSpecialInput(attr)) {
-                const std::string skillKey = "dndskill:" + canonical;
-                ok = !getUserSetting(msg, skillKey).empty();
-                clearUserSetting(msg, skillKey);
+            const std::string named = trim(rest.substr(3));
+            if (named.empty()) return i18n_.tr(loc, "card.st.usage");
+            const auto erase = [&](const std::string& attr) {
+                bool ok = false;
+                if (dndModeOn(msg) && !isDndCardSpecialInput(attr)) {
+                    const std::string skillKey = "dndskill:" + CharacterCardStore::canonical(attr);
+                    ok = !getUserSetting(msg, skillKey).empty();
+                    clearUserSetting(msg, skillKey);
+                }
+                ok = cards_.eraseAttr(user, group, attr) || ok;
+                return clearLegacyExpressionSettings(msg, attr) || ok;
+            };
+            // 整段是一个属性名时只删这一项，否则按空格逐项删除。
+            std::vector<std::string> deleted, missing;
+            if (const auto attr = profileAttribute(msg, named); erase(attr)) deleted.push_back(attr);
+            else {
+                std::istringstream words(named);
+                for (std::string word; words >> word;) {
+                    const auto one = profileAttribute(msg, word);
+                    (one != attr && erase(one) ? deleted : missing).push_back(one);
+                }
             }
-            ok = cards_.eraseAttr(user, group, attr) || ok;
-            ok = clearLegacyExpressionSettings(msg, attr) || ok;
-            return i18n_.tr(loc, ok ? "card.attr_deleted" : "card.attr_missing",
-                {{"nick", nick}, {"attr", attr}});
+            std::string out;
+            if (!deleted.empty()) out = i18n_.tr(loc, "card.attr_deleted", {{"nick", nick}, {"attr", joinNames(deleted)}});
+            if (!missing.empty()) out += (out.empty() ? "" : "\n") + i18n_.tr(loc, "card.attr_missing", {{"nick", nick}, {"attr", joinNames(missing)}});
+            return out;
         }
         // ".st export" → dump the card as a re-importable ".st 力量50 敏捷60 …" string.
         if (lrest == "export") {
@@ -4807,6 +4953,7 @@ private:
         std::map<std::string, int> changes;
         std::map<std::string, std::string> formulaChanges;   // 公式属性（伤害加值）：存原文
         nlohmann::json hpInfoItems = nlohmann::json::array();   // 海豹 cmd=st 项：仅生命值增减
+        std::string hpNote;                                      // DND：昏迷、死亡豁免失败
         std::map<std::string, std::string> strChanges;       // 关联/表达式属性：存原文
 
         // DND 钱币按最小单位（cp）统一结算，写回时按 pp/gp/ep/sp/cp
@@ -4878,6 +5025,11 @@ private:
                 char c = p[i];
                 if (std::isdigit(static_cast<unsigned char>(c)) ||
                     c == '+' || c == '-' || c == '=' || c == ':' || c == ' ' || c == '|') break;
+                // 「隐匿*0.5:0」：半个熟练，倍率是名称的一部分。
+                if (c == '*' && i > nameStart) {
+                    const size_t end = p.find_first_not_of("0123456789.", i + 1);
+                    if (end != std::string::npos && end > i + 1 && (p[end] == ':' || p[end] == '=')) { i = end; break; }
+                }
                 // 「力量*2」「力量/2」：在现有数值上乘除。
                 if ((c == '*' || c == '/') && i > nameStart && roll_command::amountEnd(p, i + 1, true) > i + 1) break;
                 ++i;
@@ -4885,9 +5037,9 @@ private:
             const size_t nameEnd = i;
             std::string attr = profileAttribute(msg, p.substr(nameStart, nameEnd - nameStart));
             if (attr.empty()) { ++i; continue; }
-            // 名称与运算符之间可以有空格：「hp -1d4」。
+            // 名称与运算符、数值之间可以有空格：「hp -1d4」「侦查 40」。
             if (const size_t op = p.find_first_not_of(' ', i); op != std::string::npos && op > i
-                && std::string("+-=:").find(p[op]) != std::string::npos) i = op;
+                && std::string("+-=:0123456789").find(p[op]) != std::string::npos) i = op;
             const bool assigned = i < p.size() && (p[i] == '=' || p[i] == ':');
             while (i < p.size() && (p[i] == '=' || p[i] == ':')) ++i;
             if (assigned) while (i < p.size() && p[i] == ' ') ++i;
@@ -4969,6 +5121,13 @@ private:
             // Keep DND ability labels stable in replies even when another active
             // rule pack has registered a different global alias for the same word.
             if (dndModeOn(msg)) if (auto ability = dndAbilityName(attr)) key = *ability;
+            // 「力量*:16」：录入属性，同时标记这项豁免熟练。
+            if (const auto mark = attr.find('*'); mark != std::string::npos && dndModeOn(msg)) if (auto ability = dndAbilityName(attr.substr(0, mark))) {
+                for (const auto& [other, bonus] : listDndSkills(msg))
+                    if (other.starts_with(*ability + "豁免*")) clearUserSetting(msg, "dndskill:" + other);
+                setUserSetting(msg, "dndskill:" + *ability + "豁免" + attr.substr(mark), "0");
+                attr = key = *ability;
+            }
             // Optional "/<max>" companion: ".st hp4/10" / "生命值13/13" stores the
             // cap so .sn can render "<cur>/<max>". (Common in 车卡 tool output.)
             if (i < p.size() && p[i] == '/' && !scale) {
@@ -4989,7 +5148,7 @@ private:
             static const std::string HPTEMP_CANON = "\xe4\xb8\xb4\xe6\x97\xb6\xe7\x94\x9f\xe5\x91\xbd\xe5\x80\xbc";  // 临时生命值
             if (key == HP_CANON) {
                 int curHp = cards_.getAttr(user, group, HP_CANON).value_or(0);
-                auto hpmaxOpt = attrMax(HP_CANON, msg);
+                const auto hpmaxOpt = sheetCap(HP_CANON, msg);   // 没有录入体质、体型时没有上限
                 if (modifier && value < 0) {                     // 受击：护盾先扛
                     int dmg = -value;
                     int temp = cards_.getAttr(user, group, HPTEMP_CANON).value_or(0);
@@ -5000,6 +5159,7 @@ private:
                         changes[HPTEMP_CANON] = nt;
                     }
                     int nv = curHp - (dmg - fromTemp);
+                    if (dndModeOn(msg)) hpNote = dndDamageNote(loc, msg, curHp, dmg - fromTemp, hpmaxOpt);
                     if (nv < 0) nv = 0;
                     cards_.setAttr(user, group, HP_CANON, nv);
                     changes[key] = nv;
@@ -5011,6 +5171,7 @@ private:
                     if (hpmaxOpt && nv > *hpmaxOpt) nv = *hpmaxOpt;
                     cards_.setAttr(user, group, HP_CANON, nv);
                     changes[key] = nv;
+                    if (nv > 0 && dndModeOn(msg)) for (const char* counter : {"dssuccess", "dsfail"}) cards_.eraseAttr(user, group, counter);
                     if (modifier)
                         hpInfoItems.push_back({{"attr", "hp"}, {"isInc", value >= 0}, {"modExpr", valTok},
                             {"type", "mod"}, {"valOld", curHp}, {"valNew", nv}});
@@ -5027,6 +5188,9 @@ private:
                 const auto previousSkill = dndSkillValue(msg, key);
                 int newVal = modifier ? previousSkill.value_or(0) + value : value;
                 if (previousSkill) skillBefore[key] = *previousSkill;
+                if (const auto mark = key.find('*'); mark != std::string::npos)   // 熟练倍率只保留最后一次录入的
+                    for (const auto& [other, bonus] : listDndSkills(msg))
+                        if (other != key && other.starts_with(key.substr(0, mark + 1))) clearUserSetting(msg, "dndskill:" + other);
                 setUserSetting(msg, "dndskill:" + key, std::to_string(newVal));
                 cards_.eraseAttr(user, group, key); // remove legacy same-name skill to avoid split ambiguity
                 changes["技能." + key] = newVal;
@@ -5152,6 +5316,7 @@ private:
         const std::string fdetail = renderSheet(loc, std::move(edited), card_sheet::Mode::kDelta);
         std::string reply = i18n_.tr(loc, "card.st.done", {{"nick", nick}, {"detail", fdetail}});
         const auto baseReceipt = reply;
+        if (!hpNote.empty()) reply += "\n" + hpNote;
         maybeAutoSn(msg);   // .sn auto：属性变化后实时刷新群名片
         std::optional<std::string> compactBody;
         if (msg.platform == "qq_official" && formulaChanges.empty() && strChanges.empty()
@@ -5280,6 +5445,9 @@ private:
     // ─── .sc — sanity check ──────────────────────────────────
 
     #include "coc7_sanity.inc"
+    #include "coc_options.inc"
+    #include "table_dice.inc"
+    #include "team_commands.inc"
 
     std::optional<std::string> tryHandleSC(Locale loc, const Message& msg,
                                            const std::string& cmd) {
@@ -5293,6 +5461,26 @@ private:
         const auto subcommand = toLower(rest);
         if (subcommand == "day" || subcommand == "day off" || subcommand == "show")
             return coc7DayCommand(loc, msg, subcommand);
+
+        // `--half`、`--cap=5`：损失减半（向上取整）、损失上限。
+        bool half = false;
+        int cap = -1;
+        for (size_t at; (at = rest.find("--")) != std::string::npos && (at == 0 || rest[at - 1] == ' ');) {
+            const auto end = rest.find(' ', at);
+            const auto option = toLower(rest.substr(at, end == std::string::npos ? end : end - at));
+            if (option == "--half") half = true;
+            else if (option.starts_with("--cap=") && isAllDigits(option.substr(6))) cap = parseIntOr(option.substr(6), -1);
+            else return i18n_.tr(loc, "card.sc.usage");
+            rest = trim(rest.substr(0, at) + (end == std::string::npos ? "" : rest.substr(end)));
+        }
+        // `.sc(5) 1/1d6`：指定出目。
+        std::optional<int> fixedSan;
+        if (auto parsed = parseCheckRollOverride(rest); parsed.present && parsed.valid && isFixedRollPreview(parsed)) {
+            if (!isAllDigits(parsed.expression)) return i18n_.tr(loc, "card.sc.usage");
+            fixedSan = parseIntOr(parsed.expression, 0);
+            if (*fixedSan < 1 || *fixedSan > 100) return i18n_.tr(loc, "dice.check.preview_range");
+            rest = trim(parsed.rest);
+        }
 
         // Bonus/penalty sanity (青果/海豹 ".sc b ..." / ".scb ..."): leading b/p[count].
         int scBp = 0; char scBpType = 0;
@@ -5347,7 +5535,9 @@ private:
         if (fromCard && !before) return coc7SanityText(loc, "conflict");
 
         int res; std::string bpDetail;
-        if (scBpType) {
+        if (fixedSan) {
+            res = *fixedSan;
+        } else if (scBpType) {
             res = rollBonusPenalty(scBp, scBpType == 'b', loc, bpDetail);
         } else {
             auto roll = engine_.roll("1d100");
@@ -5382,12 +5572,17 @@ private:
         }
 
         if (loss < 0) return coc7SanityText(loc, "invalid_loss");
+        const bool hardened = fromCard && mythosHardeningOn(msg) && mythosHardened(msg, before->data);
+        const int fullLoss = loss;
+        if (half || hardened) loss = (loss + 1) / 2;
+        if (cap >= 0) loss = (std::min)(loss, cap);
         loss = (std::min)(loss, san);
         const int finalSan = san - loss;
         auto day = fromCard ? coc7Day(msg, before->data) : json::object();
         if (!day.empty()) day["loss"] = (std::min)(1000000, day["loss"].get<int>() + loss);
-        const auto notice = coc7InsanityNotice(loc, msg, finalSan, loss, fromCard, day);
-        if (fromCard && (loss != 0 || fromPow) && !coc7SaveDay(msg, *before, day, finalSan))
+        auto notice = coc7InsanityNotice(loc, msg, finalSan, loss, fromCard, day);
+        if (hardened && fullLoss > loss) notice = "\n" + i18n_.tr(loc, "card.mh.effect", {{"full", std::to_string(fullLoss)}, {"loss", std::to_string(loss)}}) + notice;
+        if (fromCard && (loss != 0 || fromPow) && !coc7SaveDay(msg, *before, day, finalSan, hardened))
             return coc7SanityText(loc, "conflict");
 
         addCommandInfoItem("sc", "coc7", displayNameRaw(msg),
@@ -5990,7 +6185,10 @@ private:
             // Only .help gets the looser fallback. Never guess a deck, a
             // template reference or an alias target. Recheck source priority.
             const auto matches = help_similarity::suggest(topic, keys);
-            if (matches.empty()) return i18n_.tr(loc, "help.unknown", {{"topic", topic}});
+            if (matches.empty()) {   // 没有相近的名称，改为查找正文
+                if (auto found = searchHelpText(loc, topic, msg, true)) return *found;
+                return i18n_.tr(loc, "help.unknown", {{"topic", topic}});
+            }
             if (matches.size() == 1 && matches.front().score >= help_similarity::autoRedirect) {
                 const auto& key = matches.front().key;
                 if (auto entry = selectHelpExact(toLower(key), msg, loc)) {
@@ -6352,6 +6550,11 @@ public:
             const auto sub = splitCommand(rest).first;
             return sub == "on" || sub == "off";
         }
+        if (word.starts_with("team")) {   // 移出、更名、删除与全队录卡要看身份
+            for (const char* action : {"rm", "del", "clear", "rename", "st"})
+                if (trim(cmd.substr(4)).starts_with(action)) return true;
+            return false;
+        }
         if (word != "group" && consumesAtTarget(content)) return false;
         for (const std::string_view daily : {"st", "nn", "nnn", "name", "draw", "ti", "li", "coc", "dnd"})
             if (word.starts_with(daily) && (word.size() == daily.size()
@@ -6535,6 +6738,8 @@ public:
             for (const auto* word : {"reassure", "show", "status", "migrate"})
                 if (sub.rfind(word, 0) == 0) return true;
         }
+        // .team new 甲队 @成员 / .ri @成员：@ 的是队员与先攻单位
+        if (cmd.rfind("team", 0) == 0 || (cmd.rfind("ri", 0) == 0 && (cmd.size() == 2 || !std::isalpha(static_cast<unsigned char>(cmd[2]))))) return true;
         const auto [word, rest] = splitCommand(cmd);
         const auto sub = splitCommand(trim(rest)).first;
         if (word == "trust" || isFavorCmd(cmd) ||
@@ -6542,7 +6747,7 @@ public:
             (word == "admin" && sub == "isban") || isGroupMemberCommand(word, sub) ||
             (word == "user" && (sub == "trust" || sub == "state" || sub == "tojson" || sub == "diss"))) return true;
         // Plain roll: 'r' followed by a roll-ish char (so ".r3d6 @p"/".rh @p" count,
-        // but ".reply"/".ri" do not — their @ is treated as a bot selector).
+        // but ".reply" does not — its @ is treated as a bot selector).
         if (!cmd.empty() && (cmd[0] == 'r' || cmd[0] == 'h')) {
             if (cmd.size() == 1) return true;
             char c = cmd[1];
@@ -9146,7 +9351,7 @@ private:
         if (toLower(cmd).rfind("setcoc", 0) != 0) return std::nullopt;
         std::string rest = trim(cmd.substr(6));
         std::string lr = toLower(rest);
-        if (lr == "help" || lr == "list" || lr == "?") return i18n_.tr(loc, "help.topic.setcoc");
+        if (lr == "help" || lr == "list" || lr == "details" || lr == "?") return i18n_.tr(loc, "help.topic.setcoc");
         if (rest.empty() || lr == "show") {
             int r = getCocRule(msg);
             return i18n_.tr(loc, "setcoc.show", {{"rule", std::to_string(r)}});
@@ -10019,78 +10224,7 @@ private:
     }
 
     // ─── .ri / .init 先攻（DND/COC，三系都有）────────────────
-    json loadInit(const Message& msg) const {
-        std::string s = getGroupSetting(msg, "init");
-        if (!s.empty()) try { auto j = json::parse(s); if (j.is_array()) return j; } catch (...) {}
-        return json::array();
-    }
-    void saveInit(const Message& msg, const json& list) { setGroupSetting(msg, "init", list.dump()); }
-
-    std::string handleRi(Locale loc, const std::string& args, const Message& msg) {
-        if (!groupFeatureEnabled(msg, "roll")) return std::string();
-        if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "init.group_only");
-        std::string text = trim(args);
-        if (!text.empty() && text[0] == '=') text = trim(text.substr(1));   // =10 希亚
-        // 「优势+2 希亚」：掷两颗 D20 取高（劣势取低）。内置表达式单独使用时没有这种写法。
-        const char* keep = nullptr;
-        if (expressionOrder(msg) != std::vector<std::string>{"dicenext"})
-            keep = text.starts_with("优势") || text.starts_with("優勢") ? "kh1"
-                 : text.starts_with("劣势") || text.starts_with("劣勢") ? "kl1" : nullptr;
-        auto parsed = legacy_args::initiative(keep ? text.substr(6) : text);
-        if (keep && parsed.expression.starts_with("1d20"))
-            parsed.expression = std::string("2d20") + keep + parsed.expression.substr(4);
-        if (parsed.name.empty()) parsed.name = displayNameRaw(msg);
-        auto count = rollFor(msg, parsed.count, 20);
-        if (!count.ok()) return rollError(loc, count.error);
-        if (count.modifiedTotal <= 0) return i18n_.tr(loc, "init.count_err");
-        if (count.modifiedTotal > 10) return i18n_.tr(loc, "init.count_exceeded", {{"max", "10"}});
-        json list = loadInit(msg);
-        std::string detail;
-        int lastTotal = 0;
-        // Do not persist any entries until every roll succeeds.
-        for (int no = 1; no <= count.modifiedTotal; ++no) {
-            auto result = rollFor(msg, parsed.expression, 20);
-            if (!result.ok()) return rollError(loc, result.error);
-            lastTotal = result.modifiedTotal;
-            const auto name = parsed.name + (parsed.multiple ? std::to_string(no) : "");
-            bool found = false;
-            for (auto& entry : list) if (entry.value("name", "") == name) {
-                entry["val"] = result.modifiedTotal; found = true; break;
-            }
-            if (!found) list.push_back({{"name", name}, {"val", result.modifiedTotal}});
-            const auto trace = result.detail.empty()
-                ? parsed.expression + "=" + std::to_string(result.modifiedTotal) : result.detail;
-            if (parsed.multiple) detail += "\n" + std::to_string(no) + ". " + name + " " + trace;
-            else detail = trace;
-        }
-        saveInit(msg, list);
-        s_replyCat = "roll";
-        if (parsed.multiple)
-            return i18n_.tr(loc, "init.rolled_multi", {{"base", parsed.name},
-                {"count", std::to_string(count.modifiedTotal)}, {"detail", detail}});
-        return i18n_.tr(loc, "init.rolled", {{"name", parsed.name},
-            {"roll", detail}, {"total", std::to_string(lastTotal)}});
-    }
-    std::string handleInit(Locale loc, const std::string& args, const Message& msg) {
-        if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "init.group_only");
-        std::string sub = toLower(trim(args));
-        if (sub == "clr" || sub == "clear") { setGroupSetting(msg, "init", ""); return i18n_.tr(loc, "init.cleared"); }
-        if (sub.rfind("del", 0) == 0) {
-            std::string nm = trim(args.substr(3));
-            json list = loadInit(msg), nl = json::array();
-            for (auto& e : list) if (e.value("name", "") != nm) nl.push_back(e);
-            saveInit(msg, nl);
-            return i18n_.tr(loc, "init.removed", {{"name", nm}});
-        }
-        json list = loadInit(msg);
-        if (list.empty()) return i18n_.tr(loc, "init.empty");
-        std::vector<std::pair<std::string, int>> v;
-        for (auto& e : list) v.push_back({e.value("name", ""), e.value("val", 0)});
-        std::sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.second > y.second; });
-        std::string out; int rank = 1;
-        for (auto& [n, val] : v) { if (!out.empty()) out += "\n"; out += std::to_string(rank++) + ". " + n + ": " + std::to_string(val); }
-        return i18n_.tr(loc, "init.list", {{"list", out}});
-    }
+    #include "initiative_commands.inc"
 
     // ─── .sn 跑团名片（按模板设自己的群名片，青果/海豹）──────
     /// Non-destructive group configuration permission.  An inviter is a room
@@ -11411,15 +11545,18 @@ private:
         return i18n_.tr(loc, key, values);
     }
 
-    /// Date (YYYY-MM-DD) of the last message recorded in a log; "-" if none.
-    std::string lastLogDate(int logId) {
+    /// Time of the last message recorded in a log, in the configured time zone; "-" if none.
+    std::string lastLogDate(int logId, const char* format = "%Y-%m-%d") {
         auto* st = db_.getLogStorage();
         if (!st) return "-";
         try { namespace orm = sqlite_orm;
             auto rows = st->get_all<GameLogMessageRow>(
                 orm::where(orm::c(&GameLogMessageRow::logId) == logId),
                 orm::order_by(&GameLogMessageRow::id).desc(), orm::limit(1));
-            if (!rows.empty()) return rows.front().createdAt.substr(0, 10);
+            if (!rows.empty()) {
+                const auto time = utils::parseIsoUtcToEpoch(rows.front().createdAt);
+                return time ? utils::formatTimeInTimezone(time, format) : rows.front().createdAt.substr(0, 10);
+            }
         } catch (...) {}
         return "-";
     }
@@ -11682,6 +11819,67 @@ private:
                 }
                 return sessionReply(loc, "log.on", r.id, resumedName) + timerSuf;
             }
+            // 名称、`#编号` 或编号都可以指定本群的日志；没有写时取正在记录的或最近一份。
+            const auto locate = [&](std::string wanted) {
+                wanted = trim(wanted);
+                if (wanted.empty() && active > 0) return active;
+                auto rows = st->get_all<GameLogRow>(orm::where(orm::c(&GameLogRow::groupId) == msg.targetId), orm::order_by(&GameLogRow::id).desc());
+                if (wanted.empty()) return rows.empty() ? 0 : rows.front().id;
+                for (const auto& row : rows) if (row.name == wanted) return row.id;
+                const auto number = wanted[0] == '#' ? wanted.substr(1) : wanted;
+                if (isAllDigits(number)) for (const auto& row : rows) if (std::to_string(row.id) == number) return row.id;
+                return 0;
+            };
+            // .log set <名称>：换成另一份日志继续记录，原来那份暂停。
+            if (sub == "set") {
+                if (name.empty()) return i18n_.tr(loc, "log.usage");
+                const int id = locate(name);
+                if (id <= 0) return i18n_.tr(loc, "log.not_found", {{"name", name}});
+                if (id == active) return sessionReply(loc, "log.already_on", active, currentTitle());
+                if (liveLogs_ && !liveLogs_->belongsTo(id, msg.adapterId)) return "这份云日志属于另一适配器。";
+                std::string before;
+                if (active > 0) before = sessionReply(loc, "log.switched", active, changeStatus(active, 1)) + timerSuffixStop(loc, msg, active) + "\n";
+                const auto title = changeStatus(id, 0);
+                setGroupSetting(msg, "activeLog", std::to_string(id));
+                setGroupSetting(msg, "activeLogName", title);
+                setGroupSetting(msg, "lastLogOffMsgId", "");
+                return before + sessionReply(loc, "log.on", id, title) + timerSuffixStart(loc, msg, id, false);
+            }
+            if (sub == "info") {
+                const int id = locate(name);
+                if (id <= 0) return i18n_.tr(loc, name.empty() ? "log.list_empty" : "log.not_found", {{"name", name}});
+                const auto row = st->get<GameLogRow>(id);
+                auto players = st->select(orm::distinct(&GameLogMessageRow::userId), orm::where(orm::c(&GameLogMessageRow::logId) == id));
+                std::erase_if(players, [&](const std::string& user) { return user.empty() || user == msg.selfId; });
+                return i18n_.tr(loc, "log.info", {{"id", std::to_string(id)}, {"name", row.name},
+                    {"state", i18n_.tr(loc, row.status == 0 ? "log.state_running" : row.status == 1 ? "log.state_paused" : "log.state_ended")},
+                    {"count", std::to_string(st->count<GameLogMessageRow>(orm::where(orm::c(&GameLogMessageRow::logId) == id)))},
+                    {"players", std::to_string(players.size())}, {"created", logsvc::slashTime(row.createdAt)}, {"date", lastLogDate(id, "%Y/%m/%d %H:%M:%S")},
+                    {"total", fmtDuration(loc, timerTotal(msg, id))}});
+            }
+            // .log rename 新名称 / .log rename 旧名称 新名称
+            if (sub == "rename") {
+                const auto [first, second] = splitCommand(name);
+                const int id = second.empty() ? locate("") : locate(first);
+                const std::string renamed = second.empty() ? first : second;
+                if (renamed.empty()) return i18n_.tr(loc, "log.rename_usage");
+                if (id <= 0) return i18n_.tr(loc, second.empty() ? "log.list_empty" : "log.not_found", {{"name", first}});
+                if (!st->get_all<GameLogRow>(orm::where(orm::c(&GameLogRow::groupId) == msg.targetId and orm::c(&GameLogRow::name) == renamed), orm::limit(1)).empty())
+                    return i18n_.tr(loc, "log.name_exists", {{"name", renamed}});
+                auto row = st->get<GameLogRow>(id);
+                const std::string old = row.name;
+                row.name = renamed;
+                st->update(row);
+                if (id == active) setGroupSetting(msg, "activeLogName", renamed);
+                return i18n_.tr(loc, "log.renamed", {{"old", old}, {"name", renamed}});
+            }
+            // .log temp：上传目前为止的内容，记录继续。
+            if (sub == "temp") {
+                const int id = locate(name);
+                if (id <= 0) return i18n_.tr(loc, name.empty() ? "log.list_empty" : "log.not_found", {{"name", name}});
+                shareLog(msg, id, false);
+                return i18n_.tr(loc, "log.getting");
+            }
             if (sub == "off") {
                 if (active <= 0) return i18n_.tr(loc, "log.not_recording");
                 const auto logTitle = changeStatus(active, 1);
@@ -11736,6 +11934,7 @@ private:
                         orm::where(orm::c(&GameLogRow::groupId) == gid
                                    and orm::c(&GameLogRow::name) == nm),
                         orm::order_by(&GameLogRow::id).desc(), orm::limit(1));
+                    if (rows.empty() && gid == msg.targetId) return locate(nm);   // #编号
                     return rows.empty() ? 0 : rows.front().id;
                 }
                 auto rows = st->get_all<GameLogRow>(
@@ -13235,14 +13434,23 @@ private:
         std::string bound = cards_.boundCard(user, scope);
         std::ostringstream list;
         bool first = true;
+        int number = 0;
         for (const auto& n : names) {
             if (!first) list << "\n";          // 一行一条
             first = false;
-            list << (n == bound ? "\xe2\x98\x85" : "\xe3\x80\x80");  // ★当前绑定 / 全角空格占位
+            list << (n == bound ? "\xe2\x98\x85" : "\xe3\x80\x80") << ++number << ". ";  // ★当前绑定 / 全角空格占位
             list << cardLabel(loc, n) << "(" << cards_.attrCount(user, n) << ")";
         }
         return i18n_.tr(loc, "pc.list",
             {{"nick", nick}, {"count", std::to_string(names.size())}, {"list", list.str()}});
+    }
+
+    /// `.pc list` 里的序号换成卡名；已有同名的卡时以名字为准。
+    std::string numberedCard(const std::string& user, const std::string& text) const {
+        if (!isAllDigits(text) || cards_.cardExists(user, text)) return text;
+        const auto names = cards_.listCards(user);
+        const int number = parseIntOr(text, 0);
+        return number >= 1 && number <= static_cast<int>(names.size()) ? names[number - 1] : text;
     }
 
     std::string handlePC(Locale loc, const std::string& input, const Message& msg, ReplyContext& context) {
@@ -13299,7 +13507,7 @@ private:
             auto [a1, a2] = splitCommand(name);
             std::string oldName, newName;
             if (trim(a2).empty()) { oldName = cards_.boundCard(user, scope); newName = trim(a1); }
-            else { oldName = trim(a1); newName = trim(a2); }
+            else { oldName = numberedCard(user, trim(a1)); newName = trim(a2); }
             if (newName.empty()) return i18n_.tr(loc, "pc.rename_usage");
             if (oldName.empty()) return i18n_.tr(loc, "pc.no_bound");
             if (!cards_.cardExists(user, oldName)) return i18n_.tr(loc, "pc.not_found", {{"name", oldName}});
@@ -13307,6 +13515,13 @@ private:
             cards_.renameCard(user, oldName, newName);
             if (cards_.boundCard(user, scope) == oldName) cards_.bindCard(user, scope, newName);
             return i18n_.tr(loc, "pc.renamed", {{"nick", nick}, {"old", oldName}, {"new", newName}});
+        }
+
+        // ".pc untag all"：解除全部群与私聊的绑定。
+        if (sub == "untagall" || (sub == "untag" && toLower(name) == "all")) {
+            size_t count = 0;
+            for (const auto& [group, card] : cards_.listBindings(user)) if (!card.empty()) { cards_.bindCard(user, group, ""); ++count; }
+            return i18n_.tr(loc, "pc.unbound_all", {{"nick", nick}, {"count", std::to_string(count)}});
         }
 
         // ".pc untag" / ".pc off"：解除本群当前绑定（不删卡）。
@@ -13346,13 +13561,16 @@ private:
         }
 
         if (sub == "tag") {
-            if (!cards_.cardExists(user, name))
+            name = numberedCard(user, name);
+            if (!name.empty() && !cards_.cardExists(user, name))
                 return i18n_.tr(loc, "pc.not_found", {{"name", name}});
             cards_.bindCard(user, scope, name);
-            return i18n_.tr(loc, "pc.bound", {{"nick", nick}, {"name", name}});
+            return i18n_.tr(loc, "pc.bound", {{"nick", nick}, {"name", cardLabel(loc, name)}});
         }
 
         if (sub == "del" || sub == "rm") {
+            if (name.empty()) return i18n_.tr(loc, "pc.del_usage");
+            name = numberedCard(user, name);
             if (name.empty()) return i18n_.tr(loc, "pc.del_usage");
             if (!cards_.deleteCard(user, name))
                 return i18n_.tr(loc, "pc.not_found", {{"name", name}});
@@ -13456,7 +13674,7 @@ private:
         }
 
         // ".pc <名字>" shorthand: bind an existing card by name.
-        std::string bare = trim(args);
+        const std::string bare = numberedCard(user, trim(args));
         if (cards_.cardExists(user, bare)) {
             cards_.bindCard(user, scope, bare);
             return i18n_.tr(loc, "pc.bound", {{"nick", nick}, {"name", bare}});
@@ -13851,6 +14069,48 @@ private:
         return diceSettingsFor(msg).value("deck_hide_underscore", true);
     }
 
+    /// `.draw list|keys|search|desc|reload`；有同名牌堆时仍是抽牌。
+    std::optional<std::string> deckLookup(Locale loc, const Message& msg, const std::string& text) {
+        const auto [word, rest] = splitCommand(text);
+        const auto verb = toLower(word);
+        if ((verb != "list" && verb != "keys" && verb != "search" && verb != "desc" && verb != "help" && verb != "reload") || hasDeck(msg, text))
+            return std::nullopt;
+        if (verb == "help") return i18n_.tr(loc, "help.topic.deck");
+        if (verb == "list" && (rest.empty() || isAllDigits(rest))) return tryHandleDeck(loc, msg, "deck list " + rest);
+        if (verb == "reload") {
+            if (!isMaster(msg)) return i18n_.tr(loc, "gate.not_master");
+            deck_.reload({"decks", "data/decks"});
+            return i18n_.tr(loc, "deck.reloaded", {{"count", std::to_string(deck_.deckCount())}});
+        }
+        const bool hide = deckHideUnderscore(msg);
+        const auto decks = deck_.deckNames(hide);
+        if (verb == "desc") {
+            const auto name = deck_.key(rest);
+            if (!name) return i18n_.tr(loc, "deck.no_deck", {{"name", rest}});
+            const auto source = deck_.getSourceInfo(*name).value_or(CardDeck::SourceInfo{});
+            const auto info = deck_.fileInfo(source);
+            std::string out = i18n_.tr(loc, "deck.desc", {{"name", *name}, {"count", std::to_string(deck_.entries(*name)->size())},
+                {"file", source.filename.empty() ? "-" : source.filename}});
+            for (const auto& [label, value] : {std::pair{"deck.desc_title", info.title}, {"deck.desc_author", info.author},
+                    {"deck.desc_version", info.version}, {"deck.desc_brief", info.brief}})
+                if (!value.empty()) out += "\n" + i18n_.tr(loc, label, {{"text", value}});
+            return out;
+        }
+        std::vector<std::string> hits;
+        const auto wanted = toLower(rest);
+        for (const auto& name : decks) {
+            // keys：同一个牌堆文件里的全部牌堆；search：名字里含有该词的牌堆。
+            const auto subject = verb == "search" ? name : deck_.getSourceFile(name);
+            if (wanted.empty() || toLower(subject).find(wanted) != std::string::npos
+                || (verb == "keys" && deck_.has(rest) && subject == deck_.getSourceFile(rest))) hits.push_back(name);
+        }
+        if (hits.empty()) return i18n_.tr(loc, "deck.no_deck", {{"name", rest}});
+        std::string list;
+        for (size_t i = 0; i < hits.size() && i < 60; ++i) list += (i ? "、" : "") + hits[i];
+        if (hits.size() > 60) list += " …";
+        return i18n_.tr(loc, "deck.found", {{"count", std::to_string(hits.size())}, {"list", list}});
+    }
+
     std::optional<std::string> tryHandleDraw(Locale loc, const Message& msg, const std::string& cmd) {
         if (toLower(cmd).rfind("draw", 0) != 0) return std::nullopt;
         bool hidden = cmd.size() > 4 && (cmd[4] == 'h' || cmd[4] == 'H');
@@ -13867,8 +14127,9 @@ private:
         // optional leading count: ".draw3 牌堆" or ".draw 牌堆"
         int times = 1;
         { size_t i = 0; std::string num; while (i < rest.size() && std::isdigit((unsigned char)rest[i])) num += rest[i++];
-          if (!num.empty()) { times = parseIntOr(num, 1); rest = trim(rest.substr(i)); } }
+          if (!num.empty()) { times = parseIntOr(num, 1); rest = trim(rest.substr(rest.compare(i, 1, "#") == 0 ? i + 1 : i)); } }   // 3#牌堆
         std::string name = trim(rest);
+        if (auto listing = deckLookup(loc, msg, name)) return *listing;
         // `.draw 牌堆 3`：数量也可以写在后面。
         if (const size_t space = name.find_last_of(' '); space != std::string::npos && isAllDigits(name.substr(space + 1))
             && !hasDeck(msg, name)) {
@@ -14134,28 +14395,24 @@ private:
             return i18n_.tr(loc, "deck.temp_del", {{"name", nm}});
         }
 
-        // 列表：文件牌堆（可隐藏 `_` 元数据键）+ 本群临时牌堆。
-        std::string list;
-        size_t shown = 0, total = 0;
-        bool hideUnderscore = deckHideUnderscore(msg);
-        for (const auto& n : deck_.deckNames()) {
-            if (hideUnderscore && !n.empty() && n[0] == '_') continue;
-            ++total;
-            if (shown >= 40) continue;
-            if (shown) list += "\n";          // 一行一条
-            list += n; ++shown;
-        }
+        for (const std::string verb : {"list", "search", "keys", "desc", "reload", "help"})
+            if (toLower(namespaceWord) == verb && !(verb == "list" && (namespaceArgs.empty() || isAllDigits(namespaceArgs))))
+                return deckLookup(loc, msg, rest).value_or(i18n_.tr(loc, "help.topic.deck"));
+
+        // 列表：文件牌堆（可隐藏 `_` 元数据键与未导出的牌堆）+ 本群临时牌堆。
+        constexpr size_t pageSize = 40;
+        std::vector<std::string> names = deck_.deckNames(deckHideUnderscore(msg));
         if (msg.type != MessageType::kPrivate) {
-            json td = getTempDecks(msg);
-            for (auto it = td.begin(); it != td.end(); ++it) {
-                ++total;
-                if (shown >= 40) continue;
-                if (shown) list += "\n";
-                list += it.key() + i18n_.tr(loc, "deck.temp_tag"); ++shown;
-            }
+            const json td = getTempDecks(msg);
+            for (auto it = td.begin(); it != td.end(); ++it) names.push_back(it.key() + i18n_.tr(loc, "deck.temp_tag"));
         }
-        if (shown >= 40) list += " …";
+        const size_t total = names.size(), pages = (total + pageSize - 1) / pageSize;
         if (total == 0) return i18n_.tr(loc, "deck.empty");
+        const std::string pageText = trim(restL.starts_with("list") ? rest.substr(4) : rest);
+        const size_t page = (std::clamp)(static_cast<size_t>(isAllDigits(pageText) ? parseIntOr(pageText, 1) : 1), size_t(1), pages);
+        std::string list;
+        for (size_t i = (page - 1) * pageSize; i < total && i < page * pageSize; ++i) list += (list.empty() ? "" : "\n") + names[i];   // 一行一条
+        if (pages > 1) list += "\n" + i18n_.tr(loc, "deck.page", {{"page", std::to_string(page)}, {"pages", std::to_string(pages)}});
         std::string own;   // 本团或本群的不放回牌堆列在最前
         if (msg.type == MessageType::kGroup) {
             std::lock_guard<std::mutex> lock(gameSessionMutex());
@@ -14726,18 +14983,21 @@ private:
         else if (lc.rfind("gn", 0) == 0) rest = trim(cmd.substr(2));
         else return std::nullopt;
 
-        std::string deck = nameDeck("");
+        std::string deck = nameDeck(""), gender;
         int n = 1;
         std::istringstream iss(rest);
         std::string tok;
         while (iss >> tok) {
             // 类型与数量可以连写（.name en3），与原版一致。
             const auto digits = std::min(tok.find_first_of("0123456789"), tok.size());
+            if (const auto word = toLower(tok.substr(0, digits)); word == "男" || word == "男性" || word == "m" || word == "male") gender = "_男";
+            else if (word == "女" || word == "女性" || word == "f" || word == "female") gender = "_女";
             if (digits) if (const auto named = nameDeck(tok.substr(0, digits)); named != nameDeck("")) deck = named;
             if (digits < tok.size() && isAllDigits(tok.substr(digits))) n = parseIntOr(tok.substr(digits), 1);
         }
         if (n < 1) n = 1;
         if (n > 10) return i18n_.tr(loc, "fun.name.too_many");
+        if (deck_.has(deck + gender)) deck += gender;
         std::string res;
         for (int i = 0; i < n; ++i) {
             if (i) res += "  ";
@@ -14752,7 +15012,24 @@ private:
         if (toLower(cmd).rfind("en", 0) != 0) return std::nullopt;
         if (!groupFeatureEnabled(msg, "roll")) return std::string();
         std::string rest = trim(cmd.substr(2));      // 支持 ".en 侦查" 与 ".en侦查"
-        if (rest.empty()) return i18n_.tr(loc, "card.en.usage");
+        // `.en`：成长所有检定成功过的技能；`.en list` / `.en clr` 查看与清空。
+        if (const auto sub = toLower(rest); sub.empty() || sub == "list" || sub == "clr") {
+            const auto skills = growthList(msg);
+            if (skills.empty()) return i18n_.tr(loc, sub.empty() ? "card.en.usage" : "card.en.marks_empty");
+            if (sub == "list") return i18n_.tr(loc, "card.en.marks", {{"nick", displayName(msg)}, {"list", joinNames(skills)}});
+            if (sub == "clr") { saveGrowthList(msg, {}); return i18n_.tr(loc, "card.en.marks_cleared", {{"nick", displayName(msg)}}); }
+            std::string out;
+            for (const auto& skill : skills) out += (out.empty() ? "" : "\n") + runEnOne(loc, msg, skill);
+            return out;
+        }
+        // `.en(5) 侦查`：指定出目，多项技能共用。
+        std::optional<int> fixed;
+        if (auto parsed = parseCheckRollOverride(rest); parsed.present && parsed.valid && isAllDigits(parsed.expression)) {
+            fixed = parseIntOr(parsed.expression, 0);
+            if (*fixed < 1 || *fixed > 100) return i18n_.tr(loc, "dice.check.preview_range");
+            rest = trim(parsed.rest);
+            if (rest.empty()) return i18n_.tr(loc, "card.en.usage");
+        }
 
         // 批量：'|' 分隔；或多个「纯技能名」以空格分隔（海豹 .en 侦查 聆听）。
         std::vector<std::string> specs;
@@ -14776,12 +15053,12 @@ private:
         }
 
         std::string out;
-        for (auto& s : specs) { if (!out.empty()) out += "\n"; out += runEnOne(loc, msg, s); }
+        for (auto& s : specs) { if (!out.empty()) out += "\n"; out += runEnOne(loc, msg, s, fixed); }
         return out;
     }
 
     // 单条成长检定：.en 技能 [技能值] [([失败成长]/)成功成长]；成长值以 +/- 开头。
-    std::string runEnOne(Locale loc, const Message& msg, const std::string& spec) {
+    std::string runEnOne(Locale loc, const Message& msg, const std::string& spec, std::optional<int> fixed = {}) {
         const auto parsed = legacy_args::growth(spec);
         if (!parsed.valid) return i18n_.tr(loc, "card.en.usage");
         const auto attr = parsed.attr.empty() ? i18n_.tr(loc, "card.en.default_name") : profileAttribute(msg, parsed.attr);
@@ -14795,11 +15072,12 @@ private:
         int skill;
         if (parsed.value) skill = *parsed.value;
         else {
-            auto value = coc7rRule(msg, "skills") ? coc7rAttr(msg, attr) : cards_.getAttr(msg.senderId, cardScope(msg), attr);
+            auto value = checkAttribute(msg, attr);
             if (!value) return i18n_.tr(loc, "dice.check.no_card", {{"attr", attr}});
             skill = *value;
         }
-        auto check = engine_.roll("1d100");
+        unmarkGrowth(msg, attr);
+        auto check = engine_.roll(fixed ? std::to_string(*fixed) : "1d100");
         if (!check.ok()) return i18n_.tr(loc, "dice.error.roll", {{"error", check.error}});
         const int r = check.modifiedTotal;
         const bool success = r > skill || r > 95;
@@ -14904,6 +15182,8 @@ private:
                   bool act = (toLower(b.setKeys[0]) == toLower(active));
                   list += std::string(act ? "\xe2\x98\x85 " : "\xe3\x80\x80") + b.setKeys[0] + " — " + b.name;
               } }
+            if (!shownKeys.count("dnd5e") && !shownKeys.count("dnd"))
+                list += (list.empty() ? "" : "\n") + std::string(dndModeOn(msg) ? "★ " : "　") + "dnd5e — Dungeons & Dragons 5e";
             if (list.empty()) list = i18n_.tr(loc, "fun.set.list_empty", {});
             return i18n_.tr(loc, "fun.set.list", {{"list", list},
                 {"active", active.empty() ? i18n_.tr(loc, "fun.set.none", {}) : active}});
@@ -14937,6 +15217,13 @@ private:
                 setGroupSetting(msg, "dndMode", dndSystem(bkey) ? "1" : "0");
                 return i18n_.tr(loc, "fun.set.rule", {{"nick", nick}, {"name", bname}, {"sides", "100"}});
             }
+        }
+        if (const bool dnd = dndSystem(rest); dnd || toLower(rest) == "coc") {   // 没有同名规则包时使用内置模式
+            if (!dnd) return tryHandleSet(loc, msg, "set coc7");
+            if (msg.type == MessageType::kPrivate) return i18n_.tr(loc, "fun.set.group_only");
+            if (!senderIsGroupAdmin(msg)) return i18n_.tr(loc, "fun.set.no_perm");
+            selectDndMode(msg, true);
+            return i18n_.tr(loc, "setdnd.on");
         }
         if (!isAllDigits(rest)) return i18n_.tr(loc, "fun.set.usage");
         int n = parseIntOr(rest, 100);

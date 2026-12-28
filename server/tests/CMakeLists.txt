@@ -95,6 +95,7 @@ set(TEST_SOURCES
     test_legacy_command_arguments.cpp
     test_legacy_command_behaviour.cpp
     test_legacy_parity.cpp
+    test_other_dice_parity.cpp
     test_legacy_model.cpp
     test_friend_approval_policy.cpp
     test_sensitive_word_filter.cpp

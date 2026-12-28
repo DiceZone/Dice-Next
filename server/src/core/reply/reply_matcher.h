@@ -4,7 +4,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <regex>
+#include <utility>
 #include "../../common/types.h"
 
 namespace dice {
@@ -13,13 +15,16 @@ struct RegexResult;
 /**
  * @brief Reply rule matching engine.
  *
- * Implements four matching strategies:
+ * Matching strategies:
  *   1. keyword — FULL-TEXT exact match, case-insensitive
  *                （整条消息与关键词完全相等，对齐原版 Match 模式；
  *                「出现在消息里即可」请用 search）
  *   2. prefix  — input starts with pattern (case-insensitive)
  *   3. regex   — time-bounded ECMAScript regex, matching the whole message
  *   4. search  — case-insensitive containment (anywhere)
+ *   5. suffix  — input ends with pattern (case-insensitive)
+ *   6. similar — 与关键词相似（最长公共子序列占比不低于 70%）
+ *   7. exclude / length — 限制条件：不包含关键词、消息字数在范围内
  *
  * All matching functions return true if the input matches
  * the given pattern according to the respective strategy.
@@ -52,6 +57,13 @@ public:
      */
     bool match(const std::string& input, const std::string& matchContent,
                MatchType matchType) const;
+
+    /// 限制条件只用来排除消息，不论条件之间是「任一」还是「全部」都必须满足。
+    static bool isRestriction(MatchType type) { return type == MatchType::kExclude || type == MatchType::kLength; }
+    /// 「5-20」「>=5」「<=20」「5」；写法无效时返回空。
+    static std::optional<std::pair<size_t, size_t>> lengthRange(const std::string& text);
+    /// 0～1，按字符比较，忽略英文大小写。
+    static double similarity(const std::string& a, const std::string& b);
 
     /**
      * @brief Full-text exact match (case-insensitive). 原版 Match 语义。

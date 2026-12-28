@@ -171,10 +171,7 @@ static void jsonReply(const J& j, CB&& cb) {
 }
 
 static MatchType matchTypeFromStr(const std::string& mt) {
-    if (mt == "prefix") return MatchType::kPrefix;
-    if (mt == "regex")  return MatchType::kRegex;
-    if (mt == "search") return MatchType::kSearch;
-    return MatchType::kKeyword;
+    return matchTypeFromString(mt);
 }
 
 // Build a ReplyRule from the API JSON. Accepts the enhanced shape
@@ -225,6 +222,7 @@ static std::string replyRuleValidate(const ReplyRule& rule) {
             if (!ReplyMatcher::validateRegex(c.content, &err))
                 return "invalid regex '" + c.content + "': " + err;
         }
+        if (c.type == MatchType::kLength && !ReplyMatcher::lengthRange(c.content)) return "字数条件无效：" + c.content;
     }
     bool hasResult = false;
     for (const auto& r : rule.results) if (!r.empty()) { hasResult = true; break; }
@@ -473,14 +471,14 @@ static void applyScopedAdapterSettings(const AdapterPtr& adapter, ConfigManager&
 }
 
 static J replyToJson(const ReplyRuleRow& r) {
-    const char* modes[] = {"keyword","prefix","regex","search"};
+    const std::string matchType = matchTypeToString(static_cast<MatchType>(r.matchType));
     // conditions[]: parse stored JSON, else synthesize from the legacy fields.
     J conditions = J::array();
     if (!r.conditions.empty()) {
         try { J a = J::parse(r.conditions); if (a.is_array()) conditions = a; } catch (...) {}
     }
     if (conditions.empty())
-        conditions.push_back(J{{"type", modes[static_cast<size_t>(r.matchType) % 4]}, {"content", r.matchContent}});
+        conditions.push_back(J{{"type", matchType}, {"content", r.matchContent}});
     // results[]: parse stored JSON, else the single replyContent.
     J results = J::array();
     if (!r.results.empty()) {
@@ -492,7 +490,7 @@ static J replyToJson(const ReplyRuleRow& r) {
     reply_definition::decodeResults(results, resultTexts, resultWeights);
     return J{
         {"id", std::to_string(r.id)},
-        {"matchType", modes[static_cast<size_t>(r.matchType) % 4]},
+        {"matchType", matchType},
         {"matchContent", r.matchContent},
         {"replyContent", resultTexts.empty() ? "" : resultTexts.front()},
         {"conditions", conditions},
@@ -2627,8 +2625,13 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             if (filename.empty() || content.empty()) {
                 jsonReply(fail("filename and content required"), std::move(cb)); return;
             }
-            if (!deck_files::isSafeJsonFilename(filename)) {
-                jsonReply(fail("牌堆文件名无效；只能使用当前目录下的 .json 文件"), std::move(cb)); return;
+            if (!deck_files::isSafeDeckFilename(filename)) {
+                jsonReply(fail("牌堆文件名无效；支持 .json、.jsonc、.yaml、.yml、.toml 文件"), std::move(cb)); return;
+            }
+            // 其他格式，以及带注释的 JSON，转换成标准 JSON 后保存。
+            if (deck_files::jsonFilename(filename) != filename || !J::accept(content)) {
+                content = deck_files::parseDeck(filename, content).dump(2) + "\n";
+                filename = deck_files::jsonFilename(filename);
             }
             // Validate JSON structure
             std::string validationError = legacyv2::validateDeckJson(content);
@@ -4819,29 +4822,12 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     }
                     fileGroups[key]["entries"].push_back(name);
                 }
-                // Read each file for metadata
                 for (auto& pair : fileGroups) {
                     auto& g = pair.second;
-                    const bool bundled = pair.first.first;
-                    const auto& fname = pair.first.second;
-                    const std::string root = bundled ? "decks/" : "data/decks/";
-                    std::ifstream f(u8p(root + fname));
-                    if (!f) f.open(u8p("../" + root + fname));
-                    if (f) {
-                        try {
-                            auto j = nlohmann::json::parse(f);
-                            if (j.contains("_title") && j["_title"].is_array() && !j["_title"].empty())
-                                g["title"] = j["_title"][0];
-                            if (j.contains("_author") && j["_author"].is_array() && !j["_author"].empty())
-                                g["author"] = j["_author"][0];
-                            if (j.contains("_version") && j["_version"].is_array() && !j["_version"].empty())
-                                g["version"] = j["_version"][0];
-                            if (j.contains("_date") && j["_date"].is_array() && !j["_date"].empty())
-                                g["date"] = j["_date"][0];
-                            if (j.contains("_brief") && j["_brief"].is_array() && !j["_brief"].empty())
-                                g["description"] = j["_brief"][0];
-                        } catch (...) {}
-                    }
+                    const auto info = cardDeck.fileInfo({pair.first.second, pair.first.first});
+                    for (const auto& [field, value] : {std::pair{"title", info.title}, {"author", info.author},
+                            {"version", info.version}, {"date", info.date}, {"description", info.brief}})
+                        if (!value.empty()) g[field] = value;
                     // Separate entries: regular vs hidden (underscore prefix)
                     J regular = J::array(), hidden = J::array();
                     for (auto& e : g["entries"]) {

@@ -13,3 +13,6 @@ The `性别` deck is also required by references inside the consolidated file.
 Keep this collection in the read-only release `decks/` directory. User decks
 belong in `data/decks/` and are loaded afterwards, so a same-named user deck
 can override a bundled one without modifying release files.
+
+`dicenext-builtins.json` holds the gendered given names used by `.name 男` /
+`.name 女`. They are common given names.

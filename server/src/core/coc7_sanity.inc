@@ -18,7 +18,7 @@ std::string coc7SanityText(Locale loc, const std::string& key, const I18n::Args&
     return i18n_.tr(loc, "card.sc." + key, args);
 }
 bool coc7SaveDay(const Message& msg, const CharacterCardStore::Snapshot& before,
-                const json& day, std::optional<int> san = {}) {
+                const json& day, std::optional<int> san = {}, bool hardened = false) {
     auto data = before.data;
     if (!data.contains("__meta")) data["__meta"] = json::object();
     auto& meta = data["__meta"];
@@ -26,6 +26,7 @@ bool coc7SaveDay(const Message& msg, const CharacterCardStore::Snapshot& before,
     if (!meta.contains("coc7SanityDays")) meta["coc7SanityDays"] = json::object();
     auto& days = meta["coc7SanityDays"];
     if (!days.is_object()) return false;
+    if (hardened) meta["mythosHardened"] = true;
     if (day.empty()) days.erase(coc7rScope(msg));
     else days[coc7rScope(msg)] = day;
     if (san) {

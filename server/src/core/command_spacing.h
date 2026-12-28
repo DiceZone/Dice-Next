@@ -49,6 +49,11 @@ inline std::string command(const std::string& body) {
         {"cast", {}, true},
         {"ss", {"init", "set", "rest"}, true},
         {"ds", {"stat"}},
+        {"jsr", {}, true},
+        {"rsr", {}, true},
+        {"ek", {}, true, true},
+        {"find", {}, false, true},
+        {"team", {"new", "add", "show", "set", "del", "rename", "sort", "call", "ra", "sc"}},
         {"bot", {"text", "log", "reply", "roll", "plugin"}},
     };
     const auto word = lower(body.substr(0, body.find_first_of(" \t\r\n")));

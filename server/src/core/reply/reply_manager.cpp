@@ -11,14 +11,6 @@
 
 namespace dice {
 
-// Parse a match-type string into the enum (mirrors the API's mapping).
-static MatchType parseMatchType(const std::string& s) {
-    if (s == "prefix") return MatchType::kPrefix;
-    if (s == "regex")  return MatchType::kRegex;
-    if (s == "search") return MatchType::kSearch;
-    return MatchType::kKeyword;
-}
-
 // Fill a rule's conditions/results vectors from its stored JSON, falling back to
 // the legacy single match_content/reply_content when the JSON is absent/empty.
 static void normalizeRule(ReplyRule& rule, const std::string& conditionsJson,
@@ -34,7 +26,7 @@ static void normalizeRule(ReplyRule& rule, const std::string& conditionsJson,
             if (arr.is_array())
                 for (auto& c : arr) {
                     ReplyCondition cond;
-                    cond.type = parseMatchType(c.value("type", std::string("keyword")));
+                    cond.type = matchTypeFromString(c.value("type", std::string("keyword")));
                     cond.content = c.value("content", std::string());
                     if (!cond.content.empty()) rule.conditions.push_back(cond);
                 }
@@ -249,11 +241,11 @@ void ReplyManager::loadRules() {
             auto rank = [](MatchType t) {
                 switch (t) {
                     case MatchType::kKeyword: return 0;
-                    case MatchType::kPrefix:  return 1;
+                    case MatchType::kPrefix:
+                    case MatchType::kSuffix:  return 1;
                     case MatchType::kSearch:  return 2;
-                    case MatchType::kRegex:   return 3;
+                    default:                  return 3;
                 }
-                return 3;
             };
             int best = 3;
             for (const auto& c : r.conditions) best = (std::min)(best, rank(c.type));
@@ -546,9 +538,13 @@ std::vector<ReplyRule> ReplyManager::matchMessage(const std::string& msg) const 
         // Evaluate all conditions with the rule's logic (AND = every condition
         // must match; OR = any). Single-condition rules behave as before.
         bool isAnd = (rule.logic == "and");
-        bool ok = isAnd;   // AND starts true (all), OR starts false (any)
+        const auto restriction = [](const ReplyCondition& c) { return ReplyMatcher::isRestriction(c.type); };
+        if (std::any_of(rule.conditions.begin(), rule.conditions.end(), [&](const auto& c) { return restriction(c) && !matcher_.match(msg, c.content, c.type); })) continue;
+        // AND starts true (all), OR starts false (any)
+        bool ok = isAnd || std::all_of(rule.conditions.begin(), rule.conditions.end(), restriction);
         const ReplyCondition* hit = nullptr;   // the condition that drives {$N} capture groups
         for (const auto& c : rule.conditions) {
+            if (restriction(c)) continue;
             bool m = matcher_.match(msg, c.content, c.type);
             if (isAnd) {
                 if (!m) { ok = false; break; }

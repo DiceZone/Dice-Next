@@ -16,7 +16,7 @@ inline constexpr Spec sessions[] = {
     {"log.on", ".log on", true}, {"log.resumed", ".log on", true},
     {"log.already_on", ".log on", true, true}, {"log.off", ".log off", false},
     {"log.ended", ".log end", false}, {"log.halted", ".log halt", false},
-    {"log.status", ".log", true, true}, {"log.paused_status", ".log", true, true},
+    {"log.switched", ".log set", true}, {"log.status", ".log", true, true}, {"log.paused_status", ".log", true, true},
 };
 inline const Spec* find(std::string_view key) {
     for (const auto& spec : sessions) if (spec.key == key) return &spec;

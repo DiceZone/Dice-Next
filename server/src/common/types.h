@@ -154,6 +154,10 @@ enum class MatchType {
     kPrefix  = 1,
     kRegex   = 2,
     kSearch  = 3,
+    kSuffix  = 4,
+    kExclude = 5,   // 不包含
+    kSimilar = 6,   // 相似
+    kLength  = 7,   // 字数：5-20、>=5、<=20、5
 };
 
 inline const char* matchTypeToString(MatchType type) {
@@ -162,8 +166,19 @@ inline const char* matchTypeToString(MatchType type) {
         case MatchType::kPrefix:  return "prefix";
         case MatchType::kRegex:   return "regex";
         case MatchType::kSearch:  return "search";
+        case MatchType::kSuffix:  return "suffix";
+        case MatchType::kExclude: return "exclude";
+        case MatchType::kSimilar: return "similar";
+        case MatchType::kLength:  return "length";
         default:                  return "unknown";
     }
+}
+
+inline MatchType matchTypeFromString(const std::string& type) {
+    for (const auto known : {MatchType::kPrefix, MatchType::kRegex, MatchType::kSearch, MatchType::kSuffix,
+                             MatchType::kExclude, MatchType::kSimilar, MatchType::kLength})
+        if (type == matchTypeToString(known)) return known;
+    return MatchType::kKeyword;
 }
 
 // ─── Session Status ──────────────────────────────────────────

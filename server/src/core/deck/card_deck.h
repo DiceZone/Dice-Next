@@ -19,6 +19,7 @@
 #include <mutex>
 #include <memory>
 #include "../../common/safe_template.h"
+#include "deck_document.h"
 
 namespace dice {
 
@@ -34,6 +35,7 @@ class CardDeck {
     struct Catalog {
         DeckMap decks;
         std::unordered_map<std::string, std::string> folded;  // lower(name) → name
+        std::unordered_map<std::string, bool> unlisted;       // 文件用 _export / _keys 排除在列表外的牌堆
         void put(const std::string& name, Deck cards);
         std::optional<std::string> key(const std::string& name) const;
         const Deck* find(const std::string& name) const;
@@ -51,7 +53,7 @@ public:
     /// 把任意文本里的 {引用}/[骰子] 展开（供 .help 词条内容复用同一套展开语义）。
     std::string expandText(const std::string& text);
 
-    /// Load all *.json deck files from a directory. Returns number of decks loaded.
+    /// Load all deck files (JSON, YAML, TOML) from a directory. Returns number of decks loaded.
     int loadDir(const std::string& dir);
 
     /// Re-scan the given directories from scratch: drop all file decks, re-seed the
@@ -63,7 +65,10 @@ public:
     // A snapshot for explicitly creating a Session-owned deck. Never expose a
     // mutable reference to the shared/public source or its transient draw pool.
     std::optional<std::vector<std::string>> entries(const std::string& name) const;
-    std::vector<std::string> deckNames() const;
+    /// @p listedOnly 时省略 `_` 开头的名字，以及文件没有列出的牌堆。
+    std::vector<std::string> deckNames(bool listedOnly = false) const;
+    /// 名字对应的实际牌堆名（大小写不同时仍能找到）。
+    std::optional<std::string> key(const std::string& name) const;
     size_t deckCount() const;
 
     struct SourceInfo {
@@ -74,6 +79,9 @@ public:
     /// Get the source file and whether it belongs to the read-only release.
     /// nullopt means the emergency in-process fallback rather than a file.
     std::optional<SourceInfo> getSourceInfo(const std::string& name) const;
+
+    /// 牌堆文件里写明的标题、作者、版本与简介。
+    deck_files::DeckFileInfo fileInfo(const SourceInfo& source) const;
 
     /// Backward-compatible filename-only accessor.
     std::string getSourceFile(const std::string& name) const;
@@ -115,6 +123,7 @@ private:
     // without holding a deck mutex across host callbacks or template expansion.
     std::shared_ptr<Catalog> decks_ = std::make_shared<Catalog>();
     std::unordered_map<std::string, SourceInfo> sourceFiles_;  // deck name → source
+    std::unordered_map<std::string, deck_files::DeckFileInfo> fileInfo_[2];  // [bundled] 文件名 → 信息
     std::function<long long(const std::string&)> diceEval_;
     std::function<std::optional<std::string>(const std::string&)> helpLookup_;
     std::mt19937_64 rng_;

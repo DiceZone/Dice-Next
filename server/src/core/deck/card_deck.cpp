@@ -99,11 +99,17 @@ size_t CardDeck::deckCount() const {
     return decks_->decks.size();
 }
 
-std::vector<std::string> CardDeck::deckNames() const {
+std::optional<std::string> CardDeck::key(const std::string& name) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return decks_->key(name);
+}
+
+std::vector<std::string> CardDeck::deckNames(bool listedOnly) const {
     std::lock_guard<std::mutex> lk(mutex_);
     std::vector<std::string> names;
     names.reserve(decks_->decks.size());
-    for (const auto& [k, _] : decks_->decks) names.push_back(k);
+    for (const auto& [k, _] : decks_->decks)
+        if (!listedOnly || (!k.starts_with("_") && !decks_->unlisted.count(k))) names.push_back(k);
     std::sort(names.begin(), names.end());
     return names;
 }
@@ -129,6 +135,7 @@ void CardDeck::reload(const std::vector<std::string>& dirs) {
     std::lock_guard<std::mutex> lk(mutex_);
     decks_ = std::make_shared<Catalog>();
     sourceFiles_.clear();
+    for (auto& info : fileInfo_) info.clear();
     seedBuiltins();                       // 重新铺内置牌堆
     for (const auto& d : dirs) loadDirLocked(d, isBundledDeckDir(d));
 }
@@ -167,24 +174,15 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
         }
         return path;
     };
-    auto parseDeckJson = [](const fs::path& path, json& j) {
+    auto parseDeckFile = [&](const fs::path& path) {
         std::ifstream in(path, std::ios::binary);
         std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        if (text.empty()) return false;
-        auto tryParse = [&](const std::string& body) {
-            j = json::parse(body);
-            return j.is_object();
-        };
-        try { return tryParse(text); } catch (const std::exception&) {
-            if (migration_resources::validUtf8(text)) return false;
-            try {
-                text = legacy2::gbkToUtf8(text);
-                if (!tryParse(text)) return false;
-                std::ofstream out(path, std::ios::binary | std::ios::trunc);
-                if (out) out.write(text.data(), static_cast<std::streamsize>(text.size()));
-                return true;
-            } catch (const std::exception&) { return false; }
-        }
+        if (migration_resources::validUtf8(text)) return deck_files::parseDeck(u8name(path), text);
+        text = legacy2::gbkToUtf8(text);
+        auto document = deck_files::parseDeck(u8name(path), text);
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (out) out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        return document;
     };
     std::vector<fs::directory_entry> entries;
     for (const auto& entry : fs::directory_iterator(d)) entries.push_back(entry);
@@ -193,11 +191,12 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
     });
     int count = 0;
     for (const auto& entry : entries) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        if (!entry.is_regular_file() || !deck_files::isDeckFilename(u8name(entry.path())) || u8name(entry.path()) == "info.yaml") continue;
         const auto path = repairPath(entry.path());
         try {
-            json j;
-            if (!parseDeckJson(path, j)) continue;
+            const json j = parseDeckFile(path);
+            const auto listed = deck_files::listedDecks(j);
+            fileInfo_[bundled][u8name(path)] = deck_files::deckInfo(j);
             for (auto it = j.begin(); it != j.end(); ++it) {
                 if (!it.value().is_array()) continue;
                 Deck cards;
@@ -205,6 +204,8 @@ int CardDeck::loadDirLocked(const std::string& dir, bool bundled) {   // caller 
                     if (c.is_string()) cards.push_back(c.get<std::string>());
                 if (!cards.empty()) {
                     decks_->put(it.key(), std::move(cards));
+                    if (listed.empty() || std::find(listed.begin(), listed.end(), it.key()) != listed.end()) decks_->unlisted.erase(it.key());
+                    else decks_->unlisted[it.key()] = true;
                     sourceFiles_[it.key()] = {u8name(path), bundled};
                     ++count;
                 }
@@ -222,6 +223,13 @@ std::string CardDeck::getSourceFile(const std::string& name) const {
     const auto key = decks_->key(name);
     const auto it = key ? sourceFiles_.find(*key) : sourceFiles_.end();
     return (it != sourceFiles_.end()) ? it->second.filename : "";
+}
+
+deck_files::DeckFileInfo CardDeck::fileInfo(const SourceInfo& source) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    const auto& files = fileInfo_[source.bundled];
+    const auto it = files.find(source.filename);
+    return it == files.end() ? deck_files::DeckFileInfo{} : it->second;
 }
 
 std::optional<CardDeck::SourceInfo> CardDeck::getSourceInfo(const std::string& name) const {

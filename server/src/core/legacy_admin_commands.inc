@@ -207,8 +207,7 @@ std::string handleReplyEdit(Locale loc, const Message& msg, const std::string& a
         for (const auto& result : rule->results) results += (results.empty() ? "" : "\n| ") + result;
         if (results.empty()) results = rule->replyContent;
         // 原样显示规则里写的内容，不展开其中的变量。
-        const char* mode = rule->matchType == MatchType::kPrefix ? "reply.mode_prefix" : rule->matchType == MatchType::kSearch
-            ? "reply.mode_search" : rule->matchType == MatchType::kRegex ? "reply.mode_regex" : "reply.mode_keyword";
+        const std::string mode = std::string("reply.mode_") + matchTypeToString(rule->matchType);
         return applySelf(msg, i18n_.tr(loc, "reply.show", {{"id", std::to_string(rule->id)}, {"key", key}, {"mode", i18n_.tr(loc, mode)}}))
             + "\n" + feedbackLiteral(results);
     }

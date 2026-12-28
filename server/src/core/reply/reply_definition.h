@@ -65,10 +65,7 @@ inline void readResults(const json& body, ReplyRule& rule) {
 }
 
 inline MatchType matchTypeFromStr(const std::string& type) {
-    if (type == "prefix") return MatchType::kPrefix;
-    if (type == "regex") return MatchType::kRegex;
-    if (type == "search") return MatchType::kSearch;
-    return MatchType::kKeyword;
+    return matchTypeFromString(type);
 }
 
 inline ReplyRule replyRuleFromJson(const json& body) {
@@ -109,7 +106,7 @@ inline std::string replyRuleValidate(const ReplyRule& rule, bool eventTrigger = 
     for (const auto& condition : rule.conditions) if (condition.type == MatchType::kRegex) {
         std::string error;
         if (!ReplyMatcher::validateRegex(condition.content, &error)) return "invalid regex: " + error;
-    }
+    } else if (condition.type == MatchType::kLength && !ReplyMatcher::lengthRange(condition.content)) return "invalid length: " + condition.content;
     return {};
 }
 

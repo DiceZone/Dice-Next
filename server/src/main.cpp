@@ -5494,7 +5494,7 @@ static int realMain(int argc, char* argv[]) {
             if (req->method() == drogon::Get) {
                 auto n = req->getParameter("name");
                 if (n.empty()) { out["code"] = 1; out["message"] = "缺少 name 参数"; }
-                else if (!dice::deck_files::isSafeJsonFilename(n)) {
+                else if (!dice::deck_files::isSafeDeckFilename(n)) {
                     out["code"] = 1; out["message"] = "牌堆文件名无效";
                 }
                 else {
@@ -5518,6 +5518,9 @@ static int realMain(int argc, char* argv[]) {
                         if (!f) { out["code"] = 1; out["message"] = "文件不存在"; }
                         else {
                             std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                            // YAML、TOML 与带注释的 JSON 以转换后的 JSON 显示和编辑。
+                            if (dice::deck_files::jsonFilename(n) != n || !nlohmann::json::accept(content))
+                                try { content = dice::deck_files::parseDeck(n, content).dump(2); } catch (const std::exception&) {}
                             nlohmann::json meta;
                             nlohmann::json entries = nlohmann::json::array();
                             try {
@@ -5538,7 +5541,13 @@ static int realMain(int argc, char* argv[]) {
                 auto j = nlohmann::json::parse(req->getBody());
                 std::string name = j.value("filename", "");
                 std::string content = j.value("content", "");
+                // 编辑其他格式的牌堆时保存成同名的 .json，原文件改名为 .bak 保留。
+                const std::string original = name;
+                if (dice::deck_files::isSafeDeckFilename(name)) name = dice::deck_files::jsonFilename(name);
                 if (name.empty()) { out["code"] = 1; out["message"] = "缺少 filename"; }
+                else if (original != name && std::filesystem::exists(resolveDeckPath(false, name))) {
+                    out["code"] = 1; out["message"] = "已有同名的 .json 牌堆文件：" + name;
+                }
                 else if (!dice::deck_files::isSafeJsonFilename(name)) {
                     out["code"] = 1; out["message"] = "牌堆文件名无效";
                 }
@@ -5557,6 +5566,10 @@ static int realMain(int argc, char* argv[]) {
                         f.close();
                         if (!f) { out["code"] = 1; out["message"] = "无法写入牌堆文件"; }
                         else {
+                            if (original != name) {
+                                std::error_code renameError;
+                                std::filesystem::rename(resolveDeckPath(false, original), u8path("data/decks/" + original + ".bak"), renameError);
+                            }
                             cardDeck.reload({"decks", "data/decks"});
                             out["code"] = 0; out["message"] = "ok";
                             out["data"] = {{"filename", name}, {"total_decks", (int)cardDeck.deckCount()}};
@@ -5632,7 +5645,7 @@ static int realMain(int argc, char* argv[]) {
         std::function<void(const drogon::HttpResponsePtr&)>&& cb, const std::string& name) {
         nlohmann::json out;
         try {
-            if (!dice::deck_files::isSafeJsonFilename(name)) {
+            if (!dice::deck_files::isSafeDeckFilename(name)) {
                 out["code"] = 1; out["message"] = "牌堆文件名无效";
             } else {
                 const auto userPath = resolveDeckPath(false, name);

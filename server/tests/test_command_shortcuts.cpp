@@ -434,6 +434,8 @@ TEST(PluginCommandWords, CoreCommandIsSeparatedFromArgumentsLikeSealDice) {
     ASSERT_EQ(separatedCoreCommand("rd20"), std::string("rd 20"));
     ASSERT_EQ(separatedCoreCommand("r3d6 攻击"), std::string("r 3d6 攻击"));
     ASSERT_EQ(separatedCoreCommand("jrrp"), std::string("jrrp"));
+    for (const std::string own : {"setrav 1", "setww a8k6m9", "rsr 8", "dndx"}) ASSERT_EQ(separatedCoreCommand(own), own);
+    ASSERT_EQ(separatedCoreCommand("set 20"), std::string("set 20"));
     ASSERT_EQ(separatedCoreCommand("未知指令 参数"), std::string("未知指令 参数"));
 }
 

@@ -32,10 +32,16 @@ void deckTokens(const Json& value,std::set<std::string>& tokens) {
     } else if(value.is_array() || value.is_object())for(const auto& child:value)deckTokens(child,tokens);
 }
 }
-DeckDownload exportDeck(Service& service,const fs::path& source,const std::string& filename,DeckDependencyLookup lookup) {
+static Json readDeck(const std::string& name,const std::string& text) {
+    // 标准 JSON 原样保留；YAML、TOML 与带注释的 JSON 先转换。
+    if(deck_files::jsonFilename(name)==name && Json::accept(text))return Json::parse(text);
+    return deck_files::parseDeck(name,text);
+}
+DeckDownload exportDeck(Service& service,const fs::path& source,const std::string& requested,DeckDependencyLookup lookup) {
     auto mutation=service.lockMutation();
-    if(!deck_files::isSafeJsonFilename(filename))throw std::runtime_error("牌堆文件名无效");
-    auto primary=Json::parse(readFile(source));validate(primary);
+    if(!deck_files::isSafeDeckFilename(requested))throw std::runtime_error("牌堆文件名无效");
+    const auto filename=deck_files::jsonFilename(requested);
+    auto primary=readDeck(requested,readFile(source));validate(primary);
     struct Source {std::string name;fs::path path;Json document;};std::vector<Source> documents{{filename,source,std::move(primary)}};
     std::map<std::string,fs::path> visited{{filename,fs::absolute(source).lexically_normal()}};
     std::uint64_t documentBytes=0;
@@ -44,12 +50,12 @@ DeckDownload exportDeck(Service& service,const fs::path& source,const std::strin
         for(const auto& token:tokens) {
             if(documents[i].document.contains(token))continue;
             const auto dependency=lookup(token);if(!dependency)continue;
-            const auto name=utf8(dependency->filename());const auto path=fs::absolute(*dependency).lexically_normal();
+            const auto file=utf8(dependency->filename()),name=deck_files::jsonFilename(file);const auto path=fs::absolute(*dependency).lexically_normal();
             if(!deck_files::isSafeJsonFilename(name))throw std::runtime_error("依赖牌堆文件名无效");
             if(const auto found=visited.find(name);found!=visited.end()){if(found->second!=path)throw std::runtime_error("两个依赖使用相同文件名，请先重命名："+name);continue;}
             if(documents.size()>=100)throw std::runtime_error("牌堆依赖超过 100 个文件，请拆分导出");
             auto content=readFile(path);documentBytes+=content.size();if(documentBytes>64ULL*1024*1024)throw std::runtime_error("牌堆依赖文档合计超过 64 MiB");
-            auto document=Json::parse(content);validate(document);visited.emplace(name,path);documents.push_back({name,path,std::move(document)});
+            auto document=readDeck(file,content);validate(document);visited.emplace(name,path);documents.push_back({name,path,std::move(document)});
         }
     }
     const auto work=service.dataRoot().parent_path();
@@ -92,12 +98,17 @@ Json importDeckPackage(Service& service,std::string_view bytes,bool overwrite,bo
     for(const auto& entry:zip.entries()) {
         if(entry.directory)continue;
         if(imageExtension(fromUtf8(entry.name))){images.emplace(entry.name,&entry);continue;}
-        if(entry.name.find('/')==std::string::npos && deck_files::isSafeJsonFilename(entry.name)){auto doc=Json::parse(zip.read(entry,16ULL*1024*1024));validate(doc);decks.emplace_back(entry.name,std::move(doc));continue;}
         // SealDice does not require info.yaml; when present it is inert metadata.
         if(entry.name=="info.yaml" || entry.name=="README.md" || entry.name=="LICENSE")continue;
+        if(entry.name.find('/')==std::string::npos && deck_files::isSafeDeckFilename(entry.name)) {
+            auto doc=readDeck(entry.name,zip.read(entry,16ULL*1024*1024));validate(doc);
+            const auto name=deck_files::jsonFilename(entry.name);
+            for(const auto& [existing,document]:decks)if(existing==name)throw std::runtime_error("牌堆包内有两个文件转换后同名："+name);
+            decks.emplace_back(name,std::move(doc));continue;
+        }
         throw std::runtime_error("牌堆包含不支持的文件，未解压："+entry.name);
     }
-    if(decks.empty() || decks.size()>100)throw std::runtime_error(".deck 需要在 ZIP 根目录放置 1–100 个 JSON 牌堆，不能套额外目录");
+    if(decks.empty() || decks.size()>100)throw std::runtime_error(".deck 需要在 ZIP 根目录放置 1–100 个牌堆文件（JSON、YAML 或 TOML），不能套额外目录");
     Json names=Json::array();for(const auto& [name,doc]:decks)names.push_back(name);
     const auto directory=service.dataRoot()/"decks";
     if(!migration_resources::safePath(service.dataRoot(),directory))throw std::runtime_error("牌堆目标目录不安全");

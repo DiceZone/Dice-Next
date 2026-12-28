@@ -111,7 +111,7 @@ void registerRoutes(const std::shared_ptr<Service>& service) {
 void registerDeckPackageRoutes(const std::shared_ptr<Service>& service,std::function<void()> reload,DeckDependencyLookup lookup) {
     drogon::app().registerHandler("/api/decks/export",[service,lookup=std::move(lookup)](Req req,Callback&& cb) {
         try {
-            const auto name=req->getParameter("name");if(!deck_files::isSafeJsonFilename(name))throw std::runtime_error("牌堆文件名无效");
+            const auto name=req->getParameter("name");if(!deck_files::isSafeDeckFilename(name))throw std::runtime_error("牌堆文件名无效");
             const auto work=service->dataRoot().parent_path();
             const bool builtin=req->getParameter("source")=="builtin";
             auto source=(builtin?work/"decks":service->dataRoot()/"decks")/fromUtf8(name);
