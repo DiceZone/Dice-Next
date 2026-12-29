@@ -14,6 +14,8 @@ runs:
       id: identity
       shell: bash
       env:
+        TRIPLET: ${{ inputs.triplet }}
+        WORKSPACE: ${{ github.workspace }}
         CACHE_FAMILY: vcpkg-bin-v3-${{ runner.os }}-${{ runner.arch }}-${{ inputs.triplet }}-${{ inputs.baseline }}-${{ hashFiles('main/server/vcpkg.json', 'main/server/vcpkg-configuration.json', 'main/server/vcpkg-overlays/**', 'main/.github/actions/setup-vcpkg/action.yml') }}
       run: |
         set -euo pipefail
@@ -22,9 +24,9 @@ runs:
         echo "family=${CACHE_FAMILY}-" >> "$GITHUB_OUTPUT"
         echo "prefix=${CACHE_FAMILY}-${image}-" >> "$GITHUB_OUTPUT"
         echo "key=${CACHE_FAMILY}-${image}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-        echo "VCPKG_ROOT=${{ github.workspace }}/vcpkg" >> "$GITHUB_ENV"
-        echo "VCPKG_DEFAULT_BINARY_CACHE=${{ github.workspace }}/vcpkg-cache" >> "$GITHUB_ENV"
-        echo "Dependency cache environment: ${image}; triplet=${{ inputs.triplet }}"
+        echo "VCPKG_ROOT=${WORKSPACE}/vcpkg" >> "$GITHUB_ENV"
+        echo "VCPKG_DEFAULT_BINARY_CACHE=${WORKSPACE}/vcpkg-cache" >> "$GITHUB_ENV"
+        echo "Dependency cache environment: ${image}; triplet=${TRIPLET}"
     - name: Restore binary packages
       id: cache
       uses: actions/cache/restore@v6
@@ -57,17 +59,20 @@ runs:
     - name: Install dependencies (Unix)
       if: runner.os != 'Windows'
       shell: bash
+      env:
+        TRIPLET: ${{ inputs.triplet }}
+        WORKSPACE: ${{ github.workspace }}
       run: |
         set -euo pipefail
         export VCPKG_FORCE_SYSTEM_BINARIES=1
         mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
         "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
         extra=()
-        if [ -d "${{ github.workspace }}/main/server/vcpkg-overlays/triplets" ]; then
-          extra+=(--overlay-triplets="${{ github.workspace }}/main/server/vcpkg-overlays/triplets")
+        if [ -d "$WORKSPACE/main/server/vcpkg-overlays/triplets" ]; then
+          extra+=(--overlay-triplets="$WORKSPACE/main/server/vcpkg-overlays/triplets")
         fi
         for attempt in 1 2 3; do
-          if "$VCPKG_ROOT/vcpkg" install --x-manifest-root="${{ github.workspace }}/main/server" --x-install-root="$VCPKG_ROOT/installed" --triplet=${{ inputs.triplet }} "${extra[@]}"; then
+          if "$VCPKG_ROOT/vcpkg" install --x-manifest-root="$WORKSPACE/main/server" --x-install-root="$VCPKG_ROOT/installed" --triplet="$TRIPLET" "${extra[@]}"; then
             exit 0
           fi
           if [ "$attempt" -lt 3 ]; then sleep 15; fi
@@ -76,6 +81,9 @@ runs:
     - name: Install dependencies (Windows)
       if: runner.os == 'Windows'
       shell: pwsh
+      env:
+        TRIPLET: ${{ inputs.triplet }}
+        WORKSPACE: ${{ github.workspace }}
       run: |
         $ErrorActionPreference = 'Stop'
         New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
@@ -87,7 +95,7 @@ runs:
           Start-Sleep -Seconds 15
         }
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-          & "$env:VCPKG_ROOT/vcpkg.exe" install --x-manifest-root="${{ github.workspace }}/main/server" --x-install-root="$env:VCPKG_ROOT/installed" --triplet=${{ inputs.triplet }}
+          & "$env:VCPKG_ROOT/vcpkg.exe" install "--x-manifest-root=$env:WORKSPACE/main/server" "--x-install-root=$env:VCPKG_ROOT/installed" "--triplet=$env:TRIPLET"
           if ($LASTEXITCODE -eq 0) { break }
           if ($attempt -eq 3) { throw 'vcpkg install failed' }
           Start-Sleep -Seconds 15

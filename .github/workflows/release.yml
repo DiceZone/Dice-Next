@@ -1370,4 +1370,5 @@ jobs:
     with:
       repository: Dice-Next
       tag: ${{ needs.version.outputs.tag }}
-    secrets: inherit
+    # 调用的是本仓库自己的流程。
+    secrets: inherit # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit

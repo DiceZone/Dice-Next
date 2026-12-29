@@ -25,11 +25,16 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-24.04
+    container:
+      image: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
     steps:
       - uses: actions/checkout@v7
-      - uses: returntocorp/semgrep-action@v1
-        with:
-          config: p/cwe-top-25 p/owasp-top-ten
+      - name: Run Semgrep
+        # 本仓库的 Actions 按主版本标签引用，不检查是否固定到提交。
+        run: >-
+          semgrep ci --no-suppress-errors
+          --config p/cwe-top-25 --config p/owasp-top-ten
+          --exclude-rule yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
 
   deps:
     name: Dependency scan (Trivy)
@@ -37,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .

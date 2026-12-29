@@ -112,6 +112,8 @@ def main():
         for tag in ('process-one', 'process-two'):
             env = dict(os.environ, DICENEXT_TEST_FILTER='AiHttpIntegration',
                        DICENEXT_AI_TEST_ENDPOINT=f'http://127.0.0.1:{server.server_port}', DICENEXT_AI_TEST_TAG=tag)
+            # 仅用于本机测试，程序路径由执行者给出。
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
             children.append(subprocess.Popen([str(executable)], cwd=executable.parent, env=env,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
         for child in children:
