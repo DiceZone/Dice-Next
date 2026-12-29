@@ -6,6 +6,7 @@
 
 #include "../storage/database.h"
 #include "../storage/legacy_import_resources.h"
+#include "../common/types.h"
 #include "../common/utils.h"
 #include "../common/subprocess.h"
 #include "backup_archive.h"
@@ -48,19 +49,21 @@ struct Selection {
     bool resourceImages = false;
     bool gameLogImages = false;
     bool chatMedia = false;
+    bool openopq = false;
 
     static Selection full() {
         Selection value;
         value.runtimeLogs = value.auditLogs = value.uploadedAssets = value.resourceImages =
-            value.gameLogImages = value.chatMedia = true;
+            value.gameLogImages = value.chatMedia = value.openopq = true;
         return value;
     }
 
-    bool complete() const {
+    bool allStandardItems() const {
         return config && coreDatabase && characterCards && chatHistory && gameLogs && runtimeLogs && auditLogs &&
             decks && rules && help && cardTemplates && jsPlugins && luaMods && uploadedAssets &&
             resourceImages && gameLogImages && chatMedia;
     }
+    bool complete() const { return allStandardItems() && openopq; }
     json toJson() const {
         return {{"config", config}, {"coreDatabase", coreDatabase}, {"characterCards", characterCards},
                 {"chatHistory", chatHistory}, {"gameLogs", gameLogs}, {"runtimeLogs", runtimeLogs},
@@ -68,7 +71,7 @@ struct Selection {
                 {"decks", decks}, {"rules", rules}, {"help", help}, {"cardTemplates", cardTemplates},
                 {"jsPlugins", jsPlugins}, {"luaMods", luaMods}, {"uploadedAssets", uploadedAssets},
                 {"resourceImages", resourceImages}, {"gameLogImages", gameLogImages},
-                {"chatMedia", chatMedia}, {"all", complete()}};
+                {"chatMedia", chatMedia}, {"openopq", openopq}, {"all", complete()}};
     }
     static Selection fromJson(const json& value) {
         Selection result;
@@ -111,6 +114,9 @@ struct Selection {
         result.resourceImages = value.value("resourceImages", result.resourceImages);
         result.gameLogImages = value.value("gameLogImages", result.gameLogImages);
         result.chatMedia = value.value("chatMedia", result.chatMedia);
+        // A full backup from before this switch copied the entire data tree.
+        // Old partial and default scheduled backups never included login state.
+        result.openopq = value.value("openopq", result.allStandardItems());
         return result;
     }
 };
@@ -182,7 +188,8 @@ inline bool copyTree(const fs::path& from, const fs::path& to, std::string& erro
     for (; it != end; it.increment(ec)) {
         if (ec) { error = "遍历 " + from.string() + " 失败: " + ec.message(); return false; }
         if (migration_resources::isLink(it->path())) { error = "备份/恢复不跟随符号链接或重解析点"; return false; }
-        if (skipBackups && it->is_directory(ec) && (it->path().filename() == "backups" || it->path() == from / "image-tmp")) {
+        if (skipBackups && it->is_directory(ec) && (it->path().filename() == "backups" || it->path() == from / "image-tmp" ||
+                                                  it->path() == from / "openopq")) {
             it.disable_recursion_pending();
             continue;
         }
@@ -225,6 +232,48 @@ inline bool copyFlatFiles(const fs::path& from, const fs::path& to, std::string&
             continue;
         }
         if (include(entry.path()) && !copyItem(entry.path(), to / entry.path().filename(), error)) return false;
+    }
+    return true;
+}
+
+// Disabled adapters still own their login state. Never copy orphaned directories
+// left by deleted accounts, even when all backup items are selected.
+inline std::vector<int> openopqAdapterIds(Database& db) {
+    return db.getStorage()->select(&AdapterRow::id, orm::where(
+        orm::c(&AdapterRow::type) == static_cast<int>(AdapterType::kOpenOPQ)));
+}
+
+// Only the device profiles and persisted sessions are portable. Config.json,
+// console credentials, QR codes, logs and temporary files stay on this host.
+inline bool copyOpenopqData(const fs::path& source, const fs::path& target,
+                            const std::vector<int>& adapterIds, std::string& error) {
+    std::error_code ec;
+    auto safe = [&](const fs::path& path) {
+        if (!migration_resources::isLink(path)) return true;
+        error = "内置登录备份不跟随符号链接或重解析点";
+        return false;
+    };
+    if (adapterIds.empty()) return true;
+    if (!safe(source.parent_path()) || !safe(source)) return false;
+    for (const int id : adapterIds) {
+        const auto account = source / std::to_string(id);
+        if (!safe(account) || !safe(account / "data")) return false;
+        for (const auto* kind : {"devices", "qq-logins"}) {
+            const auto dir = account / "data" / kind;
+            if (!safe(dir)) return false;
+            if (!fs::exists(dir, ec) && !ec) continue;
+            fs::directory_iterator it(dir, ec), end;
+            for (; !ec && it != end; it.increment(ec)) {
+                const auto& path = it->path();
+                const bool keep = dir.filename() == "devices" ? path.extension() == ".json" :
+                    (path.filename() == "state.key" || path.extension() == ".enc");
+                if (!keep) continue;
+                if (!safe(path)) return false;
+                if (!it->is_regular_file(ec)) { error = "内置登录数据文件不可读"; return false; }
+                if (!copyFileWithRetry(path, target / path.lexically_relative(source), error)) return false;
+            }
+            if (ec) { error = "无法读取内置登录数据：" + ec.message(); return false; }
+        }
     }
     return true;
 }
@@ -317,7 +366,7 @@ inline bool createArchive(Database& db, const fs::path& configPath, fs::path& ar
     if (!db.checkpoint()) { error = "无法完成 SQLite checkpoint"; fs::remove_all(stage, ec); return false; }
     fs::create_directories(stage / "data", ec);
     if (ec) { error = ec.message(); fs::remove_all(stage, ec); return false; }
-    if (selection.complete()) {
+    if (selection.allStandardItems()) {
         if (!copyTree("data", stage / "data", error, true)) { fs::remove_all(stage, ec); return false; }
     } else {
         auto copy = [&](const fs::path& item) {
@@ -380,6 +429,14 @@ inline bool createArchive(Database& db, const fs::path& configPath, fs::path& ar
     if (selection.auditLogs) {
         try { mcp::snapshotDefaultAudit(stage / "data/audit/mcp.db"); }
         catch (const std::exception& problem) { error = problem.what(); fs::remove_all(stage, ec); return false; }
+    }
+    if (selection.openopq) {
+        try {
+            if (!copyOpenopqData("data/openopq", stage / "data/openopq", openopqAdapterIds(db), error)) {
+                fs::remove_all(stage, ec);
+                return false;
+            }
+        } catch (const std::exception& e) { error = e.what(); fs::remove_all(stage, ec); return false; }
     }
     if (selection.resourceImages || selection.uploadedAssets || selection.gameLogImages || selection.chatMedia || selection.decks || selection.jsPlugins || selection.luaMods) {
         try {
@@ -560,7 +617,13 @@ inline bool stageRestore(const std::string& bytes, std::string& error) {
     fs::path uploadDir = archiveDirectory(); fs::create_directories(uploadDir, ec);
     if (ec) { error = ec.message(); return false; }
     fs::path archive = uploadDir / ("restore-upload-" + uniqueStamp() + ".zip");
-    { std::ofstream f(archive, std::ios::binary); f.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); }
+    {
+        std::ofstream f(archive, std::ios::binary);
+        if (!f || !protectBackupFile(archive, ec)) { error = "无法安全保存上传的备份"; return false; }
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        f.close();
+        if (!f) { error = "无法保存上传的备份"; fs::remove(archive, ec); return false; }
+    }
     return stageRestoreArchive(archive, error);
 }
 

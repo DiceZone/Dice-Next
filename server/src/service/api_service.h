@@ -2586,7 +2586,10 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Delete});
 
-    app.registerHandler("/api/backup/config", [&cfg](Req, CB&& cb) {
+    app.registerHandler("/api/backup/config", [&cfg, &db](Req, CB&& cb) {
+        bool openopqAvailable;
+        try { openopqAvailable = !backup::openopqAdapterIds(db).empty(); }
+        catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); return; }
         const backup::Selection selection = backup::Selection::fromJson(
             cfg.get<J>("backup/auto_selection", J::object()));
         jsonReply(ok(J{{"enabled", cfg.get<bool>("backup/auto_enabled", true)},
@@ -2595,6 +2598,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                        {"dailyTime", cfg.get<std::string>("backup/auto_daily_time", "04:00")},
                        {"keepDays", cfg.get<int>("backup/auto_keep_days", 7)},
                        {"selection", selection.toJson()},
+                       {"openopqAvailable", openopqAvailable},
                        {"lastAutoAt", cfg.get<long long>("backup/auto_last_at", 0)}}), std::move(cb));
     }, {drogon::Get});
     app.registerHandler("/api/backup/config", [&cfg](Req req, CB&& cb) {

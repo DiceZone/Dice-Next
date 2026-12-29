@@ -249,6 +249,16 @@ dice::proc::Result zipList(const fs::path& archive, std::size_t outputLimit) {
     return result;
 }
 
+bool protectBackupFile(const fs::path& file, std::error_code& ec) {
+#if defined(_WIN32)
+    (void)file;
+    ec.clear(); // The file inherits its parent directory's ACL.
+#else
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#endif
+    return !ec;
+}
+
 dice::proc::Result zipCreate(const fs::path& stage, const fs::path& archive,
                              const std::vector<fs::path>& members) {
     std::error_code ec;
@@ -260,6 +270,11 @@ dice::proc::Result zipCreate(const fs::path& stage, const fs::path& archive,
     fs::remove(temporary, ec);
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     if (!out) return fail("无法创建备份压缩包");
+    if (fs::is_directory(stage / "data/openopq", ec) && !protectBackupFile(temporary, ec)) {
+        out.close();
+        fs::remove(temporary, ec);
+        return fail("无法限制含内置登录数据的备份文件权限");
+    }
     mz_zip_archive zip{};
     zip.m_pWrite = writeAt;
     zip.m_pIO_opaque = &out;
@@ -324,6 +339,8 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
         if (ec) return fail("无法创建解压目录: " + ec.message());
         std::ofstream out(target, std::ios::binary | std::ios::trunc);
         if (!out) return fail("无法写入 " + name);
+        if (name.starts_with("data/openopq/") && !protectBackupFile(target, ec))
+            return fail("无法限制内置登录数据的访问权限");
         auto writeFile = [](void* opaque, mz_uint64 offset, const void* data, std::size_t size) {
             auto& file = *static_cast<std::ofstream*>(opaque);
             file.seekp(static_cast<std::streamoff>(offset));

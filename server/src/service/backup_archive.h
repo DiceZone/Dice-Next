@@ -11,6 +11,9 @@
 
 namespace dice::backup {
 
+// Apply before writing a backup or a restored session on systems with Unix permissions.
+bool protectBackupFile(const std::filesystem::path& file, std::error_code& ec);
+
 dice::proc::Result zipList(const std::filesystem::path& archive, std::size_t outputLimit = 0);
 dice::proc::Result zipCreate(const std::filesystem::path& stage,
                              const std::filesystem::path& archive,

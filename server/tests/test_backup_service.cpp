@@ -501,3 +501,106 @@ TEST(BackupLock, TransientLockCodesAreDetected) {
     ASSERT_FALSE(backup::transientLock(ec));
 #endif
 }
+
+TEST(BackupSelection, OpenOpqIsOptionalAndOldFullSnapshotsRemainFull) {
+    using backup::Selection;
+    ASSERT_FALSE(Selection{}.openopq);
+    auto full = Selection::full().toJson();
+    ASSERT_TRUE(full.at("openopq").get<bool>());
+    full.erase("openopq");
+    ASSERT_TRUE(Selection::fromJson(full).complete());
+    full["openopq"] = false;
+    ASSERT_FALSE(Selection::fromJson(full).complete());
+    auto partial = Selection::fromJson({{"openopq", true}, {"config", false}});
+    ASSERT_TRUE(Selection::fromJson(partial.toJson()).openopq);
+    ASSERT_FALSE(partial.complete());
+}
+
+TEST(BackupArchive, OpenOpqIncludesOnlyDeviceAndPersistentLoginData) {
+    RestoreWorkspace f;
+    fs::create_directories("data");
+    Database db;
+    ASSERT_TRUE(db.open("data/dice.db"));
+    ASSERT_TRUE(backup::openopqAdapterIds(db).empty());
+    for (int id : {42, 55, 71}) {
+        AdapterRow row;
+        row.id = id;
+        row.type = static_cast<int>(id == 71 ? AdapterType::kMilky : AdapterType::kOpenOPQ);
+        row.enabled = id != 55;
+        db.getStorage()->replace(row);
+    }
+    ASSERT_EQ(backup::openopqAdapterIds(db).size(), 2u);
+    writeFile("data/openopq/71/data/devices/12345.json", "other-adapter");
+    writeFile("data/openopq/88/data/devices/12345.json", "deleted-adapter");
+    writeFile("data/custom-export.txt", "extra");
+    const fs::path root = "data/openopq/42";
+    const auto devices = root / "data/devices";
+    const auto logins = root / "data/qq-logins";
+    writeFile(devices / "12345.json", "device");
+    writeFile(logins / "state.key", "fake-key");
+    writeFile(logins / "12345-example.enc", "fake-record");
+    writeFile("data/openopq/55/data/devices/67890.json", "second");
+    writeFile(root / "Config.json", "generated");
+    writeFile(root / "openopq.log", "log");
+    writeFile(root / "data/console-key.txt", "bootstrap");
+    writeFile(root / "data/login-qr.png", "qr");
+    writeFile(logins / ".login-in-progress", "temporary");
+    writeFile("runtime/openopq/v1.0/openopq", "binary");
+    std::string error;
+    fs::path archive;
+    for (int mode = 0; mode < 3; ++mode) {
+        auto selection = backup::Selection::full();
+        if (mode == 1) selection.openopq = false;
+        if (mode == 2) {
+            auto onlyLogin = selection.toJson();
+            for (auto& [key, value] : onlyLogin.items()) value = key == "openopq";
+            selection = backup::Selection::fromJson(onlyLogin);
+        }
+        ASSERT_TRUE(backup::createArchive(db, "config/server.json", archive, error, selection));
+#if !defined(_WIN32)
+        if (selection.openopq) {
+            ASSERT_TRUE(fs::status(archive).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+        }
+#endif
+        ASSERT_TRUE(backup::stageRestoreArchive(archive, error));
+        fs::remove(archive);
+        const fs::path stage = "restore-pending";
+        ASSERT_FALSE(fs::exists(stage / "data/openopq/71"));
+        ASSERT_FALSE(fs::exists(stage / "data/openopq/88"));
+        if (mode == 1) {
+            ASSERT_EQ(readFile(stage / "data/custom-export.txt"), std::string("extra"));
+            ASSERT_FALSE(fs::exists(stage / "data/openopq"));
+            continue;
+        }
+        ASSERT_EQ(readFile(stage / devices / "12345.json"), std::string("device"));
+        ASSERT_EQ(readFile(stage / logins / "state.key"), std::string("fake-key"));
+        ASSERT_EQ(readFile(stage / logins / "12345-example.enc"), std::string("fake-record"));
+        ASSERT_EQ(readFile(stage / "data/openopq/55/data/devices/67890.json"), std::string("second"));
+        ASSERT_FALSE(fs::exists(stage / root / "Config.json"));
+        ASSERT_FALSE(fs::exists(stage / root / "openopq.log"));
+        ASSERT_FALSE(fs::exists(stage / root / "data/console-key.txt"));
+        ASSERT_FALSE(fs::exists(stage / root / "data/login-qr.png"));
+        ASSERT_FALSE(fs::exists(stage / logins / ".login-in-progress"));
+        ASSERT_FALSE(fs::exists(stage / "runtime"));
+        if (mode == 2) ASSERT_FALSE(fs::exists(stage / "data/dice.db"));
+    }
+    db.close();
+    writeFile(devices / "12345.json", "changed");
+    ASSERT_TRUE(backup::applyPendingRestore(error));
+    ASSERT_EQ(readFile(devices / "12345.json"), std::string("device"));
+    ASSERT_EQ(readFile(root / "Config.json"), std::string("generated"));
+#if !defined(_WIN32)
+    ASSERT_TRUE(fs::status(logins / "state.key").permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+#endif
+}
+
+TEST(BackupCopy, OpenOpqRejectsLinkedAccountDirectories) {
+    RestoreWorkspace f;
+    fs::create_directories("data/openopq");
+    writeFile("external/data/devices/12345.json", "private");
+    std::error_code ec;
+    ASSERT_TRUE(createTestDirectoryLink(fs::absolute("external"), "data/openopq/11", ec));
+    std::string error;
+    ASSERT_FALSE(backup::copyOpenopqData("data/openopq", "stage/openopq", {11}, error));
+    ASSERT_FALSE(fs::exists("stage/openopq/11/data/devices/12345.json"));
+}

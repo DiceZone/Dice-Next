@@ -1,5 +1,8 @@
 #include "test_framework.h"
 #include "../src/service/openopq_runtime.h"
+#include "../src/service/openopq_binary_cache.h"
+#include <chrono>
+#include <fstream>
 #include <openssl/evp.h>
 #include <array>
 #include <stdexcept>
@@ -182,4 +185,56 @@ TEST(OpenOpqRuntime, PicksDistinctLoopbackPortAndToken) {
     const auto b = randomToken();
     ASSERT_EQ(a.size(), std::size_t{32});
     ASSERT_NE(a, b);
+}
+
+TEST(OpenOpqRuntime, ReplacementWaitsForStartupAndTheLastOldAccount) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / ("opq-cache-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{root};
+    BinaryCache cache(root);
+    const auto old = root / "v1.2/openopq";
+    const auto next = root / "dz-1.3.4/openopq";
+    auto write = [](const fs::path& path) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path) << "test";
+    };
+    write(old);
+    const auto older = std::chrono::steady_clock::now();
+    const auto newer = older + std::chrono::seconds(1);
+    {
+        BinaryCache::Use first(cache, "v1.2", older);
+        first.started(old);
+        {
+            BinaryCache::Use failed(cache, "v1.3.0-rc.1", newer);
+            write(failed.directory() / "openopq.partial");
+        }
+        ASSERT_TRUE(fs::exists(old));
+        {
+            BinaryCache::Use second(cache, "v1.2", older);
+            BinaryCache::Use replacement(cache, "dz-1.3.4", newer);
+            write(next);
+            write(root / "v1.1/openopq.exe");
+            write(root / "v1.1/notes.txt");
+            write(root / "custom/openopq");
+            write(root / "elsewhere/openopq");
+            std::error_code ec;
+            fs::create_directory_symlink(root / "elsewhere", root / "v0.1", ec);
+            replacement.started(next);
+            // An account with a cached older manifest finishes starting late.
+            second.started(old);
+            ASSERT_TRUE(fs::exists(old));
+            ASSERT_FALSE(fs::exists(root / "v1.1/openopq.exe"));
+            ASSERT_FALSE(fs::exists(root / "v1.3.0-rc.1"));
+            ASSERT_TRUE(fs::exists(root / "v1.1/notes.txt"));
+            ASSERT_TRUE(fs::exists(root / "custom/openopq"));
+            ASSERT_TRUE(fs::exists(root / "elsewhere/openopq"));
+        }
+        ASSERT_TRUE(fs::exists(old));
+    }
+    ASSERT_FALSE(fs::exists(old.parent_path()));
+    ASSERT_TRUE(fs::exists(next));
 }

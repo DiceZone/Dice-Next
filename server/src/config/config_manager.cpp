@@ -118,7 +118,7 @@ static json makeDefaultConfig() {
                                 {"auditLogs", false}, {"decks", true}, {"rules", true}, {"help", true},
                                 {"cardTemplates", true}, {"jsPlugins", true}, {"luaMods", true},
                                 {"uploadedAssets", false}, {"resourceImages", false},
-                                {"gameLogImages", false}, {"chatMedia", false}}},
+                                {"gameLogImages", false}, {"chatMedia", false}, {"openopq", false}}},
             {"auto_last_at", 0}
         }},
         {"update", {

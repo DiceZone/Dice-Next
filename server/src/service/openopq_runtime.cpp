@@ -10,6 +10,7 @@
 #endif
 
 #include "openopq_runtime.h"
+#include "openopq_binary_cache.h"
 
 #include "../common/libcurl_http.h"
 #include "../common/logger.h"
@@ -27,6 +28,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <optional>
 #include <regex>
 #include <sstream>
 #include <thread>
@@ -250,6 +252,7 @@ struct CachedManifest {
 std::mutex manifestMutex;
 std::unordered_map<std::string, CachedManifest> manifestCache;  // 按 Key 缓存：每把 Key 都要中心认过
 std::mutex binaryMutex;
+BinaryCache binaryCache{fs::path("runtime") / "openopq"};
 
 std::string tail(const std::string& text, std::size_t length) {
     std::string out = text.size() > length ? text.substr(text.size() - length) : text;
@@ -598,12 +601,12 @@ private:
         wake.wait_for(lock, std::chrono::seconds(seconds), [this] { return stopping.load(); });
     }
 
-    bool loadManifest(Manifest& manifest, int& http, std::string& failure) {
+    bool loadManifest(CachedManifest& result, int& http, std::string& failure) {
         {
             std::lock_guard lock(manifestMutex);
             auto it = manifestCache.find(params.apiKey);
             if (it != manifestCache.end() && std::chrono::steady_clock::now() - it->second.at < kManifestCacheTtl) {
-                manifest = it->second.manifest;
+                result = it->second;
                 return true;
             }
         }
@@ -620,17 +623,18 @@ private:
         const std::string body = readFile(file, kManifestLimit);
         std::error_code ec;
         fs::remove(file, ec);
-        if (!parseSignedManifest(body, kManifestPublicKey, manifest, failure)) return false;
-        if (!safeUrl(signUrlFor(manifest, params.apiKey), loopbackHttp)) {
+        if (!parseSignedManifest(body, kManifestPublicKey, result.manifest, failure)) return false;
+        if (!safeUrl(signUrlFor(result.manifest, params.apiKey), loopbackHttp)) {
             failure = "清单里的签名地址不可用";
             return false;
         }
         std::lock_guard lock(manifestMutex);
-        manifestCache[params.apiKey] = {std::chrono::steady_clock::now(), manifest};
+        result.at = std::chrono::steady_clock::now();
+        manifestCache[params.apiKey] = result;
         return true;
     }
 
-    bool ensureBinary(const Manifest& manifest, fs::path& binary, int& http, std::string& failure) {
+    bool ensureBinary(const Manifest& manifest, const fs::path& folder, fs::path& binary, int& http, std::string& failure) {
         const Asset* asset = assetForBest(manifest, currentOs(), currentArch());
         if (!asset) {
             failure = "中心没有提供本系统（" + currentOs() + "-" + currentArch() + "）的 openopq";
@@ -642,7 +646,6 @@ private:
             failure = "清单里的下载地址不可用";
             return false;
         }
-        const fs::path folder = fs::path("runtime") / "openopq" / manifest.version;
 #if defined(_WIN32)
         binary = folder / "openopq.exe";
 #else
@@ -719,13 +722,17 @@ private:
         fs::create_directories(dir / "data", ec);
         while (!stopping) {
             setStage("preparing");
-            Manifest manifest;
+            CachedManifest response;
+            const auto& manifest = response.manifest;
             fs::path binary;
             int http = 0;
             std::string failure;
-            const bool ready = loadManifest(manifest, http, failure) && ensureBinary(manifest, binary, http, failure);
+            std::optional<BinaryCache::Use> use;
+            if (loadManifest(response, http, failure)) use.emplace(binaryCache, manifest.version, response.at);
+            const bool ready = use && ensureBinary(manifest, use->directory(), binary, http, failure);
             if (stopping) break;
             if (!ready) {
+                use.reset();
                 if (http == 401 || http == 403) {
                     setStage("key_rejected", "中心未接受这把 BDC 骰娘 API Key（HTTP " + std::to_string(http) + "）");
                     DICE_LOG_WARN_M("内置登录", "账号 {}：中心拒绝了 API Key，不再重试。", params.adapterId);
@@ -773,12 +780,22 @@ private:
             }
 #endif
             const auto startedAt = std::chrono::steady_clock::now();
+            bool confirmed = false;
             const auto result = dice::proc::runPathsCancellable(
                 fs::absolute(binary),
                 {"--config", fs::absolute(dir / "Config.json"), "--port", std::to_string(params.consolePort),
                  "--data-dir", fs::absolute(dir / "data"), "--account", params.account,
                  "--headless", "--quiet", "--log-file", fs::absolute(dir / "openopq.log")},
-                [this] { return stopping.load(); }, 16 * 1024, true, dir);
+                [&] {
+                    if (stopping.load()) return true;
+                    // Process creation and immediate startup failures leave the prior version intact.
+                    if (!confirmed && std::chrono::steady_clock::now() - startedAt >= std::chrono::seconds(3)) {
+                        confirmed = true;
+                        use->started(binary);
+                    }
+                    return false;
+                }, 16 * 1024, true, dir);
+            use.reset();
             if (stopping) break;
             if (std::chrono::steady_clock::now() - startedAt > std::chrono::minutes(10)) backoff = kBackoffFirst;
             std::string message = "openopq 已退出（代码 " + std::to_string(result.exitCode) + "）";
