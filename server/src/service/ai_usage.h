@@ -324,11 +324,12 @@ inline Result chatFor(ConfigManager& cfg, const std::string& usage, const std::s
 }
 
 inline ChatRawResult chatRawFor(ConfigManager& cfg, const std::string& usage, const json& messages,
-                                const json& tools, int maxTokens, int timeoutSec, double tempOverride = -1) {
+                                const json& tools, int maxTokens, int timeoutSec, double tempOverride = -1,
+                                const std::string& overrideId = "") {
     PurposeScope scope(usage);
     ChatRawResult last; last.error = "no model assigned";
     int tries = 0;
-    for (auto& m : pick(cfg, usage)) {
+    for (auto& m : pick(cfg, usage, overrideId)) {
         if (tries++ >= kMaxAttempts) break;
         last = chatRaw(cfg, m, messages, tools, maxTokens, timeoutSec, tempOverride);
         if (last.ok) return last;

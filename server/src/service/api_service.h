@@ -1066,6 +1066,8 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                     {"context_rounds", chj.value("context_rounds", (long long)10)},
                     {"max_chars", chj.value("max_chars", (long long)200)},
                     {"cooldown_sec", chj.value("cooldown_sec", (long long)5)},
+                    {"follow_seconds", dice::aichat::followSeconds(chj)},   // 回复后对方可以不 @ 继续说；0 = 关闭
+                    {"follow_rounds", dice::aichat::followRounds(chj)},
                     {"reply_at", chj.value("reply_at", false)},
                     {"reaction_enabled", chj.value("reaction_enabled", false)},
                     {"no_emoji", chj.value("no_emoji", true)},   // 默认不发 emoji
@@ -1176,10 +1178,13 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
                 cur["chat"] = J{{"enabled", false}, {"persona", std::string()},
                                 {"prompt", std::string()}, {"at_bot", true}, {"keywords", J::array()},
                                 {"standby_prob", 0}, {"decision", false}, {"context_rounds", 10}, {"max_chars", 200},
-                                {"cooldown_sec", 5}, {"reply_at", false}, {"no_emoji", true}, {"reaction_enabled", false}, {"filters", J::array()}};
+                                {"cooldown_sec", 5}, {"follow_seconds", 90}, {"follow_rounds", 4}, {"reply_at", false}, {"no_emoji", true}, {"reaction_enabled", false}, {"filters", J::array()}};
             else { if (!cur["chat"].contains("reaction_enabled")) cur["chat"]["reaction_enabled"] = false;
                    if (!cur["chat"].contains("no_emoji")) cur["chat"]["no_emoji"] = true;
-                   if (!cur["chat"].contains("filters")) cur["chat"]["filters"] = J::array(); }
+                   if (!cur["chat"].contains("filters")) cur["chat"]["filters"] = J::array();
+                   // 客户端据此判断核心是否支持，旧配置里没有这两项时也要给出。
+                   cur["chat"]["follow_seconds"] = dice::aichat::followSeconds(cur["chat"]);
+                   cur["chat"]["follow_rounds"] = dice::aichat::followRounds(cur["chat"]); }
             if (!cur.contains("memory") || !cur["memory"].is_object()) cur["memory"] = J::object();
             if (!cur["memory"].contains("short") || !cur["memory"]["short"].is_object())
                 cur["memory"]["short"] = J{{"enabled", false}, {"rounds", 20}, {"max_chars", 400},

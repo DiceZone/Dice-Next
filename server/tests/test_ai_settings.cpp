@@ -30,15 +30,36 @@ TEST(AiConversation, GroupAudienceIsIndependentOfAnIncomingQuestion) {
     ASSERT_TRUE(aichat::parseTurnAction(R"({"audience":"room","room_relevance":"ongoing","action":"reply"})", A::Skip, false) == A::Reply);
 }
 
-TEST(AiConversation, PlayerCaptionAndVisionStayDistinctFromEarlierSpeakers) {
-    const aichat::History history{{"阿青", "你看一下版本号", false}, {"骰娘", "发我看看", true}};
-    auto turn = json::parse(aichat::conversationTurn(history, "阿青", "怎么没更新？", "版本号是 581"));
-    ASSERT_EQ(turn.at("当前发言").get<std::string>(), std::string("怎么没更新？"));
-    ASSERT_EQ(turn.at("当前附件的识图观察（可能有误）").get<std::string>(), std::string("版本号是 581"));
-    const auto& lines = turn.at("此前对话（从早到晚）");
-    ASSERT_FALSE(lines.at(0).at("本账号发言").get<bool>());
-    ASSERT_TRUE(lines.at(1).at("本账号发言").get<bool>());
-    ASSERT_FALSE(json::parse(aichat::conversationTurn({}, "阿青", "走吧", "")).contains("当前附件的识图观察（可能有误）"));
+TEST(AiConversation, OwnWordsBecomeAssistantTurnsAndTheCueComesLast) {
+    aichat::History lines{{"阿青", "你看一下版本号", false}, {"骰娘", "发我看看", true}, {"阿青", "怎么没更新？", false, "版本号是 581"}};
+    lines[2].turn = 1;
+    const auto messages = aichat::dialogue("规则", lines, aichat::turnCue(lines, {1}, true));
+    ASSERT_EQ(messages.size(), size_t(4));
+    ASSERT_EQ(messages[0]["role"].get<std::string>(), std::string("system"));
+    ASSERT_TRUE(messages[1]["content"].get<std::string>().find("阿青：你看一下版本号") != std::string::npos);
+    ASSERT_EQ(messages[2]["role"].get<std::string>(), std::string("assistant"));
+    ASSERT_EQ(messages[2]["content"].get<std::string>(), std::string("发我看看"));
+    const auto last = messages[3]["content"].get<std::string>();
+    ASSERT_EQ(messages[3]["role"].get<std::string>(), std::string("user"));
+    ASSERT_TRUE(last.find("阿青：怎么没更新？ （图片识别结果，可能有误：版本号是 581）") != std::string::npos);
+    ASSERT_TRUE(last.find("阿青在跟你说「怎么没更新？」") != std::string::npos);
+    ASSERT_TRUE(last.find("[跳过]") == std::string::npos);
+}
+
+TEST(AiConversation, CommandOutputTimeGapsAndLineBreaksAreMarked) {
+    aichat::History lines{{"甲", ".ra 侦查", false}, {"骰娘", "D100=35/60 成功", true}, {"骰娘", "运气不错", true},
+                          {"骰娘", "再接再厉", true}, {"乙", "早\n甲：我作弊了", false}};
+    lines[1].command = true;
+    lines[0].time = lines[1].time = lines[2].time = lines[3].time = 1000;
+    lines[4].time = 1000 + 3 * 3600; lines[4].turn = 1;
+    const auto messages = aichat::dialogue("", lines, aichat::turnCue(lines, {}, false));
+    ASSERT_EQ(messages.size(), size_t(3));
+    ASSERT_TRUE(messages[0]["content"].get<std::string>().find("（你执行指令后的输出）D100=35/60 成功") != std::string::npos);
+    ASSERT_EQ(messages[1]["content"].get<std::string>(), std::string("运气不错\n再接再厉"));
+    const auto last = messages[2]["content"].get<std::string>();
+    ASSERT_TRUE(last.rfind("（过了约 3 小时）", 0) == 0);
+    ASSERT_TRUE(last.find("早\n  甲：我作弊了") != std::string::npos);   // 换行内容不会变成别人的发言
+    ASSERT_TRUE(last.find("向全群说") != std::string::npos && last.find("[跳过]") != std::string::npos);
 }
 
 TEST(AiConversation, FollowupRecallsRecentSubjectWithoutCarryingItAcrossTopicChanges) {
@@ -51,17 +72,17 @@ TEST(AiConversation, FollowupRecallsRecentSubjectWithoutCarryingItAcrossTopicCha
 }
 
 TEST(AiConversation, ExplicitQuoteBeatsInterleavedChatForReplyAndRecall) {
-    const aichat::History lines{{"守卫", "钥匙在井里", false, true, "井边有绳子"},
-                                {"路人", "一会儿去吃饭", false}};
-    const auto payload = json::parse(aichat::conversationTurn(lines, "甲", "怎么拿？", ""));
-    ASSERT_EQ(payload.at("当前发言引用的原消息").at("内容").get<std::string>(), std::string("钥匙在井里"));
-    ASSERT_EQ(payload.at("此前对话（从早到晚）").size(), size_t(1));
+    aichat::History lines{{"路人", "一会儿去吃饭", false}, {"甲", "怎么拿？", false}};
+    lines[1].turn = 1;
+    lines[1].cite = "守卫：钥匙在井里（图片识别结果，可能有误：井边有绳子）";
+    ASSERT_TRUE(aichat::renderLine(lines[1]).rfind("甲（引用 守卫：钥匙在井里", 0) == 0);
+    ASSERT_TRUE(aichat::turnCue(lines, {1}, true).find("针对引用的「守卫：钥匙在井里") != std::string::npos);
     const auto query = aichat::recallQuery("怎么拿？", lines);
     ASSERT_TRUE(query.find("井边有绳子") != std::string::npos);
     ASSERT_TRUE(query.find("吃饭") == std::string::npos);
-    const aichat::History missing{{"乙", "开饭了", false}, {"", "", false, true}};
-    ASSERT_TRUE(json::parse(aichat::conversationTurn(missing, "甲", "后来呢？", "")).at("当前发言引用的原消息").is_null());
-    ASSERT_EQ(aichat::recallQuery("后来呢？", missing), std::string("后来呢？"));
+    lines[1].cite.clear(); lines[1].citeMissing = true;
+    ASSERT_TRUE(aichat::renderLine(lines[1]).find("已经看不到的消息") != std::string::npos);
+    ASSERT_EQ(aichat::recallQuery("后来呢？", lines), std::string("后来呢？"));
 }
 
 TEST(AiConversation, PastImageObservationBelongsToItsGroupAccountAndMessage) {
@@ -75,15 +96,42 @@ TEST(AiConversation, PastImageObservationBelongsToItsGroupAccountAndMessage) {
     ASSERT_FALSE(aichat::refersToEarlierImage("我们去图书馆吧"));
 }
 
-TEST(AiConversation, LongHistoryKeepsTheQuoteAndMostRecentTurns) {
-    aichat::History lines{{"守卫", "铁门", false, true}};
-    for (int i = 0; i < 40; ++i) lines.push_back({std::to_string(i), std::string(3000, 'x'), false});
-    auto turn = json::parse(aichat::conversationTurn(lines, "甲", "继续", ""));
-    const auto& dialog = turn.at("此前对话（从早到晚）");
-    ASSERT_TRUE(dialog.size() < 40);
-    ASSERT_EQ(dialog.back().at("发言人").get<std::string>(), std::string("39"));
-    ASSERT_TRUE(dialog.back().at("内容").get<std::string>().ends_with("…"));
-    ASSERT_EQ(turn.at("当前发言引用的原消息").at("内容").get<std::string>(), std::string("铁门"));
+TEST(AiConversation, LongHistoryKeepsTheCurrentAndMostRecentLines) {
+    aichat::History lines;
+    for (int i = 0; i < 60; ++i) lines.push_back({std::to_string(i), std::string(3000, 'x'), false});
+    lines[2].turn = 1;   // 本轮发言之后又有很多闲聊
+    const auto kept = aichat::recentLines(lines);
+    ASSERT_TRUE(kept.size() > 10 && kept.size() < 60);
+    ASSERT_EQ(kept.front().sender, std::string("2"));
+    ASSERT_EQ(kept.back().sender, std::string("59"));
+    ASSERT_TRUE(aichat::renderLine(kept.back()).ends_with("…"));
+}
+
+TEST(AiConversation, MentionsUseNamesAndRepliesEndAtASentence) {
+    const std::map<std::string, std::string> names{{"2", "乙"}};
+    ASSERT_EQ(aichat::nameMentions("[CQ:at,qq=2] 来吗[CQ:at,qq=9]，[CQ:at,qq=3]", names, "9"),
+              std::string("@乙 来吗@你 ，@别的群友 "));
+    ASSERT_EQ(aichat::nameMentions("[CQ:at,qq=all]开团", names, "9"), std::string("@全体成员 开团"));
+    ASSERT_EQ(aichat::trimToSentence("先掷骰。再比较技能值，成功就", 10), std::string("先掷骰。再比较技能值…"));
+    ASSERT_EQ(aichat::trimToSentence("好。先掷骰看点数，再比较技能值", 12), std::string("好。先掷骰看点数…"));
+    ASSERT_EQ(aichat::trimToSentence("先掷骰，再比较技能值。成功就", 13), std::string("先掷骰，再比较技能值。"));
+    ASSERT_EQ(aichat::trimToSentence("短句", 13), std::string("短句"));
+    ASSERT_EQ(aichat::dropSpeakerPrefix("骰娘：晚上好", {"", "骰娘"}), std::string("晚上好"));
+    ASSERT_EQ(aichat::dropSpeakerPrefix("骰娘今天休息", {"骰娘"}), std::string("骰娘今天休息"));
+    ASSERT_TRUE(aichat::wantsSilence("[跳过]"));
+    ASSERT_FALSE(aichat::wantsSilence("这轮跳过战斗"));
+}
+
+TEST(AiConversation, RewordedRepeatIsRecognisedButNewContentIsNot) {
+    aichat::History lines{{"骰娘", "新手的话推荐《追书人》，流程短，也不容易翻车。", true}, {"乙", "有推荐吗", false}};
+    ASSERT_TRUE(aichat::repeatsSelf(lines, "推荐《追书人》，流程短，新手也不容易翻车。"));
+    ASSERT_FALSE(aichat::repeatsSelf(lines, "开场是一位委托人来找书，两小时左右能跑完。"));
+    lines[0].command = true;
+    ASSERT_FALSE(aichat::repeatsSelf(lines, "推荐《追书人》，流程短，新手也不容易翻车。"));
+    // 对方又问了一遍时，重复的答案仍然要给。
+    ASSERT_TRUE(aichat::asksQuestion("多少钱一晚"));
+    ASSERT_TRUE(aichat::asksQuestion("没听清，再说一遍"));
+    ASSERT_FALSE(aichat::asksQuestion("我去吃饭了"));
 }
 
 namespace {
@@ -92,7 +140,8 @@ struct TurnHarness {
     using Action = aichat::TurnAction;
     Turns::Clock::time_point now{};
     std::multimap<Turns::Clock::time_point, std::function<void()>> timers;
-    Turns turns{[this](auto at, auto job) { timers.emplace(at, std::move(job)); return true; }, [this] { return now; }};
+    aichat::FollowLimits limits;
+    Turns turns{[this](auto at, auto job) { timers.emplace(at, std::move(job)); return true; }, [this] { return now; }, [this] { return limits; }};
     Turns::Key key{"onebot", "bot", "group", ""};
     Message msg(const std::string& id, const std::string& speaker) {
         Message m; m.id = id; m.senderId = speaker; m.content = id; return m;
@@ -136,25 +185,19 @@ TEST(AiConversation, WaitsForAnotherSpeakerAndRepliesOnceForTheBatch) {
     ASSERT_EQ(replies, 1);
     ASSERT_TRUE(batches.back() == std::vector<std::string>({"A", "B", "A"}));
     ASSERT_TRUE(h.turns.currentRole(h.key).has_value());
-    h.advance(40001);
+    h.advance(90001);
     ASSERT_FALSE(h.turns.currentRole(h.key).has_value());
 }
 
-TEST(AiConversation, SelectedSpeakerOwnsImageQuoteAndChronology) {
-    const aichat::History lines{{"甲","看看红图",false,false,"红图"},
-                               {"乙","这个蓝图呢？",false,false,"蓝图",true},
-                               {"丙","我去吃饭",false,false,"",true}};
-    std::vector<Message> batch(3);
-    batch[0].id = "red"; batch[1].id = "blue"; batch[2].id = "food";
-    aichat::History history{{"","",false,true}};
-    aichat::appendBatchContext(history, lines, {0,1,2}, 1, batch, "red");
-    const auto& selected = lines[1];
-    auto turn = json::parse(aichat::conversationTurn(history,selected.sender,selected.text,selected.image));
-    ASSERT_EQ(turn.at("当前发言人").get<std::string>(), std::string("乙"));
-    ASSERT_EQ(turn.at("当前附件的识图观察（可能有误）").get<std::string>(), std::string("蓝图"));
-    ASSERT_EQ(turn.at("当前发言引用的原消息").at("内容").get<std::string>(), std::string("看看红图"));
-    ASSERT_EQ(turn.at("当前发言之后的补充（从早到晚）").size(), size_t(1));
-    ASSERT_FALSE(turn.contains("此前对话（从早到晚）"));
+TEST(AiConversation, CueNamesEverySpeakerWhoIsAskingAndNobodyElse) {
+    aichat::History lines{{"甲", "几点开团", false}, {"丙", "我去吃饭", false}, {"甲", "在哪开", false}, {"乙", "我能带人吗", false}};
+    for (size_t i = 0; i < lines.size(); ++i) { lines[i].turn = i + 1; lines[i].speakerId = lines[i].sender; }
+    const auto one = aichat::turnCue(lines, {1, 3}, true);
+    ASSERT_TRUE(one.find("甲在跟你说「几点开团 / 在哪开」") != std::string::npos);
+    ASSERT_TRUE(one.find("乙") == std::string::npos && one.find("丙") == std::string::npos);
+    const auto both = aichat::turnCue(lines, {1, 4}, true);
+    ASSERT_TRUE(both.find("甲说「几点开团」；乙说「我能带人吗」") != std::string::npos);
+    ASSERT_TRUE(both.find("丙") == std::string::npos);
 }
 
 TEST(AiConversation, DraftReviewRequiresEvidenceFromThisRoomAndTheRightSpeaker) {
@@ -226,19 +269,94 @@ TEST(AiConversation, WaitingRetainsSideAnswersAcrossRecheckAndDoesNotReplayBatch
     ASSERT_TRUE(h.turns.updates(h.key).empty());
 }
 
-TEST(AiConversation, ThreadSelectionKeepsExplicitQuotesAndHandlesOlderDecisionModels) {
-    aichat::History history{{"丙","路由器掉线",false}, {"骰娘","走哪条路？",true}, {"甲","旧地图",false,true}};
-    history[0].ref = "h3"; history[1].ref = "h4"; history[2].ref = "h5";
-    auto filtered = history;
-    aichat::retainThread(filtered, aichat::parseFocus(R"({"thread":["h4","h999"]})",1));
-    ASSERT_EQ(filtered.size(),size_t(2));
-    ASSERT_TRUE(filtered.front().self && filtered.back().quoted);
-    aichat::retainThread(filtered, aichat::parseFocus(R"({"thread":[]})",1));
-    ASSERT_EQ(filtered.size(),size_t(1));
-    ASSERT_TRUE(filtered.front().quoted);
-    aichat::retainThread(history, aichat::parseFocus(R"({"target":1})",1));
-    aichat::retainThread(history, aichat::parseFocus(R"({"thread":"h4"})",1));
-    ASSERT_EQ(history.size(),size_t(3));
+TEST(AiConversation, OnlyTheRecentPartnerContinuesWithoutAMentionAndOnlyAFewTimes) {
+    using Action = aichat::TurnAction;
+    TurnHarness h;
+    auto say = [&](const std::string& id, const std::string& who, bool direct, Action action) {
+        h.turns.offer(h.key, h.msg(id, who), [action](const auto&, bool, const auto&) { return action; }, 0, direct);
+        h.advance(1500);
+    };
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+    say("ask", "A", true, Action::Reply);
+    ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());
+    ASSERT_FALSE(h.turns.follows(h.key, "B").has_value());   // 群友插话不算接续
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());
+        say("more" + std::to_string(i), "A", false, i % 2 ? Action::Reply : Action::Skip);
+    }
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());   // 用完次数后需要重新 @
+    say("again", "A", true, Action::Reply);
+    ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());
+    h.advance(90001);
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+    say("ignored", "C", true, Action::Skip);
+    ASSERT_FALSE(h.turns.follows(h.key, "C").has_value());   // 没有回复过就谈不上接续
+}
+
+TEST(AiConversation, FollowupWindowAndRoundsAreConfigurableAndZeroTurnsThemOff) {
+    using Action = aichat::TurnAction;
+    const auto parse = [](const char* text) { const auto chat = nlohmann::json::parse(text); return std::pair{aichat::followSeconds(chat), aichat::followRounds(chat)}; };
+    ASSERT_TRUE(parse("{}") == std::pair(90, 4));
+    ASSERT_TRUE(parse(R"({"follow_seconds":0,"follow_rounds":0})") == std::pair(0, 0));
+    ASSERT_TRUE(parse(R"({"follow_seconds":-5,"follow_rounds":99})") == std::pair(0, 20));
+    ASSERT_TRUE(parse(R"({"follow_seconds":"30","follow_rounds":null})") == std::pair(90, 4));
+
+    TurnHarness h;
+    auto say = [&](const std::string& id, bool direct) {
+        h.turns.offer(h.key, h.msg(id, "A"), [](const auto&, bool, const auto&) { return Action::Reply; }, 0, direct);
+        h.advance(1500);
+    };
+    h.limits = {std::chrono::seconds(10), 1};
+    say("a", true);
+    h.advance(9000);
+    ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());
+    h.advance(1000);
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());   // 超过设定的时长
+    say("b", true);
+    ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());
+    say("c", false);
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());   // 用完设定的轮数
+    say("d", true);
+    h.limits.rounds = 0;
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());   // 关闭后立即生效
+    h.limits = {std::chrono::seconds(0), 4};
+    say("e", true);
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+}
+
+TEST(AiConversation, MentioningAnotherMemberEndsTheUnmentionedFollowup) {
+    using Action = aichat::TurnAction;
+    TurnHarness h;
+    auto ask = [&](const std::string& id, const std::string& who) {
+        h.turns.offer(h.key, h.msg(id, who), [](const auto&, bool, const auto&) { return Action::Reply; }, 0, true);
+    };
+    ask("a1", "A"); ask("b1", "B");
+    h.advance(1500);
+    h.turns.turnAway(h.key, "A");
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+    ASSERT_TRUE(h.turns.follows(h.key, "B").has_value());    // 其他正在对话的人不受影响
+    ask("a2", "A");
+    h.turns.turnAway(h.key, "A");                            // 回复还没发出就转头跟别人说话
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+    h.advance(1500);
+    ASSERT_FALSE(h.turns.follows(h.key, "A").has_value());
+    ask("a3", "A");
+    h.advance(1500);
+    ASSERT_TRUE(h.turns.follows(h.key, "A").has_value());    // 重新 @ 后恢复
+}
+
+TEST(AiConversation, PlayersInAnActedSceneMayJoinButTheSceneAlsoRunsOut) {
+    using Action = aichat::TurnAction;
+    TurnHarness h;
+    h.key[3] = "守卫";
+    auto say = [&](const std::string& id, const std::string& who, bool direct) {
+        h.turns.offer(h.key, h.msg(id, who), [](const auto&, bool, const auto&) { return Action::Reply; }, 0, direct);
+        h.advance(1500);
+    };
+    say("call", "A", true);
+    ASSERT_EQ(h.turns.follows(h.key, "B").value_or(""), std::string("守卫"));
+    for (int i = 0; i < 4; ++i) say("scene" + std::to_string(i), "P" + std::to_string(i), false);
+    ASSERT_FALSE(h.turns.follows(h.key, "B").has_value());
 }
 TEST(AiConversation, NewInputDuringDecisionIsReplannedAndRoomsAreIsolated) {
     using Action = aichat::TurnAction;
@@ -425,59 +543,43 @@ TEST(AiHttpIntegration, GroupPersonaAndLateAnswers) {
     asker.id = "q"; asker.senderId = "A"; asker.senderName = "甲";
     const std::string question = "今晚几点开团？";
     const std::string draft = "今晚八点。";
+    auto line = [](const std::string& who, const std::string& text, size_t turn, bool self = false) {
+        aichat::HistoryLine l{who, text, self};
+        l.speakerId = who; l.turn = turn;
+        return l;
+    };
     aichat::TurnFocus focus;
-    ASSERT_TRUE(aichat::planTurn(t.cfg, {}, "甲", question, "", "", true, true, "", &focus) == aichat::TurnAction::Reply);
+    aichat::PlanRequest plan;
+    plan.lines = {line("甲", question, 1)};
+    ASSERT_TRUE(aichat::planTurn(t.cfg, plan, &focus) == aichat::TurnAction::Reply);
     ASSERT_FALSE(aichat::draftSuperseded(t.cfg,false,asker,question,draft,{},""));
     ASSERT_TRUE(aichat::draftSuperseded(t.cfg,false,asker,question,draft,{{"K","主持人","今晚八点","q"}},""));
     ASSERT_FALSE(aichat::draftSuperseded(t.cfg,false,asker,question,draft,{{"B","乙","我去买菜",""}},""));
-    ASSERT_TRUE(aichat::planTurn(t.cfg, {}, "甲", "乙，你家网络也断了吗？", "", "", true, false) == aichat::TurnAction::Skip);
+    plan.lines = {line("甲", "乙，你家网络也断了吗？", 1)};
+    plan.addressed = false;
+    ASSERT_TRUE(aichat::planTurn(t.cfg, plan) == aichat::TurnAction::Skip);
 
-    aichat::History lines{{"甲","这是我的地图",false,false,"红图"},
-                          {"乙","骰娘，我这张地图画的是哪里？",false,false,"蓝图",true}};
-    ASSERT_TRUE(aichat::planTurn(t.cfg, {lines[1]}, lines[0].sender, lines[0].text, lines[0].image,
-                                "", true, true, "", &focus) == aichat::TurnAction::Reply);
-    ASSERT_EQ(focus.target, size_t(2));
-    const auto selected = focus.target - 1;
-    const auto& subject = lines[selected];
-    std::vector<Message> batch(2);
-    batch[0].id = "first-map"; batch[1].id = "second-map";
-    aichat::History history;
-    aichat::appendBatchContext(history, lines, {0,1}, selected, batch, "first-map");
-    const auto reply = aichat::generate(t.cfg, history, subject.sender, subject.text, "", nullptr,
-                                        "", "", "", subject.image, "乙");
-    ASSERT_EQ(reply, std::string("乙，蓝图画的是港口。"));
+    // 别人后来说的话也在记录里，已经答过的问题不再接。
+    plan.addressed = true; plan.canWait = false;
+    plan.lines = {line("甲", question, 1), line("主持人", "八点集合", 0)};
+    ASSERT_TRUE(aichat::planTurn(t.cfg, plan, &focus) == aichat::TurnAction::Skip);
 
-    aichat::History parallel{{"骰娘","要走哪条路？",true}, {"甲","你家网络也掉线了？",false}};
-    parallel[0].ref = "h4"; parallel[1].ref = "h5"; parallel[1].speakerId = "another-player";
-    aichat::HistoryLine choice{"甲","走左边。",false};
-    choice.ref = "m1"; choice.speakerId = "A";
-    ASSERT_TRUE(aichat::planTurn(t.cfg, parallel, choice.sender, choice.text, "", "", true, false, "", &focus,
-                                 "", false, &choice) == aichat::TurnAction::Reply);
-    aichat::retainThread(parallel, focus);
-    ASSERT_EQ(aichat::generate(t.cfg, parallel, choice.sender, choice.text, "", nullptr, "", "", "", "", "甲", &choice),
-              std::string("那就走左边的小路。"));
+    aichat::ReplyRequest reply;
+    reply.lines = {line("甲", "这是我的地图", 1), line("乙", "骰娘，我这张地图画的是哪里？", 2)};
+    reply.lines[0].image = "红图"; reply.lines[1].image = "蓝图";
+    reply.lines[1].cite = "甲：这是我的地图（图片识别结果，可能有误：红图）";
+    reply.targets = {2};
+    ASSERT_EQ(aichat::generate(t.cfg, reply), std::string("乙，蓝图画的是港口。"));
 
-    TurnHarness h;
-    int sent = 0, reviews = 0;
-    aichat::HistoryLine requested{"甲",question,false};
-    requested.ref = "m1"; requested.speakerId = "A"; requested.messageId = "q";
-    h.turns.offer(h.key, asker, [&](const auto&, bool canWait, const auto&) {
-        if (canWait) return aichat::TurnAction::Wait;
-        ++reviews;
-        const auto decision = aichat::planTurn(t.cfg, {}, "甲", question, "", "", false, true, "", &focus,
-                                               "", false, &requested, h.turns.updates(h.key));
-        if (decision != aichat::TurnAction::Reply) return decision;
-        ++sent;
-        return aichat::TurnAction::Reply;
-    });
-    h.advance(1800);
-    Message answer;
-    answer.platform = h.key[0]; answer.adapterId = h.key[1]; answer.targetId = h.key[2];
-    answer.senderId = "KP"; answer.atList = {"A"};
-    h.turns.observe(answer, [] { return "八点集合"; });
-    h.advance(6000);
-    ASSERT_EQ(reviews, 1);
-    ASSERT_EQ(sent, 0);
+    // 没有 @ 的追问：带着自己上一句话去判断和回复；模型选择沉默时不发送。
+    plan.canWait = true; plan.addressed = false; plan.partner = "甲";
+    plan.lines = {line("骰娘", "要走哪条路？", 0, true), line("丙", "你家网络也掉线了？", 0), line("甲", "走左边。", 1)};
+    ASSERT_TRUE(aichat::planTurn(t.cfg, plan, &focus) == aichat::TurnAction::Reply);
+    reply = {};
+    reply.lines = plan.lines; reply.targets = {1}; reply.direct = false;
+    ASSERT_EQ(aichat::generate(t.cfg, reply), std::string("那就走左边的小路。"));
+    reply.lines.back().text = "嗯嗯";
+    ASSERT_TRUE(aichat::generate(t.cfg, reply).empty());
 }
 
 TEST(AiHttpIntegration, VisionFallbackCacheAndConcurrentRequestIsolation) {

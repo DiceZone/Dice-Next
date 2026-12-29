@@ -1866,7 +1866,7 @@ static int realMain(int argc, char* argv[]) {
     // to the custom-reply word library; then send via the originating adapter.
     dice::aichat::ConversationTurns turns([](auto due, auto work) {
         return dice::aiwork::Worker::instance().postAt(due, std::move(work));
-    });
+    }, dice::aichat::ConversationTurns::Clock::now, [&configMgr] { return dice::aichat::followLimits(configMgr); });
     // 模拟聊天窗口：内存实时窗口 + chat.db（带 msgId，供撤回标注与保留期管理）。
     // 普通入站消息和「只记录」的骰娘自身消息（在其他客户端发的）共用。
     auto recordChatWindow = [&db, &configMgr, &cmdRouter](const dice::Message& msg) {
@@ -2354,6 +2354,7 @@ static int realMain(int argc, char* argv[]) {
                 if (cmdRouter.commandBody(msg.content)) return std::string();
                 return dice::aichat::truncateChars(dice::aichat::cleanForAi(configMgr, msg.content), 240);
             });
+            if (dice::aichat::mentionsOnlyOthers(msg)) turns.turnAway({msg.platform, msg.adapterId, msg.targetId, ""}, msg.senderId);
         }
         if (reply.empty() && !cmdRouter.lastShortcutHandled() && !disabled && !replyOff && !msg.fromSelf
             && msg.type == dice::MessageType::kGroup && !msg.targetId.empty() && !dice::aichat::mentionsOnlyOthers(msg)
@@ -2373,9 +2374,17 @@ static int realMain(int argc, char* argv[]) {
             using Action = dice::aichat::TurnAction;
             Turns::Key room{msg.platform, msg.adapterId, msg.targetId, ""};
             const auto cooldownKey = nlohmann::json(room).dump();
+            const bool named = atMe || npcHit || tkind == dice::aichat::Trigger::Strong;
+            // 没有 @ 时，只有刚和骰娘说过话的人、或引用了骰娘消息的人算接续对话。
             bool continuation = false;
             if (!npcHit && tkind != dice::aichat::Trigger::Strong) {
-                if (auto role = turns.currentRole(room)) {
+                auto role = turns.follows(room, msg.senderId);
+                if (!role) {
+                    const auto quote = dice::aichat::quotedId(msg);
+                    if (!quote.empty() && dice::GroupChatLog::instance().isOwn(gkey, quote, msg.adapterId))
+                        role = turns.currentRole(room).value_or(std::string());
+                }
+                if (role) {
                     if (role->empty()) continuation = dice::aichat::enabled(configMgr);
                     else if (dice::ainpc::enabled(configMgr)) {
                         for (auto& active : dice::ainpc::list(configMgr, gkey)) {
@@ -2402,20 +2411,20 @@ static int realMain(int argc, char* argv[]) {
                 dice::aitools::ToolExec toolExec = dice::aitools::enabled(configMgr) ? makeAiTool(msg) : nullptr;
                 bool lnk = linkReplyOk;
                 dice::Message msgC = msg;
-                // Snapshot the high-water mark before this incoming message is persisted.
-                const int rounds = dice::aichat::contextRounds(configMgr);
-                int64_t historyEnd = 0;
-                if (rounds > 0) {
+                const int historyLines = dice::aichat::contextLines(configMgr);
+                // 首条发言入库前的位置，用来在记录里认出没有平台消息编号的发言。
+                int64_t seenBefore = 0;
+                if (historyLines > 0) {
                     if (auto* cst = db.getChatStorage()) {
                         try {
                             auto latest = cst->max(&dice::ChatMsgRow::id);
-                            if (latest) historyEnd = *latest;
+                            if (latest) seenBefore = *latest;
                         } catch (...) { DICE_LOG_EXCEPTION("AI chat history boundary"); }
                     }
                 }
                 auto job = [&turns, room, &configMgr, &cmdRouter, &db, &adapterMgr, finishReply, msgC, gkey, npc, npcHit,
-                            senderNick, trigText, toolExec, lnk, tkind, voiceCand, kbSearch, rounds, historyEnd, continuation, cooldownKey, voiceReady = false,
-                            extraLines = dice::aichat::History{}, anchorImage = std::optional<std::string>{}](const std::vector<dice::Message>& batch,
+                            senderNick, trigText, toolExec, lnk, tkind, voiceCand, kbSearch, historyLines, seenBefore, continuation, cooldownKey, voiceReady = false,
+                            turnLines = dice::aichat::History{}](const std::vector<dice::Message>& batch,
                             bool canWait, const std::function<bool()>& newer) mutable -> Action {
                     auto allowed = [&] {
                         return !cmdRouter.isGroupDisabled(msgC) && !cmdRouter.isGroupLocked(msgC) && !cmdRouter.isBlocked(msgC)
@@ -2450,85 +2459,84 @@ static int realMain(int argc, char* argv[]) {
                         }
                     }
                     voiceReady = true;
-                    const std::string curText = dice::aichat::cleanForAi(configMgr, trigText);
-                    const std::string quotedId = msgC.extra.is_object()
-                        ? msgC.extra.value("quoted_message_id", std::string()) : std::string();
                     const bool vision = dice::aivision::enabled(configMgr);
-                    auto ctx = dice::aichat::loadTurnHistory(configMgr, db.getChatStorage(), msgC,
-                        rounds, historyEnd, quotedId, vision, curText);
-                    // 多模态 —— 消息带图且开启图像识别时，识别图片内容并注入当前消息。
-                    if (!anchorImage && vision && !msgC.rawContent.empty()) {
-                        bool recognized = false;
-                        anchorImage = dice::aivision::describe(configMgr, msgC.rawContent, dice::aichat::truncateChars(curText, 300), &recognized);
-                        if (recognized && rounds > 0)
-                            dice::aichat::recentImages().remember({msgC.platform, msgC.adapterId, msgC.targetId, msgC.id}, *anchorImage);
-                    }
-                    const auto image = anchorImage.value_or(std::string());
-                    bool addressed = (!continuation && npcHit) || dice::CommandRouter::isAtSelf(msgC)
-                        || std::any_of(ctx.begin(), ctx.end(), [](const auto& line) { return line.quoted && line.self; });
-                    for (size_t i = 1; i < batch.size(); ++i) {
+                    // 本轮发言的文字与识图结果只准备一次；等待补充后重新判断时沿用。
+                    for (size_t i = turnLines.size(); i < batch.size(); ++i) {
                         const auto& m = batch[i];
-                        if (cmdRouter.isBlocked(m)) {
-                            if (i > extraLines.size()) extraLines.push_back({});
-                            continue;
-                        }
-                        if (m.senderId != msgC.senderId) toolExec = nullptr;
-                        if (dice::CommandRouter::isAtSelf(m)) addressed = true;
-
-                        if (npcHit && !addressed) {
-                            dice::ainpc::Npc named;
-                            addressed = dice::ainpc::match(configMgr, gkey, m.content, named) && named.name == npc.name;
-                        }
-                        if (i <= extraLines.size()) continue;
-                        auto words = dice::aichat::cleanForAi(configMgr, m.displayContent.empty() ? m.content : m.displayContent);
-                        if (dice::aispeech::enabled(configMgr) && dice::aispeech::hasVoice(m)) {
+                        dice::aichat::HistoryLine line;
+                        line.sender = m.senderName.empty() ? m.senderId : m.senderName;
+                        if (cmdRouter.isBlocked(m)) { turnLines.push_back(std::move(line)); continue; }
+                        line.turn = i + 1;
+                        std::string words = m.rawContent.find("[CQ:at,") != std::string::npos ? m.rawContent
+                            : m.displayContent.empty() ? m.content : m.displayContent;
+                        if (i == 0) { if (!voiceText.empty()) words = words.empty() ? voiceText : words + " " + voiceText; }
+                        else if (dice::aispeech::enabled(configMgr) && dice::aispeech::hasVoice(m)) {
                             auto adapter = adapterMgr.getAdapter(m.adapterId);
                             words += " " + dice::aispeech::transcribe(configMgr, adapter.get(), m);
                         }
-                        std::string observation;
+                        line.text = words;   // CQ 码与 @ 的名字由 loadTurnHistory 对照群里的名字统一处理
+                        // 多模态 —— 消息带图且开启图像识别时，识别图片内容并注入这条发言。
                         if (vision && !m.rawContent.empty()) {
                             bool recognized = false;
-                            observation = dice::aivision::describe(configMgr, m.rawContent, dice::aichat::truncateChars(words, 300), &recognized);
-                            if (recognized && rounds > 0)
-                                dice::aichat::recentImages().remember({m.platform, m.adapterId, m.targetId, m.id}, observation);
+                            line.image = dice::aivision::describe(configMgr, m.rawContent, dice::aichat::truncateChars(dice::aichat::cleanForAi(configMgr, words), 300), &recognized);
+                            if (recognized) dice::aichat::recentImages().remember({m.platform, m.adapterId, m.targetId, m.id}, line.image);
                         }
-                        extraLines.push_back({m.senderName.empty() ? m.senderId : m.senderName, words, false, false,
-                            dice::aichat::truncateChars(observation, 480), true});
+                        turnLines.push_back(std::move(line));
                     }
-                    std::vector<size_t> visible{0};
-                    dice::aichat::TurnFocus focus;
-                    dice::aichat::History batchLines{{senderNick, curText, false, false, image}};
-                    batchLines.insert(batchLines.end(), extraLines.begin(), extraLines.end());
-                    auto label = [&](size_t index, size_t ordinal) {
-                        const auto& m = batch[index];
-                        auto& line = batchLines[index];
-                        line.ref = "m" + std::to_string(ordinal);
-                        line.messageId = m.id;
-                        line.speakerId = m.senderId;
-                        line.atBot = dice::CommandRouter::isAtSelf(m);
-                        const auto quote = m.extra.find("quoted_message_id");
-                        if (quote == m.extra.end() || !quote->is_string()) return;
-                        const auto& id = quote->get_ref<const std::string&>();
-                        if (id.empty()) return;
-                        if (index && id == msgC.id) line.replyTo = "m1";
-                        else for (const auto& h : ctx)
-                            if (h.messageId == id) { line.replyTo = h.ref; break; }
-                    };
-                    label(0, 1);
-                    for (size_t i = 0; i < extraLines.size(); ++i) {
-                        const auto& line = extraLines[i];
-                        if (!line.supplement || cmdRouter.isBlocked(batch[i + 1])) continue;
-                        visible.push_back(i + 1);
-                        if (!dice::CommandRouter::isAtSelf(msgC) && dice::CommandRouter::isAtSelf(batch[i + 1]))
-                            focus.target = visible.size();
-                        label(i + 1, visible.size());
-                        ctx.push_back(batchLines[i + 1]);
+                    // 骰娘的回复入库后才会出现在记录里，因此每次都读到最新，不沿用收到发言时的快照。
+                    const auto seen = turns.seen();
+                    const auto lines = dice::aichat::loadTurnHistory(configMgr, db.getChatStorage(), batch, turnLines,
+                        historyLines, seenBefore, [&](const std::string& text) { return cmdRouter.commandBody(text).has_value(); });
+
+                    std::vector<size_t> askers;   // 直接 @ 骰娘的发言
+                    bool addressed = !continuation && npcHit, sameSpeaker = true;
+                    std::string firstAsker;
+                    for (size_t i = 0; i < batch.size(); ++i) {
+                        if (batch[i].senderId != msgC.senderId) toolExec = nullptr;
+                        if (!turnLines[i].turn) continue;
+                        if (dice::CommandRouter::isAtSelf(batch[i])) {
+                            if (askers.empty()) firstAsker = batch[i].senderId;
+                            sameSpeaker = sameSpeaker && batch[i].senderId == firstAsker;
+                            askers.push_back(i + 1);
+                        }
+                        if (npcHit && i > 0) {
+                            dice::ainpc::Npc other;
+                            addressed = addressed || (dice::ainpc::match(configMgr, gkey, batch[i].content, other) && other.name == npc.name);
+                        }
                     }
+                    addressed = addressed || !askers.empty();
                     auto adapter = adapterMgr.getAdapter(msgC.adapterId);
+                    const std::string botName = adapter ? adapter->getLoginName() : std::string();
                     const bool likes = adapter && adapter->supportsMessageLike() &&
                         dice::aichat::conf(configMgr).value("reaction_enabled", false);
+                    dice::aichat::TurnFocus focus;
+                    if (!askers.empty()) focus.target = sameSpeaker ? askers.back() : 0;
+                    // 被 @ 时一定是在跟骰娘说话，直接回复；其余情况先判断要不要接话。
+                    if (askers.empty() || likes) {
+                        dice::aichat::PlanRequest plan;
+                        plan.lines = lines;
+                        if (npcHit) { plan.role = npc.name; plan.persona = npc.persona; plan.model = npc.modelId; }
+                        if (continuation && askers.empty()) plan.partner = senderNick;
+                        plan.canWait = canWait; plan.addressed = addressed; plan.likes = likes;
+                        plan.target = focus.target;
+                        const auto action = dice::aichat::planTurn(configMgr, plan, &focus);
+                        if (newer()) return Action::Recheck;
+                        if (action != Action::Reply) return action;
+                        if (!askers.empty() && !focus.like) focus.target = sameSpeaker ? askers.back() : 0;
+                    }
+                    if (focus.target > batch.size() || (focus.target && !turnLines[focus.target - 1].turn)) return Action::Skip;
+                    const bool roomReply = focus.target == 0;
+                    const auto selected = roomReply ? (askers.empty() ? 0 : askers.front() - 1) : focus.target - 1;
+                    const auto& recipient = batch[selected];
+                    const auto& subject = turnLines[selected];
+                    std::vector<size_t> targets = askers;
+                    if (!roomReply) {   // 同一个人连着说的几句一起接
+                        targets.clear();
+                        for (size_t i = 0; i < batch.size(); ++i)
+                            if (turnLines[i].turn && batch[i].senderId == recipient.senderId) targets.push_back(i + 1);
+                    }
                     auto observationsAfter = [&](size_t index) {
-                        auto updates = turns.updates(room, batch.size(), index);
+                        auto updates = turns.updates(room, batch.size(), index, seen);
                         std::erase_if(updates, [&](const auto& u) {
                             auto sender = msgC;
                             sender.senderId = u.senderId;
@@ -2536,32 +2544,12 @@ static int realMain(int argc, char* argv[]) {
                         });
                         return updates;
                     };
-                    {
-                        const auto plan = dice::aichat::planTurn(configMgr, ctx, senderNick, curText, image,
-                            npcHit ? npc.name : std::string(), canWait, addressed, npcHit ? npc.modelId : std::string(),
-                            &focus, npc.persona, likes, &batchLines.front(), observationsAfter(0));
-                        if (newer()) return Action::Recheck;
-                        if (plan != Action::Reply) return plan;
+                    std::string turnQuery;
+                    for (const auto& line : lines) {
+                        if (!line.turn || (!targets.empty() && std::find(targets.begin(), targets.end(), line.turn) == targets.end())) continue;
+                        if (!turnQuery.empty()) turnQuery += "\n";
+                        turnQuery += dice::aichat::truncateChars(line.text, 400);
                     }
-                    const bool roomReply = focus.target == 0;
-                    const auto selected = roomReply ? 0 : visible.at(focus.target - 1);
-                    const auto& recipient = batch[selected];
-                    const auto& subject = batchLines[selected];
-                    if (selected != 0) {
-                        const auto quote = recipient.extra.is_object()
-                            ? recipient.extra.value("quoted_message_id", std::string()) : std::string();
-                        ctx = dice::aichat::loadTurnHistory(configMgr, db.getChatStorage(), recipient,
-                            rounds, historyEnd, quote, vision, subject.text);
-                        dice::aichat::appendBatchContext(ctx, batchLines, visible, selected, batch, quote);
-                    }
-                    dice::aichat::retainThread(ctx, focus);
-                    auto turnQuery = subject.text;
-                    if (roomReply) {
-                        for (const auto& line : ctx) if (line.supplement)
-                            turnQuery += "\n" + dice::aichat::truncateChars(line.sender, 48) + "：" + dice::aichat::truncateChars(line.text, 200);
-                    }
-                    const auto audience = roomReply ? std::string("全群") : "第" + std::to_string(focus.target) + "条发言（" +
-                        (recipient.senderName.empty() ? recipient.senderId : recipient.senderName) + "）";
                     if (!allowed() || cmdRouter.isBlocked(recipient)) return Action::Skip;
                     DICE_LOG_DEBUG_M("AI 对话", "群 {} 开始生成回复：{}{}。", msgC.targetId,
                                      npcHit ? "NPC「" + npc.name + "」" : std::string("骰娘"),
@@ -2570,7 +2558,7 @@ static int realMain(int argc, char* argv[]) {
                         if (!allowed() || cmdRouter.isBlocked(recipient)) return false;
                         auto updates = observationsAfter(selected);
                         if (!updates.empty() && dice::aichat::draftSuperseded(configMgr, npcHit, recipient,
-                                dice::aichat::conversationTurn(ctx, subject.sender, subject.text, subject.image, &subject),
+                                dice::aichat::transcript(dice::aichat::recentLines(lines, 4000)) + "\n原提问：" + turnQuery,
                                 draft, updates, npc.modelId)) {
                             DICE_LOG_INFO_M("AI 对话", "{} 随后的群聊已解决或更正原问题，收起拟回复。", dice::ai::traceContext());
                             return false;
@@ -2592,7 +2580,7 @@ static int realMain(int argc, char* argv[]) {
                     if (!memBg.empty()) DICE_LOG_DEBUG_M("AI 记忆", "[{}] 注入群摘要：\n{}", gkey, memBg);
                     if (dice::aimemory::longEnabled(configMgr) && (!focus.recall || !focus.recall->empty())) {
                         auto facts = dice::aimemory::retrieveFacts(configMgr, db.getChatStorage(), "group", gkey,
-                            focus.recall.value_or(dice::aichat::recallQuery(turnQuery, ctx)));
+                            focus.recall.value_or(dice::aichat::recallQuery(turnQuery, lines)));
                         if (!facts.empty()) {
                             std::string fb = "\xe7\x9b\xb8\xe5\x85\xb3\xe8\xae\xb0\xe5\xbf\x86\xef\xbc\x9a\n";  // 相关记忆：
                             for (auto& f : facts) fb += "- " + f + "\n";
@@ -2606,13 +2594,12 @@ static int realMain(int argc, char* argv[]) {
                     nlohmann::json npcMood = nlohmann::json::object();
                     if (npcHit && npc.moodEnabled && !roomReply)
                         npcMood = dice::ainpc::getMood(db.getChatStorage(), gkey, npc.id, recipient.senderId);
-                    std::string sysOv = npcHit ? dice::ainpc::systemPrompt(npc, npcMood, roomReply ? "全群" : subject.sender) : std::string();
-                    std::string modelOv = npcHit ? npc.modelId : std::string();
                     // 知识库：FAQ 命中直接回复（不调用模型）；否则把高分段落作为参考资料注入。
                     std::string kbText;
                     if (dice::kb::enabled(configMgr)) {
                         auto kr = kbSearch(recipient, turnQuery, std::nullopt);
-                        if (kr.faq && !npcHit && quotedId.empty() && batch.size() == 1) {
+                        if (kr.faq && !npcHit && batch.size() == 1 && std::none_of(lines.begin(), lines.end(),
+                                [](const auto& line) { return line.turn && (line.citeMissing || !line.cite.empty()); })) {
                             DICE_LOG_INFO_M("AI 知识库", "{} FAQ 直答「{}」（相似度 {:.2f}），不调用模型：{}", dice::ai::traceContext(), kr.faq->title, kr.faq->coverage, kr.faq->text);
                             std::string rep = !roomReply && dice::aichat::replyAt(configMgr)
                                 ? ("[CQ:at,qq=" + recipient.senderId + "] " + kr.faq->text) : kr.faq->text;
@@ -2622,8 +2609,19 @@ static int realMain(int argc, char* argv[]) {
                         }
                         kbText = dice::kb::KnowledgeBase::buildContext(kr.hits, dice::kb::optionsFrom(dice::kb::conf(configMgr)).maxChars);
                     }
-                    std::string aiReply = dice::aichat::generate(configMgr, ctx, subject.sender,
-                        subject.text, memBg, toolExec, sysOv, modelOv, kbText, subject.image, audience, &subject);
+                    dice::aichat::ReplyRequest request;
+                    request.lines = lines;
+                    request.targets = targets;
+                    request.direct = !askers.empty();
+                    request.botName = botName;
+                    request.background = memBg;
+                    request.knowledge = kbText;
+                    request.tools = toolExec;
+                    if (npcHit) {
+                        request.npcPrompt = dice::ainpc::systemPrompt(npc, npcMood, roomReply ? "全群" : subject.sender);
+                        request.npcModel = npc.modelId;
+                    }
+                    std::string aiReply = dice::aichat::generate(configMgr, request);
                     if (aiReply.empty() || !maySend(aiReply)) return Action::Skip;
                     std::string rep = !roomReply && dice::aichat::replyAt(configMgr)
                         ? ("[CQ:at,qq=" + recipient.senderId + "] " + aiReply) : aiReply;
@@ -2637,7 +2635,7 @@ static int realMain(int argc, char* argv[]) {
                             msgC.senderId, senderNick, turnQuery, aiReply);
                     return Action::Reply;
                 };
-                if (!turns.offer(room, msg, std::move(job), observation))
+                if (!turns.offer(room, msg, std::move(job), observation, named))
                     DICE_LOG_INFO_M("AI 对话", "群 {} 待处理发言过多，本条未加入。", msg.targetId);
             }
         }
@@ -4817,12 +4815,21 @@ static int realMain(int argc, char* argv[]) {
                         if ((pNpcHit || pDefaultHit) && dice::aivision::enabled(configMgr) && !msg.rawContent.empty())
                             image = dice::aivision::describe(configMgr, msg.rawContent, dice::aichat::truncateChars(dice::aichat::cleanForAi(configMgr, msg.content), 300));
                         dice::aichat::TurnFocus focus;
-                        if ((pNpcHit || pKind == dice::aichat::Trigger::Strong ||
-                             (pDefaultHit && (msg.type == dice::MessageType::kGroup || dice::aichat::decisionEnabled(configMgr)))) &&
-                            dice::aichat::planTurn(configMgr, {}, msg.senderName.empty() ? msg.senderId : msg.senderName,
-                                dice::aichat::cleanForAi(configMgr, msg.content), image, pNpcHit ? pnpc.name : std::string(),
-                                false, pNpcHit || atMe || msg.type != dice::MessageType::kGroup, pnpc.modelId, &focus, pnpc.persona) != dice::aichat::TurnAction::Reply)
-                            pNpcHit = pDefaultHit = false;
+                        dice::aichat::HistoryLine current;
+                        current.sender = msg.senderName.empty() ? msg.senderId : msg.senderName;
+                        current.speakerId = msg.senderId;
+                        current.text = dice::aichat::cleanForAi(configMgr, dice::aichat::nameMentions(msg.content, {}, msg.selfId));
+                        current.image = image;
+                        current.turn = 1;
+                        // 被 @ 或私聊时直接回复，与群聊一致；其余先判断是否接话。
+                        if (!atMe && msg.type == dice::MessageType::kGroup && (pNpcHit || pDefaultHit)) {
+                            dice::aichat::PlanRequest plan;
+                            plan.lines = {current};
+                            if (pNpcHit) { plan.role = pnpc.name; plan.persona = pnpc.persona; plan.model = pnpc.modelId; }
+                            plan.canWait = false; plan.addressed = pNpcHit;
+                            if (dice::aichat::planTurn(configMgr, plan, &focus) != dice::aichat::TurnAction::Reply)
+                                pNpcHit = pDefaultHit = false;
+                        }
                         if (pNpcHit || pDefaultHit) {
                             std::string sn = msg.senderName.empty() ? msg.senderId : msg.senderName;
                             // 阶段B/C：测试台也注入本群摘要 + 检索到的持久事实，便于预览记忆效果。
@@ -4846,8 +4853,6 @@ static int realMain(int argc, char* argv[]) {
                             nlohmann::json pMood = nlohmann::json::object();
                             if (pNpcHit && pnpc.moodEnabled)
                                 pMood = dice::ainpc::getMood(db.getChatStorage(), gkNpc, pnpc.id, msg.senderId);
-                            std::string sysOv = pNpcHit ? dice::ainpc::systemPrompt(pnpc, pMood, sn) : std::string();
-                            std::string modelOv = pNpcHit ? pnpc.modelId : std::string();
                             // 测试台也走图像识别注入（便于骰主预览）。
                             std::string pcur = dice::aichat::cleanForAi(configMgr, msg.content);
                             // 测试台同样走知识库（FAQ 直答 / 注入参考资料），便于预览。
@@ -4858,8 +4863,18 @@ static int realMain(int argc, char* argv[]) {
                                 if (kr.faq && !pNpcHit) faqReply = kr.faq->text;
                                 else kbText = dice::kb::KnowledgeBase::buildContext(kr.hits, dice::kb::optionsFrom(dice::kb::conf(configMgr)).maxChars);
                             }
-                            std::string ar = !faqReply.empty() ? faqReply
-                                : dice::aichat::generate(configMgr, {}, sn, pcur, memBg, texec, sysOv, modelOv, kbText, image);
+                            dice::aichat::ReplyRequest request;
+                            request.lines = {current};
+                            request.targets = {1};
+                            request.direct = atMe || msg.type != dice::MessageType::kGroup;
+                            request.background = memBg;
+                            request.knowledge = kbText;
+                            request.tools = texec;
+                            if (pNpcHit) {
+                                request.npcPrompt = dice::ainpc::systemPrompt(pnpc, pMood, sn);
+                                request.npcModel = pnpc.modelId;
+                            }
+                            std::string ar = !faqReply.empty() ? faqReply : dice::aichat::generate(configMgr, request);
                             if (!ar.empty()) { reply = ar; replyFormat = dice::ContentFormat::kPlainText; }
                         }
                     }

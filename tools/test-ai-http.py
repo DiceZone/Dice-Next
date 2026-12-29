@@ -35,44 +35,44 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             if body['model'] == 'group-review':
-                system, user = [message['content'] for message in body['messages']]
-                turn = json.loads(user.partition('\n本轮回复对象：')[0])
-                if '随后群聊' in turn:
+                messages = body['messages']
+                system, user = messages[0]['content'], messages[-1]['content']
+                if user.startswith('{'):   # 发送前复核
+                    turn = json.loads(user)
                     followup, = turn['随后群聊']
                     assert turn['拟回复'] == '今晚八点。'
-                    answered = followup['内容'] in ('今晚八点', '八点集合')
-                    assert followup['引用原问题'] == (followup['内容'] == '今晚八点')
-                    assert followup['@原提问者'] == (followup['内容'] == '八点集合')
+                    answered = followup['内容'] == '今晚八点'
+                    assert followup['引用原问题'] == answered
                     response = {'status': 'answered' if answered else 'keep', 'evidence': 1 if answered else 0}
-                elif '同期旁听发言（不作为回复对象）' in turn:
-                    answer, = turn['同期旁听发言（不作为回复对象）']
-                    assert turn['当前发言'] == '今晚几点开团？' and answer['内容'] == '八点集合'
-                    assert answer['@的发言对象'] == ['m1'] and '引用编号' not in answer
-                    response = {'audience': 'bot', 'action': 'skip'}
-                elif turn['当前发言'] == '走左边。':
-                    history = turn['此前对话（从早到晚）']
-                    assert history[0]['本账号发言'] and history[0]['编号'] == 'h4'
-                    if '本轮回复对象：' in user:
-                        assert len(history) == 1 and user.endswith('本轮回复对象：甲')
-                        response = '那就走左边的小路。'
-                    else:
-                        assert history[1]['发言人'] == turn['当前发言人']
-                        assert not history[1]['与当前发言人同一账号'] and '当前发言直接@本账号' not in turn
-                        response = {'audience': 'bot', 'action': 'reply', 'target': 1, 'thread': ['h4']}
-                elif '本轮回复对象：' in user:
-                    assert turn['当前发言人'] == '乙' and user.endswith('本轮回复对象：乙')
-                    assert turn['当前附件的识图观察（可能有误）'] == '蓝图'
-                    assert turn['当前发言引用的原消息']['当时的识图观察（可能有误）'] == '红图'
-                    response = '乙，蓝图画的是港口。'
-                elif turn['当前发言'] == '乙，你家网络也断了吗？':
-                    response = {'audience': 'others', 'action': 'reply'}
-                elif turn['当前发言'] == '这是我的地图':
-                    assert turn['当前发言之后的补充（从早到晚）'][0]['发言人'] == '乙'
-                    response = {'audience': 'bot', 'action': 'reply', 'target': 2}
-                else:
+                elif '【要判断的发言】' in user:   # 是否接话
+                    assert [m['role'] for m in messages] == ['system', 'user']
                     assert '只在讨论团务时主动接话' in system
-                    assert turn['当前发言'] == '今晚几点开团？'
-                    response = {'audience': 'bot', 'action': 'reply', 'target': 1}
+                    transcript, _, turn = user.partition('【要判断的发言】\n')
+                    if '走左边。' in turn:
+                        assert '你：要走哪条路？\n丙：你家网络也掉线了？\n甲：走左边。' in transcript
+                        assert '它刚和「甲」说过话' in system
+                        response = {'audience': 'bot', 'action': 'reply', 'target': 1}
+                    elif '主持人：八点集合' in transcript:
+                        assert transcript.index('今晚几点开团？') < transcript.index('八点集合') and '主持人' not in turn
+                        response = {'audience': 'bot', 'action': 'skip'}
+                    elif '你家网络也断了吗' in turn:
+                        assert '没有人点名叫它' in system
+                        response = {'audience': 'others', 'action': 'reply'}
+                    else:
+                        assert turn == '1. 甲：今晚几点开团？\n', turn
+                        response = {'audience': 'bot', 'action': 'reply', 'target': 1}
+                else:   # 生成回复
+                    assert user.endswith('）') and '（轮到你说话。' in user
+                    assert '不超过 170 个字' in system and body['max_tokens'] == 200 * 2 + 1024
+                    if '蓝图' in user:
+                        assert '乙（引用 甲：这是我的地图（图片识别结果，可能有误：红图））：' in user
+                        cue = user[user.index('（轮到你说话。'):]
+                        assert cue.count('乙在跟你说') == 1 and '甲在跟你说' not in cue
+                        response = '乙，蓝图画的是港口。'
+                    else:
+                        assert [m['role'] for m in messages] == ['system', 'user', 'assistant', 'user']
+                        assert messages[2]['content'] == '要走哪条路？' and '丙：你家网络也掉线了？' in user
+                        response = '[跳过]' if '嗯嗯' in user else '那就走左边的小路。'
                 with lock:
                     group_requests.append(response.get('status', 'plan') if isinstance(response, dict) else 'reply')
                 content = json.dumps(response) if isinstance(response, dict) else response
@@ -120,8 +120,8 @@ def main():
         assert not errors, errors
         for tag in ('process-one', 'process-two'):
             assert [model for owner, model in requests if owner == tag] == ['empty', 'complete', 'empty', 'complete'], requests
-        assert sorted(group_requests) == sorted((['answered', 'keep'] + ['plan'] * 5 + ['reply'] * 2) * 2), group_requests
-        print('PASS: unmentioned follow-up with concurrent topics and same-name speakers, late KP answer during wait')
+        assert sorted(group_requests) == sorted((['answered', 'keep'] + ['plan'] * 4 + ['reply'] * 3) * 2), group_requests
+        print('PASS: own replies as assistant turns, unmentioned follow-up, silent reply, late KP answer in transcript')
         print('PASS: persona, peer conversations, selected speaker and quoted images, resolved and unrelated follow-ups')
         print('PASS: concurrent processes, Base64 identity, request options, truncated-output fallback, billed failures, cache reuse/invalidation')
     finally:

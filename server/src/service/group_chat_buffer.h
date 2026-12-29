@@ -50,6 +50,14 @@ public:
         for (auto& line : it->second) if (line.msgId == msgId && (adapterId.empty() || adapterId == line.adapterId)) line.recalled = true;
     }
 
+    /// 平台消息 @p msgId 是否由账号 @p adapterId 发出。
+    bool isOwn(const std::string& key, const std::string& msgId, const std::string& adapterId) const {
+        std::lock_guard<std::mutex> lk(m_);
+        const auto it = buf_.find(key);
+        return it != buf_.end() && std::any_of(it->second.begin(), it->second.end(), [&](const Line& line) {
+            return line.self && line.msgId == msgId && line.adapterId == adapterId; });
+    }
+
     /// Recent lines for a group (oldest→newest), at most `limit`. With
     /// @p adapterId, only that account's lines (and lines recorded before
     /// accounts were tracked).

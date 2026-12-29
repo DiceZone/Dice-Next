@@ -117,6 +117,7 @@ set(TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/causal/cooldown_manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/causal/counter_store.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/causal/causal_rule_manager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/message/cq_code.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/core/persona/persona_manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/i18n/i18n.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/storage/database.cpp

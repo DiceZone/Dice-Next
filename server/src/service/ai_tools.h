@@ -87,12 +87,9 @@ inline json toolDefs(ConfigManager& cfg) {
 // 返回自然语言回复。任何失败返回空。maxTok 用于每次生成上限。
 // @p candidates 是按用途策略排好的模型；只有第一轮（尚未执行任何工具）失败时才换下一个，
 // 避免掷骰、改卡等操作被重复执行。
-inline std::string runChat(ConfigManager& cfg, const std::vector<ai::Model>& candidates, const std::string& systemPrompt,
-                           const std::string& userPrompt, int maxTok, int timeoutSec, const ToolExec& exec) {
+inline std::string runChat(ConfigManager& cfg, const std::vector<ai::Model>& candidates, json messages,
+                           int maxTok, int timeoutSec, const ToolExec& exec) {
     json tools = toolDefs(cfg);
-    json messages = json::array();
-    if (!systemPrompt.empty()) messages.push_back({{"role", "system"}, {"content", systemPrompt}});
-    messages.push_back({{"role", "user"}, {"content", userPrompt}});
 
     int rounds = maxRounds(cfg);
     size_t current = 0;

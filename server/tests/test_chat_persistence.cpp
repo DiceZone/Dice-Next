@@ -83,36 +83,94 @@ TEST(GroupChatBuffer, HistoryIsOrderedDeduplicatedAndRecallable) {
     ASSERT_FALSE(lines[0].value("recalled", true));
 }
 
-TEST(AiConversation, FindsOlderQuoteOnlyWithinVisibleChatHistory) {
+TEST(AiConversation, HistoryIncludesTheLatestOwnReplyAndResolvesQuotes) {
     TempConfig config;
     Database db;
     ASSERT_TRUE(db.open((config.root / "test.db").string()));
     auto* store = db.getChatStorage();
     ASSERT_TRUE(store != nullptr);
-    Message msg;
-    msg.platform = "qq"; msg.adapterId = "bot"; msg.targetId = "group";
-    auto add = [&](std::string id, std::string group, std::string account, int recalled) {
+    int64_t clock = 1000;
+    auto add = [&](std::string id, std::string who, std::string text, int self = 0, std::string group = "group",
+                   std::string account = "bot", int recalled = 0) {
         ChatMsgRow row;
-        row.platform = msg.platform; row.adapterId = account; row.groupId = group;
-        row.msgId = id; row.sender = "甲"; row.content = id; row.recalled = recalled;
+        row.platform = "qq"; row.adapterId = account; row.groupId = group; row.msgId = id; row.userId = "id-" + who;
+        row.sender = who; row.content = text; row.self = self; row.recalled = recalled; row.time = ++clock;
         return store->insert(row);
     };
-    add("old", "group", "bot", 0);
-    add("removed", "group", "bot", 1);
-    add("elsewhere", "other", "bot", 0);
-    add("other-bot", "group", "other", 0);
-    auto end = add("latest", "group", "bot", 0);
-    add("future", "group", "bot", 0);
-    auto read = [&](const std::string& id, int rounds = 1) {
-        return json::parse(aichat::conversationTurn(
-            aichat::loadTurnHistory(*config.cfg, store, msg, rounds, end, id, false, "呢？"), "乙", "呢？", ""));
+    const auto command = [](const std::string& text) { return text.rfind(".", 0) == 0; };
+    auto ask = [&](const std::string& id, const std::string& who, const std::string& quote) {
+        Message m; m.platform = "qq"; m.adapterId = "bot"; m.targetId = "group"; m.selfId = "id-骰娘";
+        m.id = id; m.senderId = "id-" + who; m.senderName = who;
+        if (!quote.empty()) m.extra["quoted_message_id"] = quote;
+        return m;
     };
-    const auto turn = read("old");
-    ASSERT_EQ(turn.at("当前发言引用的原消息").at("内容").get<std::string>(), std::string("old"));
-    ASSERT_EQ(turn.at("此前对话（从早到晚）").at(0).at("内容").get<std::string>(), std::string("latest"));
-    for (const auto* id : {"removed", "elsewhere", "other-bot", "future"})
-        ASSERT_TRUE(read(id).at("当前发言引用的原消息").is_null());
-    ASSERT_TRUE(read("old", 0).at("当前发言引用的原消息").is_null());
+    auto turn = [](const std::string& who, const std::string& text) {
+        aichat::HistoryLine l{who, text}; l.turn = 1; return l;
+    };
+    add("old", "甲", "钥匙在井里");
+    add("removed", "甲", "撤回了", 0, "group", "bot", 1);
+    add("elsewhere", "甲", "别的群", 0, "other");
+    add("other-bot", "甲", "别的账号", 0, "group", "other");
+    add("roll", "甲", "[CQ:at,qq=id-骰娘] .ra 侦查");
+    add("result", "骰娘", "D100=35/60 成功", 1);
+    const auto before = add("q", "甲", "今晚跑什么？");
+    add("anchor", "乙", "[CQ:reply,id=q]有推荐吗[CQ:at,qq=id-甲]");
+    add("own", "骰娘", "推荐《追书人》", 1);          // 收到发言之后才发出的回复
+    add("later", "丙", "[CQ:reply,id=own]短一点的吧");
+
+    auto lines = aichat::loadTurnHistory(*config.cfg, store, {ask("anchor", "乙", "q")},
+        {turn("乙", "有推荐吗[CQ:at,qq=id-甲]")}, 30, before, command);
+    ASSERT_EQ(lines.size(), size_t(7));
+    ASSERT_EQ(lines[1].text, std::string("@你 .ra 侦查"));
+    ASSERT_TRUE(lines[2].self && lines[2].command);
+    ASSERT_EQ(lines[4].turn, size_t(1));                       // 留在原来的位置，且不会出现两次
+    ASSERT_EQ(lines[4].text, std::string("有推荐吗@甲 "));
+    ASSERT_EQ(lines[4].cite, std::string("甲：今晚跑什么？"));
+    ASSERT_TRUE(lines[5].self && !lines[5].command);
+    ASSERT_EQ(lines[5].text, std::string("推荐《追书人》"));
+    ASSERT_EQ(lines[6].cite, std::string("你：推荐《追书人》"));
+
+    // 超出近期范围的引用单独查找；看不到的消息只说明看不到。
+    auto quoting = [&](const std::string& id, int limit = 1) {
+        return aichat::loadTurnHistory(*config.cfg, store, {ask("new", "乙", id)}, {turn("乙", "呢？")}, limit, before, command).back();
+    };
+    ASSERT_EQ(quoting("old").cite, std::string("甲：钥匙在井里"));
+    for (const auto* id : {"removed", "elsewhere", "other-bot"}) ASSERT_TRUE(quoting(id).citeMissing);
+    ASSERT_TRUE(quoting("old", 0).citeMissing);
+
+    // 平台没有消息编号时，按发言人认出已经入库的同一条发言。
+    const auto mark = add("x", "丙", "先等等");
+    add("", "乙", "那我呢");
+    lines = aichat::loadTurnHistory(*config.cfg, store, {ask("", "乙", "")}, {turn("乙", "那我呢")}, 30, mark, command);
+    ASSERT_EQ(std::count_if(lines.begin(), lines.end(), [](const auto& l) { return l.text == "那我呢"; }), 1);
+    ASSERT_EQ(lines.back().turn, size_t(1));
+}
+
+TEST(AiConversation, SameNameSpeakersAreToldApart) {
+    TempConfig config;
+    Database db;
+    ASSERT_TRUE(db.open((config.root / "test.db").string()));
+    auto* store = db.getChatStorage();
+    for (const std::string id : {"10001", "10002"}) {
+        ChatMsgRow row; row.platform = "qq"; row.adapterId = "bot"; row.groupId = "group"; row.msgId = id;
+        row.userId = id; row.sender = "希亚"; row.content = "我是" + id; store->insert(row);
+    }
+    Message m; m.platform = "qq"; m.adapterId = "bot"; m.targetId = "group"; m.id = "10002"; m.senderId = "10002";
+    aichat::HistoryLine current{"希亚", "我是10002"}; current.turn = 1;
+    const auto lines = aichat::loadTurnHistory(*config.cfg, store, {m}, {current}, 10, 0, [](const std::string&) { return false; });
+    ASSERT_EQ(lines.size(), size_t(2));
+    ASSERT_EQ(lines[0].sender, std::string("希亚#0001"));
+    ASSERT_EQ(lines[1].sender, std::string("希亚#0002"));
+}
+
+TEST(GroupChatBuffer, RecognisesTheAccountsOwnMessages) {
+    auto& log = GroupChatLog::instance();
+    log.add("test:own", "骰娘", "9", "在", true, "m1", "bot");
+    log.add("test:own", "希亚", "1", "在吗", false, "m2", "bot");
+    ASSERT_TRUE(log.isOwn("test:own", "m1", "bot"));
+    ASSERT_FALSE(log.isOwn("test:own", "m2", "bot"));
+    ASSERT_FALSE(log.isOwn("test:own", "m1", "other"));
+    ASSERT_FALSE(log.isOwn("test:none", "m1", "bot"));
 }
 
 TEST(AiConversation, CorrectedCluesEventsAndReviewedTermsStayDistinct) {
