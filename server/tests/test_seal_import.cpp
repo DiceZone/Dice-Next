@@ -4,6 +4,7 @@
 #include "../src/core/character/card_store.h"
 #include "../src/core/command_router.h"
 #include "../src/core/mod/js_plugin_manager.h"
+#include "../src/service/legacy_archive.h"
 #include "../src/storage/seal_import.h"
 
 using namespace dice;
@@ -275,6 +276,26 @@ TEST(SealImport, FilesPluginsAndPackages) {
     ASSERT_EQ(parsed.defaults.at("体质"), 10); ASSERT_EQ(parsed.derived.at("闪避"), "体质 > 5 ? 3 : 1"); ASSERT_FALSE(parsed.coc);
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator("data", ec)) ASSERT_TRUE(res::utf8(entry.path().filename()).rfind("seal-import-", 0) != 0);
+}
+
+TEST(LegacyArchive, ImportsSealDatabaseAndSiblingDeckWithoutDataWrapper) {
+    SealFixture f; f.schema();
+    f.attrs("card-1", "character", {{"力量", integer(60)}}, "测试卡", "QQ:10001");
+    f.attrs("QQ-Group:20001-QQ:10001", "group_user", json::object(), "", "", "card-1");
+    f.file("decks/一.json", R"({"一":["二"]})");
+    ASSERT_EQ(backup::zipCreate(f.seal, fs::absolute("seal.zip"), {"default", "decks"}).exitCode, 0);
+    const auto bytes = readFile("seal.zip");
+    legacy_archive::Uploads uploads;
+    auto upload = uploads.take(uploads.append("", bytes.size(), 0, bytes));
+    ReplyManager replies(f.db, f.cfg);
+    ImportOptions opts;
+    opts.archiveId = upload->identity;
+    const auto report = f.run(replies, opts, upload->extract(true));
+    ASSERT_EQ(failure(report), "[]");
+    upload.reset();
+    CharacterCardStore cards(f.db);
+    ASSERT_EQ(cards.getAttr("10001", "20001", "力量").value_or(0), 60);
+    ASSERT_TRUE(present("data/decks/一.json"));
 }
 
 TEST(SealImport, AcceptsBackupArchivesAndRejectsOtherFolders) {

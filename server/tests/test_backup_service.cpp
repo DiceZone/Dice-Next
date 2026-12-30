@@ -7,6 +7,7 @@
 
 #include "test_framework.h"
 #include "../src/service/backup_service.h"
+#include "../src/service/legacy_archive.h"
 #include "../src/config/config_manager.h"
 #include "../src/storage/legacy_import_resources.h"
 
@@ -411,6 +412,86 @@ TEST(BackupLock, SerializesBackupRuns) {
     backup::endBackup();
     ASSERT_TRUE(backup::beginBackup());
     backup::endBackup();
+}
+
+namespace {
+std::string migrationZip(std::initializer_list<std::string> names) {
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_heap(&zip, 0, 0)) throw std::runtime_error("init zip");
+    for (const auto& name : names)
+        if (!mz_zip_writer_add_mem(&zip, name.c_str(), "{}", 2, MZ_DEFAULT_COMPRESSION))
+            throw std::runtime_error("write zip");
+    void* bytes = nullptr;
+    size_t length = 0;
+    if (!mz_zip_writer_finalize_heap_archive(&zip, &bytes, &length)) throw std::runtime_error("finish zip");
+    std::string data(static_cast<char*>(bytes), length);
+    mz_free(bytes);
+    mz_zip_writer_end(&zip);
+    return data;
+}
+bool rejectedUpload(auto action) {
+    try { action(); } catch (const std::exception&) { return true; }
+    return false;
+}
+}
+
+TEST(LegacyArchive, DetectsWrappedAndFlatDataAndCleansUp) {
+    legacy_archive::Uploads uploads;
+    for (const bool seal : {false, true}) {
+        const std::string marker = seal ? "serve.yaml" : "conf/CustomMsg.json";
+        for (const auto& prefix : std::vector<std::string>{"", seal ? "default/" : "DiceQQ/",
+                  seal ? "整包/seal/data/default/" : "整包/Dice/data/DiceData/"}) {
+            auto data = migrationZip({prefix + marker, "program.exe", "__MACOSX/" + marker});
+            const auto id = uploads.append("", data.size(), 0, data.substr(0, 7));
+            ASSERT_TRUE(rejectedUpload([&]{ uploads.take(id); }));
+            ASSERT_TRUE(rejectedUpload([&]{ uploads.append(id, data.size(), 8, "x"); }));
+            ASSERT_EQ(id, uploads.append(id, data.size(), 7, data.substr(7)));
+            auto upload = uploads.take(id);
+            ASSERT_TRUE(rejectedUpload([&]{ uploads.take(id); }));
+            const auto root = upload->extract(seal);
+            ASSERT_EQ(readFile(root / marker), std::string("{}"));
+            const auto key = migration_resources::sourceIdentity(root, root / marker, upload->identity);
+            upload.reset();
+            ASSERT_FALSE(fs::exists(root));
+            auto again = uploads.take(uploads.append("", data.size(), 0, data));
+            const auto next = again->extract(seal);
+            ASSERT_EQ(key, migration_resources::sourceIdentity(next, next / marker, again->identity));
+        }
+    }
+}
+
+TEST(LegacyArchive, PrefersDataOverLauncherAssetsAndIgnoresPluginDatabases) {
+    legacy_archive::Uploads uploads;
+    const auto dice = migrationZip({"app/image/logo.png", "app/DiceQQ/conf/CustomMsg.json"});
+    auto old = uploads.take(uploads.append("", dice.size(), 0, dice));
+    ASSERT_TRUE(old->extract(false).filename() == "DiceQQ");
+    const auto seal = migrationZip({"data/default/serve.yaml", "data/default/scripts/example/data.db"});
+    auto instance = uploads.take(uploads.append("", seal.size(), 0, seal));
+    ASSERT_TRUE(instance->extract(true).filename() == "default");
+}
+
+TEST(LegacyArchive, RefusesWrongTypeMultipleRootsInvalidAndUnsafeArchives) {
+    legacy_archive::Uploads uploads;
+    auto rejected = [&](bool seal, const std::string& bytes) {
+        auto upload = uploads.take(uploads.append("", bytes.size(), 0, bytes));
+        return rejectedUpload([&]{ upload->extract(seal); });
+    };
+    ASSERT_TRUE(rejected(true, migrationZip({"user/UserConf.dat"})));
+    ASSERT_TRUE(rejected(false, migrationZip({"data/default/serve.yaml"})));
+    ASSERT_TRUE(rejected(false, migrationZip({"one/user/UserConf.dat", "two/conf/CustomHelp.json"})));
+    ASSERT_TRUE(rejected(true, migrationZip({"one/data.db", "two/data.db"})));
+    ASSERT_TRUE(rejected(true, migrationZip({"default/data.db", "default/backup/default/data.db"})));
+    ASSERT_TRUE(rejected(false, migrationZip({"user/UserConf.dat", "../escape.txt"})));
+    ASSERT_TRUE(rejected(true, migrationZip({"serve.yaml", "sub/../file"})));
+    ASSERT_TRUE(rejected(true, "not a ZIP"));
+    ASSERT_TRUE(rejectedUpload([&]{ uploads.append("", legacy_archive::maxUpload + 1, 0, "x"); }));
+    const auto id = uploads.append("", 5, 0, "a");
+    uploads.expire(legacy_archive::Clock::now() + std::chrono::minutes(16));
+    ASSERT_TRUE(rejectedUpload([&]{ uploads.append(id, 5, 1, "b"); }));
+    RestoreWorkspace f;
+    writeFile(f.workspace / "limited.zip", migrationZip({"data.db"}));
+    constexpr backup::ZipLimits tiny{1, 1};
+    ASSERT_NE(backup::zipExtract("limited.zip", "limited", &tiny).exitCode, 0);
 }
 
 TEST(BackupArchive, ExtractsWindowsGbkNamesAndJsonAsUtf8) {

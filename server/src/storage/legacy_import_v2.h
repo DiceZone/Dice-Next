@@ -83,6 +83,7 @@ struct ImportOptions {
     std::string targetAdapterId;
     std::string beforeImportBackup; // Server-created snapshot; never accepted as a client path.
     std::map<std::string, std::string> sessionMappings; // Source key -> confirmed existing id or __new__.
+    std::string archiveId; // Content digest supplied by the server, never an upload token or client path.
 };
 
 /// Preserve account isolation and owner edits. Never infer an Official OpenID
@@ -1438,7 +1439,7 @@ inline int importCensorWords(ConfigManager& cfg, const fs::path& confDir) {
 // ── <root>/PublicDeck/ → data/decks/（外置牌堆）─────────────────────
 // Enhanced with ImportResult return + ImportOptions + JSON format validation.
 // Non-.json files are marked as skipped in the result.
-inline std::string legacyDeckTargetName(const fs::path& root, const fs::path& path) {
+inline std::string legacyDeckTargetName(const fs::path& root, const fs::path& path, const ImportOptions& opts = {}) {
     using namespace migration_resources;
     std::string filename = utf8(path.filename());
     if (lowerExtension(path) == ".json") filename = utf8(path.stem()) + ".json";
@@ -1447,7 +1448,7 @@ inline std::string legacyDeckTargetName(const fs::path& root, const fs::path& pa
     std::string stem = utf8(path.stem());
     for (char& c : stem) if (static_cast<unsigned char>(c) < 32 || std::string("/\\:*?\"<>|").find(c) != std::string::npos) c = '_';
     stem = utf8Truncate(stem, 150);
-    return "legacy-" + hash(sourceIdentity(root, path)) + "-" + stem + ".json";
+    return "legacy-" + hash(sourceIdentity(root, path, opts.archiveId)) + "-" + stem + ".json";
 }
 
 inline std::string legacyMediaReference(const fs::path& root, const fs::path& deck,
@@ -1474,11 +1475,11 @@ inline std::string legacyMediaReference(const fs::path& root, const fs::path& de
         try {
             auto inside = found.lexically_relative(deck.parent_path());
             if (inside.empty() || migration_resources::utf8(inside).starts_with("../")) inside = relative;
-            auto resource = resources->importFile(root, found, "deck/" + legacyDeckTargetName(root, deck) + "/" + migration_resources::utf8(inside));
+            auto resource = resources->importFile(root, found, "deck/" + legacyDeckTargetName(root, deck, opts) + "/" + migration_resources::utf8(inside));
             return "data/images/" + resource["path"].get<std::string>();
         } catch (const std::exception& error) { problem = error.what(); return reference; }
     }
-    const auto destination = fs::path("data/legacy_assets") / hash(sourceIdentity(root, root)) / relative;
+    const auto destination = fs::path("data/legacy_assets") / hash(sourceIdentity(root, root, opts.archiveId)) / relative;
     if (!fs::exists(destination, ec) || opts.overwrite) {
         problem = copyFile(found, destination, opts.overwrite);
         if (!problem.empty()) return reference;
@@ -1564,7 +1565,7 @@ inline ImportResult importDecks(const fs::path& root, const ImportOptions& opts 
                 ? "旧版 Dice! 同样读不了这个牌堆（" + validationError + "）；原文件保留在迁移备份里"
                 : "not a legacy JSON deck"); return;
         }
-        fs::path target = dst / migration_resources::fromUtf8(legacyDeckTargetName(root, path));
+        fs::path target = dst / migration_resources::fromUtf8(legacyDeckTargetName(root, path, opts));
         bool exists = fs::exists(target, ec);
         if (exists && !opts.overwrite) {
             detail.status = "skipped";
@@ -1698,7 +1699,7 @@ inline int importSessions(const fs::path& root, LuaPluginManager* luaMod,
             if (diagnostics) legacyResourceDetail(*diagnostics, name, "preserved", "私聊/频道/无可定位群的跨群团务未自动启用");
             return;
         }
-        const auto source = migration_resources::sourceIdentity(root, path), key = migration_resources::hash(source);
+        const auto source = migration_resources::sourceIdentity(root, path, opts.archiveId), key = migration_resources::hash(source);
         std::string session = luaMod->confGet("game:legacy-index", key);
         const auto gameName = old.value("name", migration_resources::utf8(path.stem()));
         if (session.empty()) {
@@ -1917,7 +1918,7 @@ inline int importLogs(Database& db, const fs::path& root,
         const auto file = migration_resources::utf8(path.filename());
         const auto raw = readFile(path);
         const auto text = legacyRepairUtf8(raw);
-        const auto source = migration_resources::sourceIdentity(root, path);
+        const auto source = migration_resources::sourceIdentity(root, path, opts.archiveId);
         LegacyLogContext context;
         if (const auto it = contexts.find(file); it != contexts.end()) context = it->second;
         if (context.pendingSession) {
@@ -2122,7 +2123,7 @@ inline int importChatConf(Database& db, const fs::path& userDir, int& groups,
 inline json importAncillaryResources(const fs::path& root, const ImportOptions& opts = {}) {
     ImportResult files;
     json preserved = json::array(), unsupported = json::array();
-    const auto sourceKey = migration_resources::hash(migration_resources::sourceIdentity(root, root));
+    const auto sourceKey = migration_resources::hash(migration_resources::sourceIdentity(root, root, opts.archiveId));
     for (const auto* name : {"selfdata", "image", "PublicDeck", "CardTemp"}) {
         const auto directory = root / name;
         if (!fs::exists(directory)) continue;

@@ -4,6 +4,7 @@
 #include "../src/adapter/adapter_manager.h"
 #include "../src/core/command_router.h"
 #include "../src/service/backup_service.h"
+#include "../src/service/legacy_archive.h"
 #include "../src/storage/legacy_import_v2.h"
 
 using namespace dice;
@@ -40,6 +41,25 @@ void card(const fs::path& path) {
     str(out, "Info"); raw<int16_t>(out, 1); str(out, "来源"); str(out, "旧版"); str(out, "END");
     raw<int16_t>(out, 1); raw<uint64_t>(out, 0); raw<uint16_t>(out, 0);
 }
+}
+
+TEST(LegacyArchive, ImportsDiceCharacterFromLooseUserDirectory) {
+    ReleaseImportFixture f;
+    card("old/user/PlayerCards.RDconf");
+    ASSERT_EQ(backup::zipCreate("old", fs::absolute("dice.zip"), {"user"}).exitCode, 0);
+    const auto bytes = readFile("dice.zip");
+    legacy_archive::Uploads uploads;
+    auto upload = uploads.take(uploads.append("", bytes.size(), 0, bytes));
+    ImportOptions opts;
+    opts.archiveId = upload->identity;
+    ReplyManager replies(f.db, f.cfg);
+    const auto report = runImport(f.db, f.cfg, f.i18n, replies,
+        migration_resources::utf8(upload->extract(false)), nullptr, &f.lua, opts);
+    ASSERT_TRUE(report["ok"].get<bool>());
+    upload.reset();
+    CharacterCardStore cards(f.db);
+    ASSERT_EQ(cards.displayName("10001", ""), "原卡名");
+    ASSERT_EQ(cards.getValueByName("10001", "", "来源")->get<std::string>(), "旧版");
 }
 
 TEST(ReleaseMigration, RevokedBlacklistDoesNotReviveAndLocalAliasesImport) {

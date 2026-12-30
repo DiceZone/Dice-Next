@@ -113,6 +113,7 @@
     {"path": "/api/knowledge/search", "methods": ["POST"]},
     {"path": "/api/knowledge/settings", "methods": ["GET", "PUT"]},
     {"path": "/api/knowledge/status", "methods": ["GET"]},
+    {"path": "/api/legacy/archive", "methods": ["POST"]},
     {"path": "/api/legacy/import", "methods": ["POST"]},
     {"path": "/api/legacy/texts/upgrade-report", "methods": ["GET"]},
     {"path": "/api/logs", "methods": ["GET"]},
