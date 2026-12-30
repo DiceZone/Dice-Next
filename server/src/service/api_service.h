@@ -74,6 +74,7 @@
 #include "heart_service.h"  // 心跳上报（heart.dice.zone）
 #include "cloudban_service.h" // 云黑名单同步（cloudban.dice.zone）
 #include "backup_service.h"
+#include "legacy_archive.h"
 #include "update_service.h"
 #include "../storage/legacy_import_v2.h"
 #include "../storage/seal_import.h"
@@ -2443,19 +2444,45 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
         } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
     }, {drogon::Get});
 
-    // Import a legacy Dice! V2 [DiceData] folder.  POST {dir, overwrite?}.
+    // Stage bounded binary chunks, including when the client is on another device.
+    // Only the JSON import request can start a migration.
+    auto legacyUploads = std::make_shared<legacy_archive::Uploads>();
+    app.getLoop()->runEvery(60.0, [legacyUploads] { legacyUploads->expire(); });
+    app.registerHandler("/api/legacy/archive", [legacyUploads](Req req, CB&& cb) {
+        try {
+            const auto id = legacyUploads->append(req->getHeader("X-Upload-Id"),
+                legacy_archive::byteCount(req->getParameter("size")),
+                legacy_archive::byteCount(req->getParameter("offset")), req->body());
+            jsonReply(ok(J{{"upload_id", id}}), std::move(cb));
+        } catch (const std::exception& e) { jsonReply(fail(e.what()), std::move(cb)); }
+    }, {drogon::Post});
+
+    // Import a server path or consume a one-time upload_id with archive_type dice/seal.
     // Enhanced — passes CardDeck/LuaPluginManager for reload, accepts overwrite option,
     // returns structured ImportResult for decks and mods.
     // SealDice data (a data directory or its backup zip) is recognised here too
     // and goes through sealimport::runImport, with the same request and report.
-    app.registerHandler("/api/legacy/import", [&db, &cfg, &i18n, &replyMgr, &cardDeck, &luaMod, &jsMod, &cmdRouter](Req req, CB&& cb) {
+    app.registerHandler("/api/legacy/import", [legacyUploads, &db, &cfg, &i18n, &replyMgr, &cardDeck, &luaMod, &jsMod, &cmdRouter](Req req, CB&& cb) {
         try {
             auto j = J::parse(req->body());
             std::string dir = j.value("dir", "");
-            if (dir.empty()) { jsonReply(fail("dir required"), std::move(cb)); return; }
-            const auto source = migration_resources::fromUtf8(dir);
-            const bool seal = sealimport::recognizes(source);
             legacyv2::ImportOptions opts;
+            std::unique_ptr<legacy_archive::Upload> upload;
+            bool seal = false;
+            if (j.contains("upload_id") || j.contains("archive_type")) {
+                const auto kind = j.value("archive_type", "");
+                if (!dir.empty() || (kind != "dice" && kind != "seal")) {
+                    jsonReply(fail("请选择一种迁移来源"), std::move(cb)); return;
+                }
+                seal = kind == "seal";
+                upload = legacyUploads->take(j.at("upload_id").get<std::string>());
+                dir = migration_resources::utf8(upload->extract(seal));
+                opts.archiveId = upload->identity;
+            } else {
+                if (dir.empty()) { jsonReply(fail("dir required"), std::move(cb)); return; }
+                seal = sealimport::recognizes(migration_resources::fromUtf8(dir));
+            }
+            const auto source = migration_resources::fromUtf8(dir);
             opts.overwrite = j.value("overwrite", false);
             opts.overwriteData = j.value("overwrite_data", false);
             if (j.contains("session_mappings")) {
@@ -2516,7 +2543,7 @@ inline void registerApiRoutes(Database& db, ConfigManager& cfg, AdapterManager& 
             J report = legacyv2::runImport(db, cfg, i18n, replyMgr, dir, &cardDeck, &luaMod, opts, availableHelp);
             if (report.value("ok", false)) {
                 cmdRouter.reloadSensitiveWordRules();
-                if (report.value("complete", false) && j.value("remove_marker_on_success", false)) {
+                if (!upload && report.value("complete", false) && j.value("remove_marker_on_success", false)) {
                     std::error_code markerError;
                     const auto marker = source / ".bdc-import-pending";
                     const bool removed = migration_resources::safePath(source, marker)

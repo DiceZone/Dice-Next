@@ -404,7 +404,7 @@
 {
 "title": "API 参考 > 资源与数据迁移",
 "url": "/develop/api",
-"text": "| 方法 | 路径 | 说明 |\n\n| POST | /api/assets/upload · GET /api/assets/{name} | 图片资源 |\n| POST | /api/legacy/import | 旧版 Dice! V2 或海豹数据迁移（请求体 { \"dir\": \"路径\" }，按内容识别来源，导入前自动备份数据库），见数据迁移 |",
+"text": "| 方法 | 路径 | 说明 |\n\n| POST | /api/assets/upload · GET /api/assets/{name} | 图片资源 |\n| POST | /api/legacy/archive | 上传旧版 Dice! 或海豹 ZIP 分片，返回一次性上传标识。 |\n| POST | /api/legacy/import | 从核心路径或已上传的 ZIP 迁移旧版 Dice! 或海豹数据。详见数据迁移 |",
 "section": "开发",
 "id": "doc58"
 },
@@ -2238,14 +2238,14 @@
 {
 "title": "数据迁移 > 迁移步骤（管理面板）",
 "url": "/guide/migration",
-"text": "1. 把旧版 Dice! 的数据目录（内含 conf/ 与 user/ 的那一层），或海豹的 data 文件夹 / 备份压缩包，放到运行 Dice!Next 的这台机器上。\n2. 打开管理面板 → 系统设置 → 备份恢复 → 导入旧版 Dice! 或海豹数据。\n3. 填写它的完整路径，选择要迁入的 OneBot / Milky 账号。共享兼容层只写 OneBot 共享设置；QQ 官方 OpenID 等身份不能凭旧 QQ 号推算。\n4. 默认保留已有 Next 数据；仍是默认值的设置采用导入的值。资源文件覆盖与数据库/配置覆盖是两个独立选项；启用数据覆盖会再次确认，其他语言文案不会被删除。\n5. 点「开始导入」。服务器先创建恢复备份；备份失败则不开始迁移。\n6. 核对报告的失败、停用、冲突和“仅保留”项。旧版的 Lua 插件不会由导入器执行，确认后在插件管理中重新加载；海豹的 JS 插件、牌堆、规则与帮助在导入后立即生效。\n\n对应 REST 接口为 POST /api/legacy/import，参数 { \"dir\": \"路径\", \"overwrite\": false, \"overwrite_data\": false, \"target_adapter_id\": \"账号ID\" }。不指定目标账号时使用 OneBot 共享兼容层。海豹数据使用同一个接口，dir 可以是备份压缩包；报告中的 source 为 seal，另有 variables、shortcuts、images、rules、pluginData 与 scriptedReplies 计数。",
+"text": "1. 准备旧版 Dice! 或海豹的一套数据。可以直接从当前设备上传 ZIP，也可以使用运行核心的机器上的路径。\n2. 打开管理面板 → 系统设置 → 备份恢复 → 导入旧版 Dice! 或海豹数据。\n3. 选择要迁入的 OneBot / Milky 账号。共享兼容层只写 OneBot 共享设置；QQ 官方 OpenID 等身份不能凭旧 QQ 号推算。\n4. 默认保留已有 Next 数据；仍是默认值的设置采用导入的值。资源文件覆盖与数据库/配置覆盖是两个独立选项；启用数据覆盖会再次确认，其他语言文案不会被删除。\n5. 选择「导入旧版 Dice! 压缩包」或「导入海豹压缩包」，选择本机 ZIP 并确认。使用目录时，填写核心设备上的完整路径，点「开始导入」。两种方式都会先创建恢复备份，备份失败则停止。\n6. 核对报告的失败、停用、冲突和“仅保留”项。旧版的 Lua 插件不会由导入器执行，确认后在插件管理中重新加载；海豹的 JS 插件、牌堆、规则与帮助在导入后立即生效。\n\nZIP 可以包含完整程序、DiceQQ / DiceData / data 文件夹，或直接从 conf/、user/、default/ 等内容开始。外层目录名称不限。每次只打包一套数据，ZIP 最大 2 GiB，解压后最多 8 GiB、100000 项。整个文件会发送到当前核心，可能含登录凭据和插件，请仅使用可信来源和核心。",
 "section": "入门",
 "id": "doc320"
 },
 {
 "title": "数据迁移 > 迁移步骤（管理面板）",
 "url": "/guide/migration",
-"text": "接口传输成功不等于迁移完整成功：请检查 data.ok、data.complete、data.errors 和 data.diagnostics。部分失败的报告仍会返回，避免丢失已经完成阶段的结果。只有完整成功才可能移除 BDC 迁移标记。",
+"text": "上传时，向 POST /api/legacy/archive?size=总字节数&offset=起始字节 依次发送最多 4 MiB 的二进制分片。首片从 0 开始，后续请求头 X-Upload-Id 填写首片返回的 data.upload_id。上传完成后，用 upload_id 和 archive_type（dice 或 seal）替代下面请求中的 dir。标识仅可使用一次，闲置 15 分钟后过期。\n\n对应 REST 接口为 POST /api/legacy/import，参数 { \"dir\": \"路径\", \"overwrite\": false, \"overwrite_data\": false, \"target_adapter_id\": \"账号ID\" }。不指定目标账号时使用 OneBot 共享兼容层。海豹数据使用同一个接口，dir 可以是备份压缩包；报告中的 source 为 seal，另有 variables、shortcuts、images、rules、pluginData 与 scriptedReplies 计数。\n\n接口传输成功不等于迁移完整成功：请检查 data.ok、data.complete、data.errors 和 data.diagnostics。部分失败的报告仍会返回，避免丢失已经完成阶段的结果。只有完整成功才可能移除 BDC 迁移标记。",
 "section": "入门",
 "id": "doc321"
 },
@@ -2266,7 +2266,7 @@
 {
 "title": "数据迁移 > 注意事项",
 "url": "/guide/migration",
-"text": "- 迁移前：备份旧版完整数据目录；确保该目录可被 Dice!Next 所在机器访问。\n- 可重复导入：新迁移记录使用稳定来源身份，同源团务不重复新增。默认保留已有数据；日志只自动补入完整追加消息，原正文被改写或新版消息已编辑时保留现状并报告。旧导入记录缺少来源依据时需人工确认，不会猜测并删除它们。\n- 损坏文件：人物卡、用户及群的二进制文件先完整校验，再写入该类数据；主文件坏了会尝试有效备份，全部损坏会报告错误，不把截断内容当成功。\n- 部分失败：不是全目录原子事务，部分阶段可能已写入；请核对报告，必要时使用迁移前备份恢复。旧源目录和待确认原稿均保留。\n- 迁移后：在测试台或测试群验证掷骰、检定、自定义回复是否符合预期。\n- 部分指令语法在 Dice!Next 做了规范化，差异见掷骰与检定。",
+"text": "- 迁移前请备份旧版完整数据。只有使用目录导入时，才需要让核心能直接访问源路径。\n- 可重复导入：新迁移记录使用稳定来源身份，同源团务不重复新增。默认保留已有数据；日志只自动补入完整追加消息，原正文被改写或新版消息已编辑时保留现状并报告。旧导入记录缺少来源依据时需人工确认，不会猜测并删除它们。\n- 损坏文件：人物卡、用户及群的二进制文件先完整校验，再写入该类数据；主文件坏了会尝试有效备份，全部损坏会报告错误，不把截断内容当成功。\n- 部分失败：不是全目录原子事务，部分阶段可能已写入；请核对报告，必要时使用迁移前备份恢复。旧源目录和待确认原稿均保留。\n- 迁移后：在测试台或测试群验证掷骰、检定、自定义回复是否符合预期。\n- 部分指令语法在 Dice!Next 做了规范化，差异见掷骰与检定。",
 "section": "入门",
 "id": "doc324"
 },

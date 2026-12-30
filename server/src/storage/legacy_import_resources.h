@@ -114,7 +114,9 @@ inline bool safePath(const fs::path& root, const fs::path& path) {
     }
     return true;
 }
-inline std::string sourceIdentity(const fs::path& root, const fs::path& path) {
+inline std::string sourceIdentity(const fs::path& root, const fs::path& path, const std::string& archiveId = {}) {
+    // Temporary extraction paths change between imports, including the session confirmation pass.
+    if (!archiveId.empty()) return "zip:" + archiveId + "\n" + utf8(path.lexically_relative(root));
     std::error_code ec;
     auto absolute = fs::weakly_canonical(root, ec);
     if (ec) throw std::runtime_error("Cannot resolve the legacy source directory");

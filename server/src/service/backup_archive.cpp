@@ -8,6 +8,7 @@
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <system_error>
 
 namespace dice::backup {
@@ -308,7 +309,7 @@ dice::proc::Result zipCreate(const fs::path& stage, const fs::path& archive,
     return ok();
 }
 
-dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destination) {
+dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destination, const ZipLimits* limits) {
     ZipReader reader(archive);
     const auto opened = reader.init();
     if (opened.exitCode != 0) return opened;
@@ -318,6 +319,9 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
     const fs::path dest = fs::absolute(destination, ec);
     if (ec) return fail("无法解析解压目录");
     const mz_uint count = mz_zip_reader_get_num_files(&reader.zip);
+    if (limits && count > limits->maxEntries) return fail("压缩包条目过多");
+    std::uint64_t remaining = limits ? limits->maxBytes : 0;
+    std::set<fs::path> files;
     for (mz_uint i = 0; i < count; ++i) {
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&reader.zip, i, &stat)) {
@@ -325,7 +329,23 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
         }
         const std::string name = decodeZipName(reader.filename(i), stat.m_bit_flag);
         if (name.empty() || name.front() == '/') return fail("压缩包含越界路径");
-        const fs::path target = dest / fromUtf8Path(name);
+        const auto relative = fromUtf8Path(name);
+        if (limits) {
+            if (name.size() > 4096 || name.find('\0') != std::string::npos || name.find(':') != std::string::npos
+                || relative.has_root_path() || std::count(name.begin(), name.end(), '/') > 64
+                || ((stat.m_external_attr >> 16) & 0170000) == 0120000)
+                return fail("压缩包含不安全的路径或链接");
+            for (const auto& part : relative) {
+                if (part == ".." || part == ".") return fail("压缩包含越界路径");
+#ifdef _WIN32
+                if (!part.empty() && (part.native().back() == L' ' || part.native().back() == L'.'))
+                    return fail("压缩包含 Windows 无法安全解析的路径");
+#endif
+            }
+            if (stat.m_uncomp_size > remaining) return fail("压缩包解压后超过大小限制");
+            remaining -= stat.m_uncomp_size;
+        }
+        const fs::path target = dest / relative;
         if (escapedDestination(dest, target)) return fail("压缩包含越界路径");
         if (stat.m_is_directory || (!name.empty() && name.back() == '/')) {
             fs::create_directories(target, ec);
@@ -335,6 +355,8 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
         if (stat.m_is_encrypted || !stat.m_is_supported) {
             return fail("压缩包含加密或不支持的条目");
         }
+        if (limits && (!files.insert(target.lexically_normal()).second || fs::exists(target, ec)))
+            return fail("压缩包含重复的文件路径");
         fs::create_directories(target.parent_path(), ec);
         if (ec) return fail("无法创建解压目录: " + ec.message());
         std::ofstream out(target, std::ios::binary | std::ios::trunc);
@@ -353,7 +375,8 @@ dice::proc::Result zipExtract(const fs::path& archive, const fs::path& destinati
             return fail("解压失败: " + name);
         }
         out.close();
-        if (isLegacyTextName(name)) rewriteLegacyText(target);
+        if (!out) return fail("解压文件写入失败");
+        if (isLegacyTextName(name) && (!limits || stat.m_uncomp_size <= 64ull * 1024 * 1024)) rewriteLegacyText(target);
     }
     legacy2::repairEncodedNames(dest);
     return ok();
