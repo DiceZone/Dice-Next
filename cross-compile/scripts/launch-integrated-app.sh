@@ -20,8 +20,9 @@ if ! mkdir "$lock" 2>/dev/null; then
     rmdir -- "$lock"
     mkdir "$lock"
   else
+    # Its window may be in the tray: have the running App show it.
     printf '%s\n' 'Dice!Next App is already running.' >&2
-    exit 1
+    DICENEXT_APP_SHOW=1 exec "$client"
   fi
 fi
 printf '%s\n' "$$" > "$lock/pid"

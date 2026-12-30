@@ -176,6 +176,9 @@ int main(int argc, char* argv[]) {
         }
         std::signal(SIGTERM, signalHandler);
         std::signal(SIGINT, signalHandler);
+        // The terminal was closed. The core got the signal too and decides
+        // whether to go on without it (tray_posix.cpp); this process follows.
+        if (std::signal(SIGHUP, [](int) {}) == SIG_IGN) std::signal(SIGHUP, SIG_IGN);
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
         posix::Transaction transaction(root);

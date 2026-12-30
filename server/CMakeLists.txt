@@ -379,6 +379,18 @@ target_include_directories(${DICENEXT_CORE_TARGET} PRIVATE ${LUA_INCLUDE_DIR})
 
 if(APPLE)
     target_link_libraries(${DICENEXT_CORE_TARGET} PRIVATE "-framework IOKit" "-framework CoreFoundation")
+    # The menu bar icon. AppKit itself is loaded at run time, see the file.
+    enable_language(OBJCXX)
+    target_sources(${DICENEXT_CORE_TARGET} PRIVATE src/platform/tray_mac.mm)
+    set_source_files_properties(src/platform/tray_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(${DICENEXT_CORE_TARGET} PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+    target_link_libraries(${DICENEXT_CORE_TARGET} PRIVATE "-framework Foundation" objc)
+elseif(UNIX AND NOT ANDROID)
+    target_sources(${DICENEXT_CORE_TARGET} PRIVATE src/platform/tray_linux.cpp)
+    target_link_libraries(${DICENEXT_CORE_TARGET} PRIVATE ${CMAKE_DL_LIBS})
+endif()
+if(UNIX AND NOT ANDROID)
+    target_sources(${DICENEXT_CORE_TARGET} PRIVATE src/platform/tray_posix.cpp)
 endif()
 
 if(WIN32)

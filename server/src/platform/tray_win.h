@@ -4,7 +4,7 @@
 // console window, open the web panel, and quit. Runs on its own thread with a
 // hidden top-level window + message pump (Shell_NotifyIcon). The window is not
 // message-only because it has to receive the shell's "TaskbarCreated" broadcast.
-// Windows-only; a no-op stub elsewhere.
+// Linux and macOS desktops: tray_posix.h. Android: nothing.
 
 #include <cstdint>
 #include <functional>
@@ -124,6 +124,11 @@ inline void updateSystemTrayText(const std::string& text) {
     if (tray_detail::g_window) PostMessageW(tray_detail::g_window, tray_detail::WM_TRAY_TEXT, 0, 0);
 }
 
+inline bool systemTrayShown() {
+    std::lock_guard<std::mutex> lock(tray_detail::g_textMutex);
+    return tray_detail::g_window != nullptr;
+}
+
 /// Start the tray icon on a background thread. @p onExit is invoked when the
 /// user picks "退出" (wire it to stop the server cleanly). @p startHidden:
 /// 启动后把控制台窗口隐藏到托盘并禁用其关闭按钮，弹气泡告知「未退出，已最小化到托盘」。
@@ -198,9 +203,12 @@ inline void startSystemTray(uint16_t port, std::function<void()> onExit, bool st
 
 } // namespace dice
 
-#else   // non-Windows: no-op
+#elif defined(__ANDROID__)
 namespace dice {
 inline void startSystemTray(uint16_t, std::function<void()>, bool = false, const std::string& = "") {}
 inline void updateSystemTrayText(const std::string&) {}
+inline bool systemTrayShown() { return false; }
 }
+#else
+#include "tray_posix.h"
 #endif

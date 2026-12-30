@@ -6,12 +6,6 @@
 
 namespace dice::tray_settings {
 inline constexpr size_t maxCharacters = 10;
-inline constexpr bool supported =
-#ifdef _WIN32
-    true;
-#else
-    false;
-#endif
 
 inline bool whitespace(uint32_t ch) {
     return ch == 0x20 || (ch >= 0x09 && ch <= 0x0d) || ch == 0xa0 || ch == 0x1680 ||

@@ -5375,9 +5375,10 @@ static int realMain(int argc, char* argv[]) {
         try {
             if (req->method() == drogon::Put) {
                 auto j = nlohmann::json::parse(req->body());
-                dice::setAutostart(j.value("enabled", false));
+                if (!dice::setAutostart(j.value("enabled", false)))
+                    throw std::runtime_error("无法修改开机自启动 / Could not change start on boot");
             }
-            out["data"] = {{"enabled", dice::isAutostartEnabled()}};
+            out["data"] = {{"enabled", dice::isAutostartEnabled()}, {"managed", dice::app_host::managed()}};
         } catch (const std::exception& e) { out["code"] = 1; out["message"] = e.what(); }
         auto resp = drogon::HttpResponse::newHttpResponse();
         resp->setContentTypeCode(drogon::CT_APPLICATION_JSON);
@@ -5394,7 +5395,7 @@ static int realMain(int argc, char* argv[]) {
             // Concurrent settings windows must not persist one name but apply another.
             std::lock_guard<std::mutex> lock(*traySettingsMutex);
             if (req->method() == drogon::Put) {
-                if (!dice::tray_settings::supported) throw std::runtime_error("托盘文字设置仅支持 Windows / Windows only");
+                if (!dice::systemTrayShown()) throw std::runtime_error("当前没有托盘图标，无法修改托盘文字 / No tray icon is shown");
                 const auto body = nlohmann::json::parse(req->body());
                 if (!body.is_object() || !body.contains("text") || !body["text"].is_string())
                     throw std::runtime_error("text 必须是字符串 / text must be a string");
@@ -5411,7 +5412,8 @@ static int realMain(int argc, char* argv[]) {
             }
             std::string text, error;
             dice::tray_settings::normalize(configMgr.get<std::string>("dice/tray_text", ""), text, error);
-            out["data"] = {{"text", text}, {"port", port}, {"supported", dice::tray_settings::supported},
+            out["data"] = {{"text", text}, {"port", port}, {"supported", dice::systemTrayShown()},
+                {"managed", dice::app_host::managed()},
                 {"tooltip", dice::tray_settings::tooltip(text, static_cast<uint16_t>(port))}};
         } catch (const std::exception& e) { out["code"] = 1; out["message"] = e.what(); }
         auto resp = drogon::HttpResponse::newHttpResponse();
@@ -5870,15 +5872,17 @@ static int realMain(int argc, char* argv[]) {
     // Release 自动检查：启动后延迟执行，之后由服务按设置的小时间隔自行节流。
     app.getLoop()->runAfter(20.0, [&updateService] { updateService.tick(); });
     app.getLoop()->runEvery(60.0, [&updateService] { updateService.tick(); });
-    // System tray icon (Windows): 打开应用目录 / 显示·隐藏控制台 / 打开网页面板 / 退出。
-    // 默认启动即最小化到托盘（隐藏控制台+弹气泡+禁用其X）；config dice/console_start_hidden=false 可保留旧行为（启动就显示控制台）。
+    // System tray icon: 打开应用目录 / 显示·隐藏控制台（Windows） / 打开网页面板 / 退出。
+    // Linux 与 macOS 需要桌面环境，见 platform/tray_posix.h。
+    // Windows 默认启动即最小化到托盘（隐藏控制台+弹气泡+禁用其X）；config dice/console_start_hidden=false 可保留旧行为（启动就显示控制台）。
     // 由 Dice!Next App 拉起时托盘归 App 管，App 退出时通过具名事件通知这里正常关闭。
     bool startHidden = configMgr.get<bool>("dice/console_start_hidden", true);
     const auto stopServer = [] {
         g_running.store(false);
         drogon::app().quit();   // unblock app.run() so we shut down cleanly
     };
-    if (dice::app_host::watchStop(stopServer)) {
+    dice::repairAutostart();
+    if (dice::app_host::watchStop(stopServer) || dice::app_host::managed()) {
         DICE_LOG_INFO_M("系统", "由 Dice!Next App 启动，托盘与退出由 App 管理。");
     } else {
         dice::startSystemTray(static_cast<uint16_t>(port), stopServer, startHidden,
@@ -5938,6 +5942,9 @@ int main(int argc, char* argv[]) {
         std::cout << "Dice!Next " << dice::releaseTag() << '\n';
         return 0;
     }
+#ifndef __ANDROID__
+    if (argc > 1 && std::string_view(argv[1]) == dice::kTrayHelperArgument) return dice::runTrayHelper(argc, argv);
+#endif
     const auto originalExecutable = dice::update::posix::executablePath();
     if (const char* descriptor = std::getenv("DICENEXT_MANAGER_LOCK_FD")) {
         try {
