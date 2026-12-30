@@ -7,6 +7,8 @@ core="$root/core"
 # inside the App bundle.
 client="$root/client/DiceNext.AppImage"
 state="${XDG_DATA_HOME:-$HOME/.local/share}/dicenext/core"
+# Working directories of the cores the user added in the App.
+added="${state%/core}/cores"
 export APPIMAGE_EXTRACT_AND_RUN=${APPIMAGE_EXTRACT_AND_RUN:-1}
 
 mkdir -p "$state"
@@ -24,29 +26,37 @@ if ! mkdir "$lock" 2>/dev/null; then
 fi
 printf '%s\n' "$$" > "$lock/pid"
 
-core_pid=''
-stop_pid() {
-  local pid="$1"
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-  kill -TERM "$pid" 2>/dev/null || true
-  for ((attempt=0; attempt<50; attempt++)); do
-    kill -0 "$pid" 2>/dev/null || break
+# After a crash or a reboot a recorded number may belong to another program.
+is_core() {
+  [[ "$1" =~ ^[0-9]+$ && "$(readlink "/proc/$1/exe" 2>/dev/null)" == */dice-next-server* ]]
+}
+# Stops all cores of this App side by side, whether this script or the App
+# started them.
+stop_cores() {
+  local file pid alive attempt
+  local -a pids=()
+  # A core that has not replaced its subshell yet.
+  for pid in $(jobs -pr); do pids+=("$pid"); done
+  for file in "$state/.core.pid" "$added"/*/.core.pid; do
+    pid=$(cat "$file" 2>/dev/null || true)
+    if is_core "$pid"; then pids+=("$pid"); fi
+  done
+  if ((${#pids[@]} == 0)); then return 0; fi
+  kill -TERM "${pids[@]}" 2>/dev/null || true
+  for ((attempt=0; attempt<100; attempt++)); do
+    alive=''
+    for pid in "${pids[@]}"; do
+      if is_core "$pid"; then alive=1; fi
+    done
+    if [[ -z "$alive" ]]; then return 0; fi
     sleep 0.1
   done
-  kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  for pid in "${pids[@]}"; do
+    if is_core "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
+  done
 }
 cleanup() {
-  local active_pid=''
-  if [[ -f "$state/.core.pid" ]]; then
-    active_pid=$(cat "$state/.core.pid" 2>/dev/null || true)
-  fi
-  if [[ -n "$active_pid" && "$active_pid" != "$core_pid" ]]; then
-    stop_pid "$active_pid"
-  fi
-  if [[ -n "$core_pid" ]]; then
-    stop_pid "$core_pid"
-  fi
+  stop_cores
   rm -f -- "$state/.core.pid" "$lock/pid"
   rmdir -- "$lock" 2>/dev/null || true
 }
@@ -69,7 +79,20 @@ if [[ $(cat "$state/.bundle-version" 2>/dev/null || true) != "$version" || ! -f 
   printf '%s\n' "$version" > "$state/.bundle-version"
 fi
 
+run_client() {
+  DICENEXT_BUNDLED_CORE_STATE_DIR="$state" \
+    DICENEXT_BUNDLED_CORE_BIN="$core/dice-next-server" \
+    DICENEXT_BUNDLED_CORE_LIB="$core/lib" \
+    DICENEXT_LAUNCHER_CORES=1 \
+    "$client" "$@"
+}
+
 rm -f -- "$state/.panel-url" "$state/.core.pid"
+unset DICENEXT_BUNDLED_CORE_URL
+if [[ -e "$state/.app-no-autostart" ]]; then
+  run_client "$@"
+  exit
+fi
 (
   cd -- "$state"
   export DICENEXT_APP_MANAGED=1
@@ -84,11 +107,8 @@ for ((attempt=0; attempt<200; attempt++)); do
   if [[ -s "$state/.panel-url" ]]; then
     url=$(cat "$state/.panel-url")
     if [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]+/$ ]]; then
-      DICENEXT_BUNDLED_CORE_URL="$url" \
-        DICENEXT_BUNDLED_CORE_STATE_DIR="$state" \
-        DICENEXT_BUNDLED_CORE_BIN="$core/dice-next-server" \
-        DICENEXT_BUNDLED_CORE_LIB="$core/lib" \
-        "$client" "$@"
+      export DICENEXT_BUNDLED_CORE_URL="$url"
+      run_client "$@"
       exit
     fi
   fi

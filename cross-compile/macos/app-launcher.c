@@ -8,11 +8,15 @@
 // The launcher prepares the core's working directory, starts the core through
 // a detached watcher, waits for the core to publish its address in .panel-url
 // and then execs the client in this same process, so Launch Services, the Dock
-// and the client's sandbox see one ordinary application.  The watcher stops
-// the core once the client process exits, however it exits.
+// and the client's sandbox see one ordinary application.  The client starts
+// further cores, and does all of it when the user keeps the core from starting
+// with the App (.app-no-autostart).  The watcher stops every core once the
+// client process exits, however it exits.
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
@@ -36,7 +40,9 @@ static const char *const kResources[] = {
     "web", "i18n", "decks", "card-templates", "docs", "lib", "cacert.pem", "update-mirrors.json",
 };
 
+// The App's own core works in g_state, those the user added in folders of g_added.
 static char g_state[PATH_MAX];
+static char g_added[PATH_MAX];
 
 static void join(char *out, const char *dir, const char *name) {
     if (snprintf(out, PATH_MAX, "%s/%s", dir, name) >= PATH_MAX) {
@@ -159,14 +165,52 @@ static void sleep_ms(long ms) {
     }
 }
 
-static void stop_core(pid_t core) {
-    kill(core, SIGTERM);
-    for (int i = 0; i < 100; ++i) {
-        if (waitpid(core, NULL, WNOHANG) == core) return;
+// After a crash or a reboot a recorded number may belong to another program.
+static bool is_core(pid_t pid) {
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (pid <= 0 || proc_pidpath(pid, path, sizeof path) <= 0) return false;
+    static const char name[] = "/dice-next-server";
+    size_t length = strlen(path);
+    return length >= sizeof name - 1 && strcmp(path + length - (sizeof name - 1), name) == 0;
+}
+
+// Collects the core recorded in dir, which is a core's working directory.
+static size_t recorded_core(const char *dir, pid_t *cores, size_t count, size_t limit) {
+    char path[PATH_MAX], text[64];
+    if (snprintf(path, sizeof path, "%s/.core.pid", dir) >= (int)sizeof path) return count;
+    if (count >= limit || !read_trimmed(path, text, sizeof text)) return count;
+    pid_t pid = (pid_t)strtol(text, NULL, 10);
+    if (is_core(pid)) cores[count++] = pid;
+    return count;
+}
+
+// Stops all cores of this App side by side.
+static void stop_cores(void) {
+    pid_t cores[256];
+    const size_t limit = sizeof cores / sizeof cores[0];
+    size_t count = recorded_core(g_state, cores, 0, limit);
+    DIR *added = opendir(g_added);
+    if (added) {
+        for (struct dirent *entry; (entry = readdir(added)) != NULL;) {
+            char dir[PATH_MAX];
+            if (entry->d_name[0] == '.') continue;
+            if (snprintf(dir, sizeof dir, "%s/%s", g_added, entry->d_name) >= (int)sizeof dir) continue;
+            count = recorded_core(dir, cores, count, limit);
+        }
+        closedir(added);
+    }
+    for (size_t i = 0; i < count; ++i) kill(cores[i], SIGTERM);
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        while (waitpid(-1, NULL, WNOHANG) > 0) {
+        }
+        bool alive = false;
+        for (size_t i = 0; i < count; ++i) alive = alive || is_core(cores[i]);
+        if (!alive) return;
         sleep_ms(100);
     }
-    kill(core, SIGKILL);
-    waitpid(core, NULL, 0);
+    for (size_t i = 0; i < count; ++i) {
+        if (is_core(cores[i])) kill(cores[i], SIGKILL);
+    }
 }
 
 static void write_core_pid(pid_t core) {
@@ -187,11 +231,7 @@ static void clear_core_pid_if_matching(pid_t core) {
     if (strcmp(text, expected) == 0) unlink(path);
 }
 
-// Runs in a grandchild of the launcher (reparented to launchd, so it never
-// lingers as a zombie of the client).  Holds `ready` open until the core exits.
-static void watch(pid_t app, const char *server, int ready) {
-    signal(SIGHUP, SIG_IGN);
-    signal(SIGINT, SIG_IGN);
+static pid_t start_core(const char *server) {
     setenv("DICENEXT_APP_MANAGED", "1", 1);
     unsetenv("DICENEXT_BUNDLED_CORE_URL");
 
@@ -206,32 +246,54 @@ static void watch(pid_t app, const char *server, int ready) {
     posix_spawn_file_actions_addchdir_np(&actions, g_state);
     char *argv[] = {(char *)server, NULL};
     pid_t core;
-    if (posix_spawn(&core, server, &actions, &attributes, argv, environ) != 0) _exit(1);
+    if (posix_spawn(&core, server, &actions, &attributes, argv, environ) != 0) return -1;
     write_core_pid(core);
+    return core;
+}
+
+// Runs in a grandchild of the launcher (reparented to launchd, so it never
+// lingers as a zombie of the client) until the client has exited and all cores
+// have stopped.  Starts the core unless server is null, and holds `ready` open
+// until that core exits.
+static void watch(pid_t app, const char *server, int ready) {
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGINT, SIG_IGN);
+    pid_t core = server ? start_core(server) : -1;
+    if (core < 0) close(ready);
 
     int queue = kqueue();
-    struct kevent events[2];
-    EV_SET(&events[0], app, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-    EV_SET(&events[1], core, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-    if (queue < 0 || kevent(queue, events, 2, NULL, 0, NULL) < 0 || kill(app, 0) != 0) {
-        stop_core(core);
-        clear_core_pid_if_matching(core);
-        _exit(0);
-    }
-    for (;;) {
-        struct kevent event;
-        int count = kevent(queue, NULL, 0, &event, 1, NULL);
-        if (count < 0 && errno == EINTR) continue;
-        if (count == 1 && (pid_t)event.ident == core) {
+    struct kevent event;
+    EV_SET(&event, app, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    bool watching = queue >= 0 && kevent(queue, &event, 1, NULL, 0, NULL) == 0;
+    if (watching && core > 0) {
+        EV_SET(&event, core, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+        // Fails when the core is gone already.
+        if (kevent(queue, &event, 1, NULL, 0, NULL) != 0) {
             waitpid(core, NULL, 0);
             clear_core_pid_if_matching(core);
-            _exit(0);
+            close(ready);
         }
-        stop_core(core);
-        clear_core_pid_if_matching(core);
-        _exit(0);
     }
-    (void)ready;
+    while (watching) {
+        int count = kevent(queue, NULL, 0, &event, 1, NULL);
+        if (count < 0 && errno == EINTR) continue;
+        if (count != 1 || (pid_t)event.ident == app) break;
+        // The client may start this core again, and others.
+        waitpid(core, NULL, 0);
+        clear_core_pid_if_matching(core);
+        close(ready);
+    }
+    stop_cores();
+    if (core > 0) clear_core_pid_if_matching(core);
+    _exit(0);
+}
+
+static void run_client(char *client, char *argv[], const char *server) {
+    setenv("DICENEXT_BUNDLED_CORE_STATE_DIR", g_state, 1);
+    setenv("DICENEXT_BUNDLED_CORE_BIN", server, 1);
+    argv[0] = client;
+    execv(client, argv);
+    alert_and_exit("无法启动 Dice!Next 客户端。");
 }
 
 int main(int argc, char *argv[]) {
@@ -255,6 +317,7 @@ int main(int argc, char *argv[]) {
     char support[PATH_MAX];
     join(support, user->pw_dir, "Library/Application Support/DiceNext");
     join(g_state, support, "Core");
+    join(g_added, support, "Cores");
     mkdirs(g_state);
 
     // The lock stays with the client after exec and with the watcher until the
@@ -275,6 +338,9 @@ int main(int argc, char *argv[]) {
     char url_path[PATH_MAX];
     join(url_path, g_state, ".panel-url");
     unlink(url_path);
+    char manual_path[PATH_MAX];
+    join(manual_path, g_state, ".app-no-autostart");
+    const bool autostart = !exists(manual_path);
 
     int ready[2];
     if (pipe(ready) != 0) alert_and_exit("无法启动内置核心。");
@@ -285,22 +351,23 @@ int main(int argc, char *argv[]) {
     if (child < 0) alert_and_exit("无法启动内置核心。");
     if (child == 0) {
         close(ready[0]);
-        if (fork() == 0) watch(app, server, ready[1]);
+        if (fork() == 0) watch(app, autostart ? server : NULL, ready[1]);
         _exit(0);
     }
     close(ready[1]);
     waitpid(child, NULL, 0);
 
+    if (!autostart) {
+        close(ready[0]);
+        unsetenv("DICENEXT_BUNDLED_CORE_URL");
+        run_client(client, argv, server);
+    }
     char url[256];
     for (int attempt = 0; attempt < 200; ++attempt) {
         if (panel_url(url, sizeof url)) {
             close(ready[0]);
             setenv("DICENEXT_BUNDLED_CORE_URL", url, 1);
-            setenv("DICENEXT_BUNDLED_CORE_STATE_DIR", g_state, 1);
-            setenv("DICENEXT_BUNDLED_CORE_BIN", server, 1);
-            argv[0] = client;
-            execv(client, argv);
-            alert_and_exit("无法启动 Dice!Next 客户端。");
+            run_client(client, argv, server);
         }
         // The watcher holds the write end until the core exits; EOF means the
         // core stopped before it published its address.
